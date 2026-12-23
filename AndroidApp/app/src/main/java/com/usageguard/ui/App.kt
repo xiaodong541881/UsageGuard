@@ -35,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
@@ -242,12 +243,17 @@ fun UsageGuardApp(
 
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val mainTabs = listOf(
-        MainTab("home", "首页", Icons.Filled.Home),
-        MainTab("apps", "应用", Icons.AutoMirrored.Filled.List),
-        MainTab("records", "记录", Icons.Filled.Warning),
-        MainTab("settings", "设置", Icons.Filled.Settings),
-    )
+    val mainTabs = remember {
+        listOf(
+            MainTab("home", "首页", Icons.Filled.Home),
+            MainTab("apps", "应用", Icons.AutoMirrored.Filled.List),
+            MainTab("records", "记录", Icons.Filled.Warning),
+            MainTab("settings", "设置", Icons.Filled.Settings),
+        )
+    }
+    val mainTabIndex = remember(mainTabs) {
+        mainTabs.mapIndexed { index, tab -> tab.route to index }.toMap()
+    }
     val onMainTab = mainTabs.any { it.route == currentRoute }
 
     // 页面返回逻辑：次级页走 NavHost 默认返回；主 tab 页返回先回首页，首页再按一次退出
@@ -297,45 +303,63 @@ fun UsageGuardApp(
             }
         }
     ) { inner ->
-        val isTabRoute = { route: String? -> mainTabs.any { it.route == route } }
+        val tabDirection = { fromRoute: String?, toRoute: String? ->
+            val from = mainTabIndex[fromRoute]
+            val to = mainTabIndex[toRoute]
+            if (from != null && to != null) {
+                if (to > from) 1 else -1
+            } else 0
+        }
         NavHost(
             navController = navController,
             startDestination = if (onboarded) "home" else "onboard",
             modifier = Modifier.padding(inner),
             enterTransition = {
-                val bothTabs = isTabRoute(initialState.destination.route) && isTabRoute(targetState.destination.route)
-                if (bothTabs) {
-                    fadeIn(animationSpec = tween(100))
+                val dir = tabDirection(initialState.destination.route, targetState.destination.route)
+                if (dir != 0) {
+                    slideInHorizontally(
+                        animationSpec = tween(170, easing = FastOutSlowInEasing)
+                    ) { (it * 0.10f * dir).toInt() } + fadeIn(animationSpec = tween(160))
                 } else {
-                    slideInHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { it / 5 } +
-                        fadeIn(animationSpec = tween(180))
+                    slideInHorizontally(
+                        animationSpec = tween(260, easing = FastOutSlowInEasing)
+                    ) { (it * 0.30f).toInt() } + fadeIn(animationSpec = tween(220))
                 }
             },
             exitTransition = {
-                val bothTabs = isTabRoute(initialState.destination.route) && isTabRoute(targetState.destination.route)
-                if (bothTabs) {
-                    fadeOut(animationSpec = tween(100))
+                val dir = tabDirection(initialState.destination.route, targetState.destination.route)
+                if (dir != 0) {
+                    slideOutHorizontally(
+                        animationSpec = tween(160, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.06f * dir).toInt() } + fadeOut(animationSpec = tween(150))
                 } else {
-                    slideOutHorizontally(animationSpec = tween(180)) { -it / 10 } +
-                        fadeOut(animationSpec = tween(140))
+                    slideOutHorizontally(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.12f).toInt() } + fadeOut(animationSpec = tween(180))
                 }
             },
             popEnterTransition = {
-                val bothTabs = isTabRoute(initialState.destination.route) && isTabRoute(targetState.destination.route)
-                if (bothTabs) {
-                    fadeIn(animationSpec = tween(100))
+                val dir = tabDirection(initialState.destination.route, targetState.destination.route)
+                if (dir != 0) {
+                    slideInHorizontally(
+                        animationSpec = tween(170, easing = FastOutSlowInEasing)
+                    ) { (it * 0.10f * dir).toInt() } + fadeIn(animationSpec = tween(160))
                 } else {
-                    slideInHorizontally(animationSpec = tween(200)) { -it / 10 } +
-                        fadeIn(animationSpec = tween(160))
+                    slideInHorizontally(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.12f).toInt() } + fadeIn(animationSpec = tween(160))
                 }
             },
             popExitTransition = {
-                val bothTabs = isTabRoute(initialState.destination.route) && isTabRoute(targetState.destination.route)
-                if (bothTabs) {
-                    fadeOut(animationSpec = tween(100))
+                val dir = tabDirection(initialState.destination.route, targetState.destination.route)
+                if (dir != 0) {
+                    slideOutHorizontally(
+                        animationSpec = tween(160, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.06f * dir).toInt() } + fadeOut(animationSpec = tween(150))
                 } else {
-                    slideOutHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { it / 5 } +
-                        fadeOut(animationSpec = tween(140))
+                    slideOutHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing)
+                    ) { (it * 0.30f).toInt() } + fadeOut(animationSpec = tween(180))
                 }
             },
         ) {

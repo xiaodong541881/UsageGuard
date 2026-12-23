@@ -6,7 +6,7 @@
 
 ## 下载安装
 
-- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.9.2 文件名：`UsageGuard-v1.9.2-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.2/UsageGuard-v1.9.2-release.apk)）
+- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.9.3 文件名：`UsageGuard-v1.9.3-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.3/UsageGuard-v1.9.3-release.apk)）
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备
 - 不需要 Google 移动服务（GMS）；除检查/下载更新外，其余功能不依赖联网
 - 安装后首次打开需要授予「使用情况访问」；通知统计、实时监控等功能按需再授权

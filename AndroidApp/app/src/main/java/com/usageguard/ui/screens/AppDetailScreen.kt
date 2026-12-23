@@ -105,7 +105,9 @@ import com.usageguard.util.Range
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ---------- 4A-2：统一应用详情页（替代原 DetailScreen 与 usage/app/{pkg}） ----------
 
@@ -254,25 +256,33 @@ fun AppDetailScreen(
         val from = range.start(now, z).toEpochMilli()
         val to = now.toEpochMilli()
         val fg = if (bgOnly) false else null
-        value = when (tab) {
-            "NET" -> mergeEventGroups(repo.eventLogRange(pkg, from, to, fg, 0, 200).filter { it.type == "network" }, z, now)
-            "CATEGORY" -> emptyList()
-            else -> if (activeCat != null) {
-                mergeEventGroups(repo.permissionEventRows(pkg, from, to, fg).filter { behaviorCategory(it.op ?: "其他") == activeCat }, z, now)
-            } else {
-                mergeEventGroups(repo.eventLogRange(pkg, from, to, fg, 0, 200), z, now)
+        value = withContext(Dispatchers.Default) {
+            when (tab) {
+                "NET" -> mergeEventGroups(repo.eventLogRange(pkg, from, to, fg, 0, 200).filter { it.type == "network" }, z, now)
+                "CATEGORY" -> emptyList()
+                else -> if (activeCat != null) {
+                    mergeEventGroups(repo.permissionEventRows(pkg, from, to, fg).filter { behaviorCategory(it.op ?: "其他") == activeCat }, z, now)
+                } else {
+                    mergeEventGroups(repo.eventLogRange(pkg, from, to, fg, 0, 200), z, now)
+                }
             }
         }
     }
-    val catStats by produceState<List<CatStatRow>>(emptyList(), pkg, range, bgOnly, tick) {
-        val now = Instant.now()
-        val z = ZoneId.systemDefault()
-        val from = range.start(now, z).toEpochMilli()
-        val fg = if (bgOnly) false else null
-        val rows = repo.permissionEventRows(pkg, from, now.toEpochMilli(), fg)
-        value = rows.groupBy { behaviorCategory(it.op ?: "其他") }
-            .map { (cat, list) -> CatStatRow(cat, list.size, list.count { !it.foreground }) }
-            .sortedByDescending { it.count }
+    val catStats by produceState<List<CatStatRow>>(emptyList(), pkg, range, bgOnly, tick, tab) {
+        if (tab != "CATEGORY") {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            val now = Instant.now()
+            val z = ZoneId.systemDefault()
+            val from = range.start(now, z).toEpochMilli()
+            val fg = if (bgOnly) false else null
+            val rows = repo.permissionEventRows(pkg, from, now.toEpochMilli(), fg)
+            rows.groupBy { behaviorCategory(it.op ?: "其他") }
+                .map { (cat, list) -> CatStatRow(cat, list.size, list.count { !it.foreground }) }
+                .sortedByDescending { it.count }
+        }
     }
 
     // 使用限制弹窗

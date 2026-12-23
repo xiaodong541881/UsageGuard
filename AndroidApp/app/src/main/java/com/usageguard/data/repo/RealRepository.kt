@@ -277,7 +277,7 @@ class RealUsageRepository(
 
     /** 页面应用集合 = 有用量 ∪ 有权限事件（避免纯后台 App 从列表消失）；
      *  元数据（来源分类/安装者/系统/禁用/冻结）统一取自系统快照（三通道 + PM 回退，缓存）。 */
-    private suspend fun pageRows(range: Range, now: Instant): List<AppRow> {
+    private suspend fun pageRows(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
         val fromMs = range.start(now, zone).toEpochMilli()
         val fromDate = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().format(fmt)
         val toDate = now.atZone(zone).toLocalDate().format(fmt)
@@ -286,9 +286,11 @@ class RealUsageRepository(
         val pkgs = (usage.map { it.pkg } + events.map { it.pkg }).distinct()
         val deviceFg = usage.sumOf { it.foregroundMs }
         val meta = systemQuery.snapshots().associateBy { it.pkg }
-        return pkgs.map { pkg ->
-            val agg = usage.firstOrNull { it.pkg == pkg }
-            val evs = toDomain(events.filter { it.pkg == pkg })
+        val usageByPkg = usage.associateBy { it.pkg }
+        val eventsByPkg = events.groupBy { it.pkg }
+        pkgs.map { pkg ->
+            val agg = usageByPkg[pkg]
+            val evs = toDomain(eventsByPkg[pkg].orEmpty())
             val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
             val res = RiskEngine.compute(evs, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
             val s = meta[pkg]
@@ -302,7 +304,7 @@ class RealUsageRepository(
         }
     }
 
-    override suspend fun home(range: Range, now: Instant): HomeOverview {
+    override suspend fun home(range: Range, now: Instant): HomeOverview = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         android.util.Log.w("UsageGuardPerf", "home() start $t0 range=${range.name}")
         val rows = pageRows(range, now)
@@ -321,7 +323,7 @@ class RealUsageRepository(
                 if (h in 0..23) hourly[h]++
             }
         android.util.Log.w("UsageGuardPerf", "home() done ${System.currentTimeMillis() - t0}ms")
-        return HomeOverview(
+        HomeOverview(
             rangeLabel = range.label, totalUsageMs = total, appCount = rows.size,
             // 与记录页「共 N 条记录」同口径：eventLogCount（权限 + 网络 + 异常 全类型），同时间范围枚举
             permissionCalls = eventLogCount(null, fromMs, now.toEpochMilli(), null),
@@ -331,16 +333,17 @@ class RealUsageRepository(
         )
     }
 
-    override suspend fun apps(range: Range, sort: AppSort, riskOnly: Boolean, query: String, now: Instant): List<AppRow> {
-        var result = pageRows(range, now)
-        if (riskOnly) result = result.filter { it.score >= RiskRules.HIGH_SCORE_CUTOFF }
-        if (query.isNotBlank()) result = result.filter { it.label.contains(query) || it.pkg.contains(query) }
-        return when (sort) {
-            AppSort.USAGE -> result.sortedByDescending { it.usageMs }
-            AppSort.RISK -> result.sortedByDescending { it.score }
-            AppSort.NAME -> result.sortedBy { it.label }
+    override suspend fun apps(range: Range, sort: AppSort, riskOnly: Boolean, query: String, now: Instant): List<AppRow> =
+        withContext(Dispatchers.IO) {
+            var result = pageRows(range, now)
+            if (riskOnly) result = result.filter { it.score >= RiskRules.HIGH_SCORE_CUTOFF }
+            if (query.isNotBlank()) result = result.filter { it.label.contains(query) || it.pkg.contains(query) }
+            when (sort) {
+                AppSort.USAGE -> result.sortedByDescending { it.usageMs }
+                AppSort.RISK -> result.sortedByDescending { it.score }
+                AppSort.NAME -> result.sortedBy { it.label }
+            }
         }
-    }
 
     /** 全部已安装应用（含已停用）：包集合与元数据统一取自系统快照（三通道 + PM 回退，缓存），
      *  保证来源分类卡六桶之和 == 已安装总数（含已停用）。 */
@@ -351,9 +354,8 @@ class RealUsageRepository(
         val usage = dao.usageBetween(fromDate, toDate)
         val events = dao.permissionEventsBetween(fromMs, now.toEpochMilli())
         val deviceFg = usage.sumOf { it.foregroundMs }
-        val lastUsedOf = { pkg: String ->
-            events.filter { it.pkg == pkg }.maxOfOrNull { it.timestamp }
-        }
+        val usageByPkg = usage.associateBy { it.pkg }
+        val eventsByPkg = events.groupBy { it.pkg }
         val bgCallsOf = events
             .asSequence()
             .filter { !it.foreground }
@@ -361,10 +363,11 @@ class RealUsageRepository(
             .eachCount()
         systemQuery.snapshots().map { s ->
             val pkg = s.pkg
-            val agg = usage.firstOrNull { u -> u.pkg == pkg }
-            val evs = toDomain(events.filter { it.pkg == pkg })
+            val agg = usageByPkg[pkg]
+            val pkgEvents = eventsByPkg[pkg].orEmpty()
+            val evs = toDomain(pkgEvents)
             val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
-            val res = RiskEngine.compute(evs, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
+            val res = RiskEngine.compute(evs, daily, rareCategoriesOf(pkg), s.system, zone)
             AppRow(
                 pkg = pkg,
                 label = labelOf(pkg),
@@ -375,7 +378,7 @@ class RealUsageRepository(
                 isSystem = s.system,
                 isDisabled = s.isDisabled,
                 isSuspended = s.suspended,
-                lastUsedAt = lastUsedOf(pkg) ?: 0L,
+                lastUsedAt = pkgEvents.maxOfOrNull { it.timestamp } ?: 0L,
                 source = s.source,
                 bgCalls = bgCallsOf[pkg] ?: 0,
             )
@@ -416,14 +419,15 @@ class RealUsageRepository(
         }
     }
 
-    override suspend fun detail(pkg: String, range: Range, now: Instant): AppDetail? {
+    override suspend fun detail(pkg: String, range: Range, now: Instant): AppDetail? = withContext(Dispatchers.IO) {
         val fromMs = range.start(now, zone).toEpochMilli()
         val toMs = now.toEpochMilli()
         val fromDate = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().format(fmt)
         val toDate = now.atZone(zone).toLocalDate().format(fmt)
-        val agg = dao.usageBetween(fromDate, toDate).firstOrNull { it.pkg == pkg }
+        val usageRows = dao.usageBetween(fromDate, toDate)
+        val agg = usageRows.firstOrNull { it.pkg == pkg }
         val events = dao.permissionEventsBetween(fromMs, toMs).filter { it.pkg == pkg }.sortedBy { it.timestamp }
-        val deviceFg = dao.usageBetween(fromDate, toDate).sumOf { it.foregroundMs }
+        val deviceFg = usageRows.sumOf { it.foregroundMs }
         val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
         val dom = toDomain(events)
         val res = RiskEngine.compute(dom, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
@@ -442,8 +446,8 @@ class RealUsageRepository(
         }
         val abnormal = dao.abnormalEventsBetween(fromMs, toMs).filter { it.pkg == pkg }
             .map { AbnormalRow(it.pkg, labelOf(it.pkg), "", abnormalTypeOf(it.type), it.timestamp) }
-        if (agg == null && events.isEmpty() && abnormal.isEmpty()) return null
-        return AppDetail(
+        if (agg == null && events.isEmpty() && abnormal.isEmpty()) return@withContext null
+        AppDetail(
             pkg = pkg, label = labelOf(pkg), score = res.score, level = res.level,
             usageMs = agg?.foregroundMs ?: 0L, launches = agg?.launches?.toInt() ?: 0,
             sensitiveCalls = events.size, trend = trend,
@@ -453,21 +457,23 @@ class RealUsageRepository(
     }
 
     /** 第 4 批：应用风险分快速路径（仅 score/level，与 detail() 同口径；无记录也返回基线分，供徽章恒显）。 */
-    override suspend fun appRiskOf(pkg: String, range: Range, now: Instant): RiskScoreRow? {
-        val fromMs = range.start(now, zone).toEpochMilli()
-        val toMs = now.toEpochMilli()
-        val fromDate = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().format(fmt)
-        val toDate = now.atZone(zone).toLocalDate().format(fmt)
-        val agg = dao.usageBetween(fromDate, toDate).firstOrNull { it.pkg == pkg }
-        val events = dao.permissionEventsBetween(fromMs, toMs).filter { it.pkg == pkg }.sortedBy { it.timestamp }
-        val deviceFg = dao.usageBetween(fromDate, toDate).sumOf { it.foregroundMs }
-        val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
-        val res = RiskEngine.compute(toDomain(events), daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
-        return RiskScoreRow(res.score, res.level)
-    }
+    override suspend fun appRiskOf(pkg: String, range: Range, now: Instant): RiskScoreRow? =
+        withContext(Dispatchers.IO) {
+            val fromMs = range.start(now, zone).toEpochMilli()
+            val toMs = now.toEpochMilli()
+            val fromDate = Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().format(fmt)
+            val toDate = now.atZone(zone).toLocalDate().format(fmt)
+            val usageRows = dao.usageBetween(fromDate, toDate)
+            val agg = usageRows.firstOrNull { it.pkg == pkg }
+            val events = dao.permissionEventsBetween(fromMs, toMs).filter { it.pkg == pkg }.sortedBy { it.timestamp }
+            val deviceFg = usageRows.sumOf { it.foregroundMs }
+            val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
+            val res = RiskEngine.compute(toDomain(events), daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
+            RiskScoreRow(res.score, res.level)
+        }
 
-    override suspend fun permissionGrants(): List<PermGrantRow> {
-        val installed = runCatching { pm.getInstalledApplications(0) }.getOrNull() ?: return emptyList()
+    override suspend fun permissionGrants(): List<PermGrantRow> = withContext(Dispatchers.IO) {
+        val installed = runCatching { pm.getInstalledApplications(0) }.getOrNull() ?: return@withContext emptyList()
         val out = ArrayList<PermGrantRow>()
         for (ai in installed) {
             val perms = runCatching {
@@ -481,7 +487,7 @@ class RealUsageRepository(
             }.getOrElse { emptyList() }
             if (perms.isNotEmpty()) out.add(PermGrantRow(ai.packageName, labelOf(ai.packageName), perms))
         }
-        return out.sortedWith(compareByDescending<PermGrantRow> { it.perms.size }.thenBy { it.label })
+        out.sortedWith(compareByDescending<PermGrantRow> { it.perms.size }.thenBy { it.label })
     }
 
     /**
@@ -506,10 +512,10 @@ class RealUsageRepository(
 
     override suspend fun refresh(): SyncResult = syncManager.run()
 
-    override suspend fun syncInfo(): SyncInfo {
+    override suspend fun syncInfo(): SyncInfo = withContext(Dispatchers.IO) {
         val last = dao.syncValue("last_event_ts")
         val bytes = try { appContext.getDatabasePath("usage_guard.db").length() } catch (e: Exception) { 0L }
-        return SyncInfo(last, dao.permissionEventCount(), dao.abnormalEventCount(), bytes)
+        SyncInfo(last, dao.permissionEventCount(), dao.abnormalEventCount(), bytes)
     }
 
     override suspend fun attentionHeatmap(now: Instant): List<HeatmapRow> {

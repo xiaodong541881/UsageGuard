@@ -562,7 +562,7 @@ fun AppsScreen(
     var status by rememberSaveable { mutableStateOf("ALL") }
     var sourceFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var tick by remember { mutableStateOf(0) }
-    // 前台约 1s 轻量刷新（与首页同模式：ON_PAUSE / ON_STOP 停止轮询）
+    // 前台约 5s 轻量刷新（应用列表包含全量包元数据与风险计算，避免 1s 高频重算抢占转场帧）
     val lifecycleOwner = LocalLifecycleOwner.current
     var foreground by remember { mutableStateOf(true) }
     DisposableEffect(lifecycleOwner) {
@@ -582,7 +582,7 @@ fun AppsScreen(
     LaunchedEffect(foreground) {
         if (foreground) {
             while (true) {
-                delay(1000)
+                delay(5_000)
                 tick++
             }
         }
@@ -590,10 +590,15 @@ fun AppsScreen(
     val all by produceState<List<AppRow>>(emptyList(), range, refreshKey, tick) {
         value = repo.allApps(range, Instant.now())
     }
-    val uninstalled by produceState<List<AppRow>>(emptyList(), range, refreshKey, tick) {
+    val allPkgs = remember(all) { all.map { it.pkg } }
+    val uninstalled by produceState<List<AppRow>>(emptyList(), status, allPkgs, range, refreshKey) {
+        if (status != "UNINSTALLED") {
+            value = emptyList()
+            return@produceState
+        }
         val now = Instant.now()
         val fromMs = range.start(now, java.time.ZoneId.systemDefault()).toEpochMilli()
-        val installed = repo.allApps(range, now).map { it.pkg }.toSet()
+        val installed = allPkgs.toSet()
         value = repo.eventPkgs(fromMs, now.toEpochMilli(), null)
             .filterNot { it in installed }
             .map { pkg ->
@@ -607,7 +612,6 @@ fun AppsScreen(
             }
     }
     // 「已停用」筛选依据：实时 PackageManager 应用级停用集合（不依赖快照缓存的旧 enabled 字段）
-    val allPkgs = remember(all) { all.map { it.pkg } }
     val disabledPkgs by produceState<Set<String>>(emptySet(), allPkgs, refreshKey, status) {
         if (status != "DISABLED") {
             value = emptySet()
@@ -902,46 +906,58 @@ fun RecordsScreen(
     }
 
     // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）
-    val appRows by produceState<List<AppViewRow>>(emptyList(), range, bgOnly, tick) {
-        val now = Instant.now()
-        val z = ZoneId.systemDefault()
-        val from = range.start(now, z).toEpochMilli()
-        val fg = if (bgOnly) false else null
-        val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
-        val labels = repo.allApps(range, now).associate { it.pkg to it.label }
-        value = rows.groupBy { it.pkg }.map { (pkg, list) ->
-            val byOp = list.groupBy { it.op }
-            val byCat = list.groupBy { behaviorCategory(it.op ?: "其他") }
-            AppViewRow(
-                pkg = pkg,
-                label = labels[pkg] ?: pkg,
-                total = list.size,
-                bg = list.count { !it.foreground },
-                topOp = byOp.maxByOrNull { it.value.size }?.key,
-                topCount = byOp.values.maxOfOrNull { it.size } ?: 0,
-                catSummary = byCat.entries.sortedByDescending { it.value.size }.take(3).map { it.key },
-            )
-        }.sortedByDescending { it.total }
+    val appRows by produceState<List<AppViewRow>>(emptyList(), range, bgOnly, tick, view) {
+        if (view != "APPS") {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            val now = Instant.now()
+            val z = ZoneId.systemDefault()
+            val from = range.start(now, z).toEpochMilli()
+            val fg = if (bgOnly) false else null
+            val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
+            val labels = repo.allApps(range, now).associate { it.pkg to it.label }
+            rows.groupBy { it.pkg }.map { (pkg, list) ->
+                val byOp = list.groupBy { it.op }
+                val byCat = list.groupBy { behaviorCategory(it.op ?: "其他") }
+                AppViewRow(
+                    pkg = pkg,
+                    label = labels[pkg] ?: pkg,
+                    total = list.size,
+                    bg = list.count { !it.foreground },
+                    topOp = byOp.maxByOrNull { it.value.size }?.key,
+                    topCount = byOp.values.maxOfOrNull { it.size } ?: 0,
+                    catSummary = byCat.entries.sortedByDescending { it.value.size }.take(3).map { it.key },
+                )
+            }.sortedByDescending { it.total }
+        }
     }
 
     // 分类视图：权限事件按行为大类聚合（覆盖应用数/总次数/后台次数/最近时间）
-    val catRows by produceState<List<CatViewRow>>(emptyList(), range, bgOnly, tick) {
-        val now = Instant.now()
-        val z = ZoneId.systemDefault()
-        val from = range.start(now, z).toEpochMilli()
-        val fg = if (bgOnly) false else null
-        val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
-        value = rows.groupBy { behaviorCategory(it.op ?: "其他") }
-            .map { (cat, list) ->
-                CatViewRow(
-                    cat = cat,
-                    apps = list.map { it.pkg }.distinct().size,
-                    total = list.size,
-                    bg = list.count { !it.foreground },
-                    lastTs = list.maxOf { it.ts },
-                )
-            }
-            .sortedByDescending { it.total }
+    val catRows by produceState<List<CatViewRow>>(emptyList(), range, bgOnly, tick, view) {
+        if (view != "CATEGORIES") {
+            value = emptyList()
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) {
+            val now = Instant.now()
+            val z = ZoneId.systemDefault()
+            val from = range.start(now, z).toEpochMilli()
+            val fg = if (bgOnly) false else null
+            val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
+            rows.groupBy { behaviorCategory(it.op ?: "其他") }
+                .map { (cat, list) ->
+                    CatViewRow(
+                        cat = cat,
+                        apps = list.map { it.pkg }.distinct().size,
+                        total = list.size,
+                        bg = list.count { !it.foreground },
+                        lastTs = list.maxOf { it.ts },
+                    )
+                }
+                .sortedByDescending { it.total }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
