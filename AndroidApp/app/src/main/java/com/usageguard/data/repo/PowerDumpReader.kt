@@ -25,10 +25,11 @@ object PowerDumpReader {
         }.getOrNull()
     }
 
-    /** 一次 dump 同时取回 mAh 与各 UID 的后台时长 / WakeLock 明细（供应用电池详情/列表展示）。 */
+    /** 一次 dump 同时取回 mAh、整机总耗电与各 UID 的后台时长 / WakeLock 明细（供应用电池详情/列表展示）。 */
     data class Snapshot(
         val raw: Map<String, Double>,
         val statsByUid: Map<Int, UidBatteryStats>,
+        val totalMah: Long? = null,
     )
 
     /** 抓 raw + 明细：同一份 --charged 文本解析，不额外起 root 进程；失败返回空。 */
@@ -37,13 +38,13 @@ object PowerDumpReader {
         Log.d(TAG, "raw length = ${text?.length ?: -1}")
         if (text.isNullOrBlank()) return@withContext Snapshot(emptyMap(), emptyMap())
         val raw = BatteryStatsParser.parseEstimatedPower(text)
-        val stats = runCatching {
-            BatteryStatsParser.parse(text).uids
-                .filter { it.uid >= 10000 }
-                .associateBy { it.uid }
-        }.getOrDefault(emptyMap())
-        Log.d(TAG, "parsed ${raw.size} power items, ${stats.size} uid detailed stats")
-        Snapshot(raw, stats)
+        val parsed = runCatching { BatteryStatsParser.parse(text) }.getOrNull()
+        val stats = parsed?.uids
+            ?.filter { it.uid >= 10000 }
+            ?.associateBy { it.uid }
+            ?: emptyMap()
+        Log.d(TAG, "parsed ${raw.size} power items, ${stats.size} uid detailed stats, total=${parsed?.totalMah}")
+        Snapshot(raw, stats, parsed?.totalMah)
     }
 
     /** 抓 raw：Map<数字 UID 字符串, mAh>（--charged 原值；su 失败 / 解析不到 → 空 Map）。 */

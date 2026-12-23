@@ -84,7 +84,9 @@ class RecordsFlowTest {
         composeRule.onNodeWithText("共 $bg 条记录").assertIsDisplayed()
         if (bg > 0) {
             composeRule.onAllNodesWithText("展开 ▾").onFirst().performScrollTo().performClick()
-            composeRule.onAllNodesWithText("在后台进行").onFirst().assertIsDisplayed()
+            // 后台标签统一为紧凑胶囊「后台」（筛选条也有一个「后台」，故页面内应至少出现 2 个）
+            assertTrue(composeRule.onAllNodesWithText("后台").fetchSemanticsNodes().size >= 2)
+            assertTrue(composeRule.onAllNodesWithText("在后台进行").fetchSemanticsNodes().isEmpty())
         }
     }
 
@@ -136,6 +138,9 @@ class RecordsFlowTest {
             }
         }
         composeRule.onNodeWithText("应用").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("微信").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("微信").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("5 次").assertIsDisplayed() // 微信 RECORD_AUDIO×3 + READ_CONTACTS×2
         composeRule.onNodeWithText("支付宝").performScrollTo().assertIsDisplayed()
@@ -150,6 +155,9 @@ class RecordsFlowTest {
             }
         }
         composeRule.onNodeWithText("分类").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("麦克风").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("权限行为大类").assertIsDisplayed()
         composeRule.onNodeWithText("麦克风").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("覆盖 2 个应用 · 总 4 次").assertIsDisplayed() // 微信3+支付宝1

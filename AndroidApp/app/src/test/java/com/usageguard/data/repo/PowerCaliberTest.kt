@@ -226,15 +226,80 @@ class PowerCaliberTest {
     }
 
     @Test
-    fun buildPowerRows_sharedUidExpandsAllPackages() {
+    fun buildPowerRows_sharedUidCollapsesToOneOwnershipRow() {
         val rows = buildPowerRows(
             display = m("10436" to 420.0),
             uidPkgs = mapOf(10436 to listOf("com.a", "com.b")),
             labels = mapOf("com.a" to "A", "com.b" to "B"),
         )
-        assertEquals(listOf("A", "B"), rows.map { it.label })
+        assertEquals(1, rows.size)
+        assertEquals("com.a", rows[0].pkg)
+        assertEquals("A / B", rows[0].label)
         assertEquals(420L, rows[0].totalMah)
-        assertEquals(420L, rows[1].totalMah)
+    }
+
+    @Test
+    fun buildPowerRows_usesSystemTotalForWholeDevicePercent() {
+        val rows = buildPowerRows(
+            display = m("10436" to 420.0, "10437" to 80.0),
+            uidPkgs = uidPkgs,
+            labels = labels,
+            systemTotalMah = 1000L,
+        )
+        assertEquals(42, rows[0].totalPercent) // 420 / 1000（不是 / 500）
+        assertEquals(true, rows[0].percentWholeDevice)
+    }
+
+    @Test
+    fun buildPowerRows_marksSinceStatedOnlyWhenSystemTotalMissing() {
+        val rows = buildPowerRows(
+            display = m("10436" to 420.0),
+            uidPkgs = uidPkgs,
+            labels = labels,
+        )
+        assertEquals(100, rows[0].totalPercent)
+        assertFalse(rows[0].percentWholeDevice)
+    }
+
+    @Test
+    fun buildPowerRows_fallbackPercentExcludesSkippedSystemUid() {
+        val rows = buildPowerRows(
+            display = m("1000" to 500.0, "10436" to 420.0),
+            uidPkgs = uidPkgs + (1000 to listOf("android")),
+            labels = labels,
+        )
+        assertEquals(1, rows.size)
+        assertEquals(100, rows[0].totalPercent) // 回退分母只算展示出来的应用，不把系统 UID 算进去
+    }
+
+    @Test
+    fun buildPowerRows_keepsUnmeasuredAppsWithRealUsageWithoutFakingZero() {
+        val rows = buildPowerRows(
+            display = m("10436" to 420.0),
+            uidPkgs = uidPkgs,
+            labels = labels + ("com.used.only" to "仅使用未计量"),
+            foreground = mapOf("com.used.only" to 90L * 60_000L),
+            extraPkgs = setOf("com.used.only"),
+        )
+        assertEquals(listOf("微信", "仅使用未计量"), rows.map { it.label })
+        val used = rows.first { it.pkg == "com.used.only" }
+        assertNull(used.totalMah)
+        assertNull(used.totalPercent)
+        assertEquals(90L * 60_000L, used.fgMs)
+    }
+
+    @Test
+    fun buildPowerRows_skipsExtraPkgAlreadyCoveredBySharedUidRow() {
+        val rows = buildPowerRows(
+            display = m("10436" to 420.0),
+            uidPkgs = uidPkgs,
+            labels = labels,
+            foreground = mapOf("com.tencent.mm" to 60_000L),
+            extraPkgs = setOf("com.tencent.mm"),
+            pkgToUid = mapOf("com.tencent.mm" to 10436),
+        )
+        assertEquals(1, rows.size)
+        assertEquals("微信", rows[0].label)
     }
 
     // ---- 屏幕活跃：口径窗口起点 + 会话裁剪累加 ----

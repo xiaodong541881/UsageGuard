@@ -318,32 +318,32 @@ fun UsageGuardApp(
                 val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                 if (dir != 0) {
                     slideInHorizontally(
-                        animationSpec = tween(170, easing = FastOutSlowInEasing)
-                    ) { (it * 0.10f * dir).toInt() } + fadeIn(animationSpec = tween(160))
+                        animationSpec = tween(150, easing = FastOutSlowInEasing)
+                    ) { (it * 0.08f * dir).toInt() } + fadeIn(animationSpec = tween(140))
                 } else {
                     slideInHorizontally(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing)
-                    ) { (it * 0.30f).toInt() } + fadeIn(animationSpec = tween(220))
+                        animationSpec = tween(240, easing = FastOutSlowInEasing)
+                    ) { (it * 0.24f).toInt() } + fadeIn(animationSpec = tween(200))
                 }
             },
             exitTransition = {
                 val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                 if (dir != 0) {
                     slideOutHorizontally(
-                        animationSpec = tween(160, easing = FastOutSlowInEasing)
-                    ) { (-it * 0.06f * dir).toInt() } + fadeOut(animationSpec = tween(150))
+                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.05f * dir).toInt() } + fadeOut(animationSpec = tween(130))
                 } else {
                     slideOutHorizontally(
-                        animationSpec = tween(180, easing = FastOutSlowInEasing)
-                    ) { (-it * 0.12f).toInt() } + fadeOut(animationSpec = tween(180))
+                        animationSpec = tween(170, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.10f).toInt() } + fadeOut(animationSpec = tween(170))
                 }
             },
             popEnterTransition = {
                 val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                 if (dir != 0) {
                     slideInHorizontally(
-                        animationSpec = tween(170, easing = FastOutSlowInEasing)
-                    ) { (it * 0.10f * dir).toInt() } + fadeIn(animationSpec = tween(160))
+                        animationSpec = tween(150, easing = FastOutSlowInEasing)
+                    ) { (it * 0.08f * dir).toInt() } + fadeIn(animationSpec = tween(140))
                 } else {
                     slideInHorizontally(
                         animationSpec = tween(200, easing = FastOutSlowInEasing)
@@ -354,12 +354,12 @@ fun UsageGuardApp(
                 val dir = tabDirection(initialState.destination.route, targetState.destination.route)
                 if (dir != 0) {
                     slideOutHorizontally(
-                        animationSpec = tween(160, easing = FastOutSlowInEasing)
-                    ) { (-it * 0.06f * dir).toInt() } + fadeOut(animationSpec = tween(150))
+                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                    ) { (-it * 0.05f * dir).toInt() } + fadeOut(animationSpec = tween(130))
                 } else {
                     slideOutHorizontally(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing)
-                    ) { (it * 0.30f).toInt() } + fadeOut(animationSpec = tween(180))
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ) { (it * 0.24f).toInt() } + fadeOut(animationSpec = tween(170))
                 }
             },
         ) {

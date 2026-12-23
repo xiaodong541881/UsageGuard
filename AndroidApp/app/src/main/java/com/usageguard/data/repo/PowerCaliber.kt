@@ -85,8 +85,12 @@ data class PowerRawBase(
     val labels: Map<String, String>,
     /** 口径窗口内各包屏幕活跃（前台）时长（pkg → 毫秒）；窗口起点未知时为 null → 页面显示「未知」。 */
     val foreground: Map<String, Long>? = null,
-    /** 本次 raw（自上次拔电，系统 batterystats 累计）各 UID 的后台时长 / WakeLock 明细；仅 unplug 口径可展示。 */
+    /** 本次 raw（自上次拔电，系统 batterystats 累计）各 UID 的后台时长 / WakeLock 明细。 */
     val appStats: Map<Int, UidBatteryStats> = emptyMap(),
+    /** 系统整机估算总耗电（mAh；仅 unplug 口径同周期可用，全量「占整机」分母）。 */
+    val systemTotalMah: Long? = null,
+    /** 包名 → UID 映射（用于判断未计量应用是否已被共享 UID 行覆盖、避免重复展示）。 */
+    val pkgToUid: Map<String, Int> = emptyMap(),
 )
 
 /** 口径对应的统计窗口起点：unplug→上次拔电；full→上次充满；起点未知 → null（页面显示「未知」，不造假 0）。 */
@@ -144,10 +148,11 @@ fun resolveAppActivityDisplay(
 }
 
 /**
- * displayMap → 应用行列表（纯函数，可单测）：
- * 每个数字 UID 展开成其全部包（共享 UID 逐包显示同一 mAh）；
- * 占整机百分比的分母按本口径 displayMap 的合计重算；按耗电降序。
- * UID 解析失败 / 无对应包 → 跳过。
+ * displayMap + 候选应用 → 应用行列表（纯函数，可单测）：
+ * - 候选集 = 有 mAh 的 UID ∪ 窗口内有真实前台使用的应用（extraPkgs，未计量保留为 null，不伪造 0）；
+ * - 共享 UID 作为一个耗电归属单元展示一行（名称用「/」合并），不重复累加同一份 mAh；
+ * - 占整机百分比：优先用系统整机估算 mAh 作分母；拿不到时回退已统计合计并标记 percentWholeDevice=false（UI 显示「占已统计」）；
+ * - 按耗电降序，未计量应用排在有数值应用之后，再按屏幕活跃降序。
  */
 fun buildPowerRows(
     display: Map<String, Double>,
@@ -155,33 +160,82 @@ fun buildPowerRows(
     labels: Map<String, String>,
     foreground: Map<String, Long>? = null,
     statsByUid: Map<Int, UidBatteryStats> = emptyMap(),
+    systemTotalMah: Long? = null,
+    extraPkgs: Set<String> = emptySet(),
+    pkgToUid: Map<String, Int> = emptyMap(),
 ): List<BatteryAppRow> {
-    val total = display.values.sum()
+    val validDisplay = display.filter { (uidStr, _) ->
+        val uid = uidStr.toIntOrNull()
+        uid != null && uid >= 10000 && !uidPkgs[uid].isNullOrEmpty()
+    }
+    val displayTotal = validDisplay.values.sum()
+    val wholeTotal = systemTotalMah?.takeIf { it > 0L }?.toDouble()
+    val pctBase = wholeTotal ?: displayTotal
+    val percentIsWhole = wholeTotal != null
     val rows = mutableListOf<BatteryAppRow>()
-    for ((uidStr, mah) in display) {
+    val handledPkgs = mutableSetOf<String>()
+    val handledUids = mutableSetOf<Int>()
+
+    for ((uidStr, mah) in validDisplay) {
         val uid = uidStr.toIntOrNull() ?: continue
-        if (uid < 10000) continue // 系统 UID 不进列表
         val pkgs = uidPkgs[uid] ?: continue
         val stat = statsByUid[uid]
-        for (pkg in pkgs) {
-            val mahLong = kotlin.math.round(mah).toLong()
-            rows += BatteryAppRow(
-                pkg = pkg,
-                label = labels[pkg] ?: pkg,
-                totalMah = mahLong,
-                totalPercent = if (total > 0.0) kotlin.math.round(mah * 100 / total).toInt() else 0,
-                fgMah = null,
-                bgMah = null,
-                fgMs = foreground?.get(pkg),
-                bgMs = stat?.bgMs,
-                wakeLockCount = stat?.wakeLockCount,
-                wakeLockMs = stat?.wakeLockMs,
-                sysTotalMah = mahLong,
-                sysTotalPercent = if (total > 0.0) kotlin.math.round(mah * 100 / total).toInt() else 0,
-            )
-        }
+        val mahLong = kotlin.math.round(mah).toLong()
+        val pct = if (pctBase > 0.0) kotlin.math.round(mah * 100 / pctBase).toInt() else 0
+        val groupLabel = pkgs.map { labels[it] ?: it }.distinct().joinToString(" / ")
+        val groupFg = if (foreground != null && pkgs.any { foreground.containsKey(it) }) {
+            pkgs.sumOf { foreground[it] ?: 0L }
+        } else null
+        rows += BatteryAppRow(
+            pkg = pkgs.first(),
+            label = groupLabel,
+            totalMah = mahLong,
+            totalPercent = pct,
+            fgMah = null,
+            bgMah = null,
+            fgMs = groupFg,
+            bgMs = stat?.bgMs,
+            wakeLockCount = stat?.wakeLockCount,
+            wakeLockMs = stat?.wakeLockMs,
+            sysTotalMah = mahLong,
+            sysTotalPercent = pct,
+            percentWholeDevice = percentIsWhole,
+            groupPkgs = pkgs,
+        )
+        handledPkgs += pkgs
+        handledUids += uid
+    }
+
+    // 窗口内有真实使用但系统未给出估算耗电的应用：保留展示，mAh/百分比为未知，不编造 0
+    val unmeasured = (extraPkgs + (foreground?.keys ?: emptySet()))
+        .filter { it.isNotBlank() && it !in handledPkgs }
+        .distinct()
+    for (pkg in unmeasured) {
+        val uid = pkgToUid[pkg]
+        // 已由共享 UID 行统一展示（避免同一份耗电重复成多行）则跳过
+        val occupied = uid != null && uid in handledUids
+        if (occupied) continue
+        rows += BatteryAppRow(
+            pkg = pkg,
+            label = labels[pkg] ?: pkg,
+            totalMah = null,
+            totalPercent = null,
+            fgMah = null,
+            bgMah = null,
+            fgMs = foreground?.get(pkg),
+            bgMs = uid?.let { statsByUid[it]?.bgMs },
+            wakeLockCount = uid?.let { statsByUid[it]?.wakeLockCount },
+            wakeLockMs = uid?.let { statsByUid[it]?.wakeLockMs },
+            sysTotalMah = null,
+            sysTotalPercent = null,
+            percentWholeDevice = percentIsWhole,
+            groupPkgs = listOf(pkg),
+        )
     }
     return rows.sortedWith(
-        compareByDescending<BatteryAppRow> { it.totalMah ?: 0L }.thenByDescending { it.fgMs ?: 0L }
+        compareByDescending<BatteryAppRow> { it.totalMah != null }
+            .thenByDescending { it.totalMah ?: 0L }
+            .thenByDescending { it.fgMs ?: 0L }
+            .thenBy { it.label }
     )
 }

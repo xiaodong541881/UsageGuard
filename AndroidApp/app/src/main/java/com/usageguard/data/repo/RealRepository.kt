@@ -1468,8 +1468,9 @@ class RealUsageRepository(
         val snap = try { PowerDumpReader.snapshot() } catch (t: Throwable) { PowerDumpReader.Snapshot(emptyMap(), emptyMap()) }
         val raw = snap.raw
         val plugged = try { PowerDumpReader.pluggedNow(appContext) } catch (t: Throwable) { false }
-        if (raw.isEmpty()) {
-            val st = fullChargeStore.fullState()
+        var st = fullChargeStore.fullState()
+        // 抓取失败且没有「上次充满」历史累计基数时返回空；full 有 base 时即使当前 raw 为空也展示历史周期应用
+        if (raw.isEmpty() && st.base.isEmpty()) {
             return@withContext AppPowerUsageDisplay(
                 rows = emptyList(),
                 effectiveCaliber = caliber,
@@ -1477,7 +1478,6 @@ class RealUsageRepository(
                 justFullPlugged = caliber == "full" && st.armed && plugged,
             )
         }
-        var st = fullChargeStore.fullState()
         if (!plugged) {
             st = reconcileOnRead(st, pluggedNow = false, level = currentLevel(appContext))
         }
@@ -1494,48 +1494,58 @@ class RealUsageRepository(
             } else null
         val windowStart = caliberWindowStart(display.caliber, lastFull, lastUnplug)
         val foreground = if (windowStart != null) screenActiveByPkg(windowStart, now.toEpochMilli()) else null
+        // 候选应用 = 有估算 mAh 的 UID ∪ 当前周期带系统明细的 UID ∪ 窗口内真实使用的应用（未计量也保留展示）
+        val candidateUids = (display.map.keys.asSequence() + stats.keys.map { it.toString() }.asSequence() + st.base.keys.asSequence())
+            .mapNotNull { it.toIntOrNull() }.toSet()
+        val extraPkgs = foreground?.keys ?: emptySet()
+        val (uidPkgs, labels, pkgToUid) = buildPowerMeta(candidateUids, extraPkgs)
+        val rows = buildPowerRows(
+            display = display.map,
+            uidPkgs = uidPkgs,
+            labels = labels,
+            foreground = foreground,
+            statsByUid = stats,
+            systemTotalMah = if (display.caliber == "unplug") snap.totalMah else null,
+            extraPkgs = extraPkgs,
+            pkgToUid = pkgToUid,
+        )
         AppPowerUsageDisplay(
-            rows = rowsFromUidMap(display.map, stats, foreground),
+            rows = rows,
             effectiveCaliber = display.caliber,
             fallbackFromFull = display.fallbackFromFull,
             justFullPlugged = caliber == "full" && st.armed && plugged,
         )
     }
 
-    /** UID mAh Map → 应用耗电行（包名映射 + 降序 + 百分比按当前展示口径合计重算；解析不到返回空列表）。 */
-    private suspend fun rowsFromUidMap(
-        uidMap: Map<String, Double>,
-        statsByUid: Map<Int, com.usageguard.domain.UidBatteryStats> = emptyMap(),
-        foreground: Map<String, Long>? = null,
-    ): List<BatteryAppRow> {
-        if (uidMap.isEmpty()) return emptyList()
-        val pkgMah = mutableListOf<Triple<String, Double, Int>>()
-        for ((uidStr, mah) in uidMap) {
-            val uid = uidStr.toIntOrNull() ?: continue
-            val pkg = BatteryStatsParser.resolveAppPkg(uid) { pm.getPackagesForUid(it)?.toList() } ?: continue
-            pkgMah.add(Triple(pkg, mah, uid))
+    /** 收集候选 UID → 包列表、包标签、包→UID 映射（支持共享 UID 与未计量但有真实使用的应用）。 */
+    private fun buildPowerMeta(
+        candidateUids: Set<Int>,
+        extraPkgs: Set<String>,
+    ): Triple<Map<Int, List<String>>, Map<String, String>, Map<String, Int>> {
+        val uidPkgs = LinkedHashMap<Int, List<String>>()
+        val labels = LinkedHashMap<String, String>()
+        val pkgToUid = LinkedHashMap<String, Int>()
+        fun addUid(uid: Int) {
+            if (uid < 10000 || uidPkgs.containsKey(uid)) return
+            val pkgs = runCatching { pm.getPackagesForUid(uid)?.toList() }.getOrNull() ?: return
+            if (pkgs.isEmpty()) return
+            uidPkgs[uid] = pkgs
+            for (pkg in pkgs) {
+                pkgToUid[pkg] = uid
+                if (pkg !in labels) labels[pkg] = labelOf(pkg)
+            }
         }
-        if (pkgMah.isEmpty()) return emptyList()
-        pkgMah.sortByDescending { it.second }
-        val total = pkgMah.sumOf { it.second }
-        return pkgMah.map { (pkg, mah, uid) ->
-            val mahLong = kotlin.math.round(mah).toLong()
-            val stat = statsByUid[uid]
-            BatteryAppRow(
-                pkg = pkg,
-                label = labelOf(pkg),
-                totalMah = mahLong,
-                totalPercent = if (total > 0.0) kotlin.math.round(mah * 100 / total).toInt() else null,
-                fgMah = null,
-                bgMah = null,
-                fgMs = foreground?.get(pkg),
-                bgMs = stat?.bgMs,
-                wakeLockCount = stat?.wakeLockCount,
-                wakeLockMs = stat?.wakeLockMs,
-                sysTotalMah = mahLong,
-                sysTotalPercent = if (total > 0.0) kotlin.math.round(mah * 100 / total).toInt() else null,
-            )
+        candidateUids.forEach(::addUid)
+        for (pkg in extraPkgs) {
+            if (pkg.isBlank()) continue
+            val uid = runCatching { pm.getPackageUid(pkg, 0) }.getOrNull()
+            if (uid != null && uid >= 10000) {
+                pkgToUid[pkg] = uid
+                addUid(uid)
+            }
+            if (pkg !in labels) labels[pkg] = labelOf(pkg)
         }
+        return Triple(uidPkgs, labels, pkgToUid)
     }
 
     override suspend fun powerCaliber(): String = withContext(Dispatchers.IO) {
@@ -1563,42 +1573,37 @@ class RealUsageRepository(
     override suspend fun powerRawBase(now: Instant): PowerRawBase? = withContext(Dispatchers.IO) {
         val snap = PowerDumpReader.snapshot()
         val raw = snap.raw
-        if (raw.isEmpty()) return@withContext null
         val caliber = fullChargeStore.caliber()
-        val plugged = PowerDumpReader.pluggedNow(appContext)
         var st = fullChargeStore.fullState()
+        // 抓取失败且没有历史累计基数时返回 null（空态）；full 有 base 时即使当前 raw 为空也继续展示历史周期应用
+        if (raw.isEmpty() && st.base.isEmpty()) return@withContext null
+        val plugged = PowerDumpReader.pluggedNow(appContext)
         if (!plugged) {
             st = reconcileOnRead(st, pluggedNow = false, level = currentLevel(appContext))
         }
         st = st.copy(lastSeen = raw)
         fullChargeStore.saveState(st)
-        val uidPkgs = mutableMapOf<Int, List<String>>()
-        val labels = mutableMapOf<String, String>()
-        for (uidStr in raw.keys) {
-            val uid = uidStr.toIntOrNull() ?: continue
-            val pkgs = runCatching { pm.getPackagesForUid(uid)?.toList() }.getOrNull() ?: continue
-            if (pkgs.isEmpty()) continue
-            uidPkgs[uid] = pkgs
-            for (pkg in pkgs) {
-                if (pkg in labels) continue
-                labels[pkg] = runCatching {
-                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0))?.toString()
-                }.getOrNull() ?: pkg
-            }
-        }
+        // 候选应用 = raw UID ∪ base UID（上次充满历史周期）∪ 系统明细 UID ∪ 窗口内真实使用应用：
+        // 修复「上次充满」只遍历 raw 导致 base-only 应用被丢弃、两页签应用列表几乎一样的问题。
+        val candidateUids = (raw.keys.asSequence() + st.base.keys.asSequence() + snap.statsByUid.keys.map { it.toString() }.asSequence())
+            .mapNotNull { it.toIntOrNull() }
+            .filter { it >= 10000 }
+            .toSet()
         // 屏幕活跃：按当前口径窗口起点（上次充满 / 上次拔电）用系统使用事件统计真实前台时长；
         // 起点未知（从未记录/解析不到）→ null → 页面显示「未知」，不造假 0。
         val lastFull = ensureLastFullChargeBackfilled()
         // 与界面显示口径一致：口径 full 且刚充满仍插电时回退展示「上次拔电」raw，屏幕活跃窗口也按上次拔电起算
         val effectiveCaliber = if (caliber == "full" && st.armed && plugged) "unplug" else caliber
         val lastUnplug = fullChargeStore.lastUnplugMs()
-            ?: if (caliber == "unplug") PowerDumpReader.startClockTime()?.also { fullChargeStore.saveLastUnplugMs(it) } else null
+            ?: if (effectiveCaliber == "unplug") PowerDumpReader.startClockTime()?.also { fullChargeStore.saveLastUnplugMs(it) } else null
         val windowStart = caliberWindowStart(effectiveCaliber, lastFull, lastUnplug)
         val foreground = if (windowStart != null) {
             screenActiveByPkg(windowStart, now.toEpochMilli())
         } else {
             null
         }
+        val extraPkgs = foreground?.keys ?: emptySet()
+        val (uidPkgs, labels, pkgToUid) = buildPowerMeta(candidateUids, extraPkgs)
         PowerRawBase(
             raw = raw,
             base = st.base,
@@ -1608,6 +1613,8 @@ class RealUsageRepository(
             labels = labels,
             foreground = foreground,
             appStats = snap.statsByUid,
+            systemTotalMah = if (effectiveCaliber == "unplug") snap.totalMah else null,
+            pkgToUid = pkgToUid,
         )
     }
 

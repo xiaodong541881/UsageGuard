@@ -653,12 +653,15 @@ fun BatteryAppsScreen(
     val fallbackFromFull = source != null && activity.fallbackFromFull
     val apps = remember(displayMap, source, effectiveCaliber) {
         buildPowerRows(
-            displayMap,
-            source?.uidPkgs ?: emptyMap(),
-            source?.labels ?: emptyMap(),
+            display = displayMap,
+            uidPkgs = source?.uidPkgs ?: emptyMap(),
+            labels = source?.labels ?: emptyMap(),
             foreground = source?.foreground ?: emptyMap(),
             // 后台时长/WakeLock 仅 raw（自上次拔电）周期可对齐展示；full 跨周期不混用
             statsByUid = if (effectiveCaliber == "unplug") source?.appStats ?: emptyMap() else emptyMap(),
+            systemTotalMah = if (effectiveCaliber == "unplug") source?.systemTotalMah else null,
+            extraPkgs = source?.foreground?.keys ?: emptySet(),
+            pkgToUid = source?.pkgToUid ?: emptyMap(),
         )
     }
     var query by remember { mutableStateOf("") }
@@ -751,8 +754,9 @@ fun BatteryAppsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(Modifier.height(2.dp))
-                                        val mah = row.totalMah?.let { "$it mAh" } ?: "未知"
-                                        val percent = row.totalPercent?.let { " · 占整机 $it%" } ?: ""
+                                        val mah = row.totalMah?.let { "$it mAh" } ?: "未计量"
+                                        val pctLabel = if (row.percentWholeDevice) "占整机" else "占已统计"
+                                        val percent = row.totalPercent?.let { " · $pctLabel $it%" } ?: ""
                                         Text("总耗电 $mah$percent", style = tnum(MaterialTheme.typography.labelSmall), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val fgText = row.fgMs?.let { "屏幕活跃 ${fmtDuration(it)}" } ?: "屏幕活跃 未知"
                                         val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" } ?: "未知"
@@ -792,7 +796,7 @@ fun BatteryAppDetailScreen(
     val display by produceState<AppPowerUsageDisplay?>(null, refreshKey) {
         value = runCatching { repo.appPowerUsageCard(now) }.getOrNull()
     }
-    val row = display?.rows?.firstOrNull { it.pkg == pkg }
+    val row = display?.rows?.firstOrNull { it.pkg == pkg || pkg in it.groupPkgs }
     val days by produceState<List<BatteryAppDayRow>?>(null, refreshKey) {
         value = runCatching { repo.batteryAppDaysBetween(pkg, weekStart, today, now) }.getOrNull()
     }
@@ -834,13 +838,14 @@ fun BatteryAppDetailScreen(
                         AppIcon(pkg, row?.label ?: pkg, size = 44.dp)
                         Spacer(Modifier.width(12.dp))
                         Column {
+                            val pctLabel = if (row?.percentWholeDevice == false) "占已统计" else "占整机"
                             Text(
-                                "总耗电 ${row?.totalMah?.let { "$it mAh" } ?: "未知"}",
+                                "总耗电 ${row?.totalMah?.let { "$it mAh" } ?: "未计量"}",
                                 style = tnum(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)),
                                 color = TextMain,
                             )
                             Text(
-                                "占整机 ${row?.totalPercent?.let { "$it%" } ?: "未知"}",
+                                "$pctLabel ${row?.totalPercent?.let { "$it%" } ?: "—"}",
                                 style = tnum(MaterialTheme.typography.bodyMedium),
                                 color = TextSub,
                             )
@@ -918,9 +923,9 @@ fun BatteryAppDetailScreen(
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("电量明细（$calLabel）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                     Spacer(Modifier.height(4.dp))
-                    DetailRow("总耗电 mAh", row?.totalMah?.let { "$it mAh" } ?: "未知")
-                    DetailRow("$calLabel mAh", row?.sysTotalMah?.let { "$it mAh" } ?: "未知")
-                    DetailRow("占整机", row?.sysTotalPercent?.let { "$it%" } ?: "未知")
+                    DetailRow("总耗电 mAh", row?.totalMah?.let { "$it mAh" } ?: "未计量")
+                    DetailRow("$calLabel mAh", row?.sysTotalMah?.let { "$it mAh" } ?: "未计量")
+                    DetailRow(if (row?.percentWholeDevice == false) "占已统计" else "占整机", row?.sysTotalPercent?.let { "$it%" } ?: "—")
                     // 系统未提供 WakeLock 数据（如 full 跨周期或系统不输出）时收起，避免永远显示两行「未知」
                     if (row?.wakeLockCount != null || row?.wakeLockMs != null) {
                         DetailRow("WakeLock 次数", row?.wakeLockCount?.toString() ?: "未知")
@@ -968,8 +973,8 @@ internal fun DayDrainBars(
         val slot = chartWidth / values.size
         val barsRowWidth = chartWidth - 2.dp * (values.size - 1).coerceAtLeast(0)
         ChartBubbleZone(
-            modifier = Modifier.align(Alignment.TopStart).offset(x = labelWidth, y = 0.dp),
-            chartWidth = chartWidth,
+            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().offset(y = 0.dp),
+            chartWidth = w,
             bubbleZone = bubbleZone,
             selected = selected,
             slotWidth = slot,

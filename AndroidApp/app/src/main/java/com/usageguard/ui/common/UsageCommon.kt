@@ -199,7 +199,6 @@ fun UsageBars(
     val bubbleZone = 52.dp
     val totalHeight = bubbleZone + barAreaHeight + 18.dp
     val labelWidth = 34.dp
-    var bubbleWidthPx by remember { mutableStateOf(0) }
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -213,26 +212,20 @@ fun UsageBars(
         val chartWidth = w - labelWidth
         val slot = chartWidth / 24f
         val barsRowWidth = chartWidth - 2.dp * 23f // spacedBy(2.dp) 合计 46dp
-        // 气泡区：柱区上方预留，不遮柱；点击空白取消
+        // 气泡区：柱区上方预留，不遮柱；整卡宽度内水平居中，点击空白取消
         Box(
             Modifier
                 .align(Alignment.TopStart)
-                .offset(x = labelWidth, y = 0.dp)
-                .width(chartWidth)
+                .fillMaxWidth()
                 .height(bubbleZone)
         ) {
             if (selectedHour != null && selectedHour in 0..23) {
-                val maxBubble = chartWidth
-                val bubbleW = (bubbleWidthPx / LocalDensity.current.density).dp.coerceAtMost(maxBubble)
-                val x = (slot * (selectedHour + 0.5f) - bubbleW / 2f)
-                    .coerceIn(0.dp, maxBubble - bubbleW)
+                val maxBubble = (w - 8.dp).coerceAtLeast(0.dp)
                 Box(
                     Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = x, y = 0.dp)
+                        .align(Alignment.TopCenter)
                         .wrapContentWidth()
                         .widthIn(max = maxBubble)
-                        .onSizeChanged { bubbleWidthPx = it.width }
                         .clip(RoundedCornerShape(12.dp))
                         .background(Card)
                         .clickable { onSelect(null) }
@@ -240,7 +233,7 @@ fun UsageBars(
                         .testTag("usage_bubble")
                 ) {
                     Column(
-                        Modifier.fillMaxWidth(),
+                        Modifier.wrapContentWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(

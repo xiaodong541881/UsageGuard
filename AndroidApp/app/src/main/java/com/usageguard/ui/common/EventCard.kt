@@ -14,18 +14,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.usageguard.domain.EventGroupRow
-import com.usageguard.domain.groupTimeText
+import com.usageguard.domain.fmtEventTime
 import com.usageguard.ui.theme.Card
 import com.usageguard.ui.theme.EventAbnormalBg
 import com.usageguard.ui.theme.EventAbnormalFg
@@ -46,7 +51,8 @@ import java.time.ZoneId
  * 2C：统一事件卡片（记录页卡片流与首页「最近活动」共用一套，避免两套样式）。
  * 复测修正：固定两列紧凑布局——左 应用图标（最左元素，第 2 批第 2 项已删除左侧彩色细竖线）；中 自适应文本区（weight(1f)）；
  * 右 固定时间列（固定最小宽度、不收缩、不换行、只放时间，右边缘对齐）。
- * 第二行 = 事件名称（过长省略）+「在后台进行」小标签紧跟其后（有则显示，永不挤压/换行）；
+ * 第二行 = 事件名称（过长省略）+ 末尾「×N」（合并事件只显示一次）；
+ * 右侧固定列 = 可选紧凑「后台」胶囊 + 单个时间（合并事件取首次发生时间），时间右边缘对齐。
  * 卡片高度固定一致，不因有无后台标签或文字长短变化；删除右侧类型小标签。
  * 第 2 批第 2 项：左右内边距统一 14dp。
  */
@@ -110,31 +116,56 @@ fun EventCard(
                     }
                 }
             }
-            // 「在后台进行」标签移到时间列之前：有则显示、垂直居中、两侧留间距；无则不占位
+            // 右侧固定列：可选「后台」紧凑标签 → 单个时间（固定最小列宽、右边缘对齐）
             if (!g.foreground) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "在后台进行",
-                    fontSize = 8.sp,
-                    color = EventBgStrip,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(EventBgStrip.copy(alpha = 0.12f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                BgEventBadge(
+                    fontSize = 7.sp,
+                    horizontalPadding = 2.5.dp,
+                    corner = 6.dp,
+                    height = 11.dp,
                 )
+                Spacer(Modifier.width(6.dp))
             }
-            Spacer(Modifier.width(8.dp))
-            // 右侧：固定时间列——固定最小宽度、不收缩、不换行、只放时间文本，靠右对齐垂直居中；
-            // 所有行右边缘对齐（宽时间如合并区间自然加宽，起点变化但右边缘一致）
+            // 单个时间：合并事件取首次发生时间；不再显示区间与 ×N（×N 仅在第二行事件描述末尾出现一次）
             Text(
-                groupTimeText(g, now, zone),
+                fmtEventTime(g.firstTs, now, zone),
                 fontSize = 10.sp,
                 color = TextFaint,
                 maxLines = 1,
                 textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(min = 72.dp),
+                modifier = Modifier.widthIn(min = 78.dp),
             )
         }
+    }
+}
+
+/** 统一紧凑「后台」胶囊标签：去掉字体上下留白，底块紧贴文字；记录页与首页按各自字号传入比例尺寸。 */
+@Composable
+fun BgEventBadge(
+    fontSize: TextUnit,
+    horizontalPadding: Dp,
+    corner: Dp,
+    height: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .height(height)
+            .clip(RoundedCornerShape(corner))
+            .background(EventBgStrip.copy(alpha = 0.10f))
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "后台",
+            fontSize = fontSize,
+            lineHeight = fontSize,
+            color = EventBgStrip,
+            maxLines = 1,
+            style = LocalTextStyle.current.copy(
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
+        )
     }
 }
 

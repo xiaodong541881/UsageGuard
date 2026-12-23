@@ -335,9 +335,13 @@ data class BatteryAppRow(
     /** 系统累计 WakeLock 次数/时长（batterystats；标注「系统累计」）。 */
     val wakeLockCount: Int? = null,
     val wakeLockMs: Long? = null,
-    /** 系统累计 mAh 与占整机百分比（batterystats；标注「系统累计」）。 */
+    /** 系统累计 mAh 与占比（batterystats；标注「系统累计」）。 */
     val sysTotalMah: Long? = null,
     val sysTotalPercent: Int? = null,
+    /** 百分比分母是否为系统整机总耗电；false 表示分母只是已统计应用合计，UI 应显示「占已统计」。 */
+    val percentWholeDevice: Boolean = true,
+    /** 该行归属的包名集合（共享 UID 会合并多个包为一行；单包行只含自身）。 */
+    val groupPkgs: List<String> = emptyList(),
 )
 
 /** 首页「应用活动（耗电估算）」展示数据：包含实际口径与刚充满插电时的回退标记。 */

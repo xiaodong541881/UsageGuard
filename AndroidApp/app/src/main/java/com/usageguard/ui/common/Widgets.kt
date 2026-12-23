@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import com.usageguard.domain.TrendPoint
@@ -151,8 +152,8 @@ fun ChartGrid(modifier: Modifier = Modifier) {
     }
 }
 
-/** 图表气泡区：选中槽位弹出两行提示气泡（不遮柱、宽度自适应受图表宽度约束、点气泡取消）。
- *  @param chartWidth 图表区宽度；@param slotWidth 单槽位宽度；@param bubble 渲染气泡内容（第一行浅色辅助文字、第二行深色粗体数值）。 */
+/** 图表气泡区：选中槽位弹出两行提示气泡（不遮柱、宽度随内容自适应，整张卡片宽度内水平居中、点气泡取消）。
+ *  @param chartWidth 卡片可用总宽度（含纵轴区，保证气泡视觉居中）；@param bubble 渲染气泡内容（第一行浅色辅助文字、第二行深色粗体数值）。 */
 @Composable
 fun ChartBubbleZone(
     modifier: Modifier,
@@ -170,17 +171,12 @@ fun ChartBubbleZone(
             .height(bubbleZone)
     ) {
         if (selected != null) {
-            var bubbleWidthPx by remember { mutableStateOf(0) }
-            val maxBubble = chartWidth
-            val bubbleW = (bubbleWidthPx / LocalDensity.current.density).dp.coerceAtMost(maxBubble)
-            val x = (slotWidth * (selected + 0.5f) - bubbleW / 2f).coerceIn(0.dp, maxBubble - bubbleW)
+            val maxBubble = (chartWidth - 8.dp).coerceAtLeast(0.dp)
             Box(
                 Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = x, y = 0.dp)
+                    .align(Alignment.TopCenter)
                     .wrapContentWidth()
                     .widthIn(max = maxBubble)
-                    .onSizeChanged { bubbleWidthPx = it.width }
                     .clip(RoundedCornerShape(12.dp))
                     .background(Card)
                     .clickable { onDismiss() }
@@ -196,7 +192,7 @@ fun ChartBubbleZone(
 /** 气泡两行内容：第一行时间段+指标名（TextSub，可换行居中），第二行数值（TextMain 粗体）。 */
 @Composable
 fun ChartBubbleContent(firstLine: String, secondLine: String) {
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.wrapContentWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             firstLine,
             style = MaterialTheme.typography.labelSmall,
@@ -635,7 +631,7 @@ fun SwitchRow(
 
 /** 按天柱状图（周 7 根带日期标签；月 30 根紧凑）。
  *  第 2 步统一：纵轴刻度列 + 水平网格线 + 圆角柱 + 点击柱子弹两行气泡（点其他柱切换、点空白/再点取消）；
- *  周/月（7~31 点）保留「平均」虚线 + 平均标签（右侧）；
+ *  周/月（7~31 点）保留「平均」虚线，说明文字统一放在图表上方独立图例行（右对齐）；
  *  时长口径刻度按时长取整（默认 1 分钟基准，经 niceTickMax 得到整齐时间刻度如 300 分钟→5小时）；
  *  次数口径传 tickBaseMs = null，按整数次数取整。
  *  @param tickBaseMs 非空=时长口径刻度基准（毫秒，默认 60_000 分钟）；null=次数口径整数取整 */
@@ -664,6 +660,8 @@ fun TrendBars(
     val midTick = tickMax / 2
     val showLabels = points.size <= 8
     var selected by remember { mutableStateOf<Int?>(null) }
+    val avg = if (showAverage) points.map { it.ms }.average() else null
+    val legendZone = if (avg != null) 18.dp else 0.dp
     val barAreaHeight = 96.dp
     val bubbleZone = 52.dp
     val yAxisWidth = 34.dp
@@ -672,7 +670,7 @@ fun TrendBars(
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .height(bubbleZone + barAreaHeight + labelsZone)
+            .height(legendZone + bubbleZone + barAreaHeight + labelsZone)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -680,10 +678,38 @@ fun TrendBars(
     ) {
         val chartWidth = maxWidth - yAxisWidth
         val slot = chartWidth / points.size
-        // 气泡区（柱区上方预留，不遮柱）
+        // 平均图例：统一放在图表上方独立一行，右对齐，不在绘图区内浮动
+        if (avg != null) {
+            Row(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .height(legendZone),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val avgColor = Primary
+                Canvas(Modifier.width(16.dp).height(8.dp)) {
+                    val y = size.height / 2f
+                    drawLine(
+                        avgColor.copy(alpha = 0.7f),
+                        Offset(0f, y),
+                        Offset(size.width, y),
+                        strokeWidth = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "平均 ${valueOf(avg.toLong())}",
+                    color = TextSub,
+                    style = tnum(TextStyle(fontSize = 10.sp)),
+                    maxLines = 1,
+                )
+            }
+        }
+        // 气泡区（柱区上方预留，不遮柱）：整卡宽度内水平居中
         ChartBubbleZone(
-            modifier = Modifier.align(Alignment.TopStart).offset(x = yAxisWidth, y = 0.dp),
-            chartWidth = chartWidth,
+            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().offset(y = legendZone),
+            chartWidth = maxWidth,
             bubbleZone = bubbleZone,
             selected = selected,
             slotWidth = slot,
@@ -697,7 +723,7 @@ fun TrendBars(
         Column(
             Modifier
                 .align(Alignment.TopStart)
-                .offset(x = 0.dp, y = bubbleZone)
+                .offset(x = 0.dp, y = legendZone + bubbleZone)
                 .width(yAxisWidth)
                 .height(barAreaHeight),
             verticalArrangement = Arrangement.SpaceBetween,
@@ -711,7 +737,7 @@ fun TrendBars(
         Box(
             Modifier
                 .align(Alignment.TopStart)
-                .offset(x = yAxisWidth, y = bubbleZone)
+                .offset(x = yAxisWidth, y = legendZone + bubbleZone)
                 .width(chartWidth)
                 .height(barAreaHeight)
         ) {
@@ -736,9 +762,8 @@ fun TrendBars(
                     }
                 }
             }
-            // 平均线（周/月按天保留）：虚线 + 右侧「平均 xx」标签（不遮柱、不压刻度）
-            if (showAverage) {
-                val avg = points.map { it.ms }.average()
+            // 平均线（周/月按天保留）：图内只画虚线，说明文字统一放上方图例
+            if (avg != null) {
                 val avgFrac = (avg.toFloat() / tickMax).coerceIn(0f, 1f)
                 val avgY = barAreaHeight * (1f - avgFrac)
                 val avgColor = Primary
@@ -756,14 +781,6 @@ fun TrendBars(
                         x += dash * 2f
                     }
                 }
-                Text(
-                    "平均 ${valueOf(avg.toLong())}",
-                    color = Primary,
-                    style = tnum(TextStyle(fontSize = 10.sp)),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .offset(x = 2.dp, y = (avgY - 9.dp).coerceIn(0.dp, barAreaHeight - 14.dp))
-                )
             }
         }
         // 横轴标签（周 7 根带日期；月 30 根抽样 5 个，不重叠）

@@ -109,6 +109,7 @@ import com.usageguard.ui.common.AppFilterChip
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppLabel
 import com.usageguard.ui.common.AppSegmentedControl
+import com.usageguard.ui.common.BgEventBadge
 import com.usageguard.ui.common.Chevron
 import com.usageguard.ui.common.EmptyState
 import com.usageguard.ui.common.EventCard
@@ -148,6 +149,8 @@ import com.usageguard.ui.theme.UpdateRed
 import com.usageguard.ui.theme.ChargeColor
 import com.usageguard.ui.theme.tnum
 import com.usageguard.util.Range
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -156,6 +159,31 @@ import java.time.Instant
 import java.time.ZoneId
 
 // ---------- 首页 ----------
+
+/** 首页上次成功数据快照：返回首页先展示完整旧数据，转场结束后再后台刷新，避免首帧空白与查询抖动。 */
+private data class HomeSnapshot(
+    val range: Range,
+    val home: HomeOverview? = null,
+    val sync: SyncInfo? = null,
+    val daily: List<TrendPoint> = emptyList(),
+    val recentEvents: List<EventLogRow> = emptyList(),
+    val batteryState: BatteryStateRow? = null,
+    val batteryDays: List<BatteryDayRow>? = null,
+    val savedAt: Long = 0L,
+)
+
+private object HomeSnapshotCache {
+    private val cache = java.util.WeakHashMap<UsageRepository, HomeSnapshot>()
+
+    @Synchronized
+    fun get(repo: UsageRepository, range: Range): HomeSnapshot? =
+        cache[repo]?.takeIf { it.range == range }
+
+    @Synchronized
+    fun put(repo: UsageRepository, snapshot: HomeSnapshot) {
+        cache[repo] = snapshot
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -173,8 +201,17 @@ fun HomeScreen(
     refreshKey: Long = 0,
     monitor: MonitorManager? = null,
 ) {
-    var tick by remember { mutableStateOf(0L) }
-    // 前台感知的约 3 秒自动刷新：回前台立即刷新一次，后台/息屏停止轮询（现象四）
+    // 首帧直接使用上次快照（若有），不再 6 路 produceState 同时闪动
+    val initialSnapshot = remember(repo, range) { HomeSnapshotCache.get(repo, range) }
+    var state by remember(repo, range) { mutableStateOf(initialSnapshot?.home) }
+    var sync by remember(repo, range) { mutableStateOf(initialSnapshot?.sync) }
+    var daily by remember(repo, range) { mutableStateOf(initialSnapshot?.daily ?: emptyList()) }
+    var recentEvents by remember(repo, range) { mutableStateOf(initialSnapshot?.recentEvents ?: emptyList()) }
+    var batteryState by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryState) }
+    var batteryDays by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryDays) }
+    var lastLoadedAt by remember(repo, range) { mutableStateOf(initialSnapshot?.savedAt ?: 0L) }
+    var lastRefreshKey by remember(repo, range) { mutableStateOf(refreshKey) }
+    // 前台感知自动刷新：合并为一次后台刷新后统一提交；返回首页先展示缓存，转场约 280ms 后再查
     var foreground by remember { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -188,26 +225,77 @@ fun HomeScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(range, refreshKey, foreground) {
-        if (foreground) {
-            tick++
-            while (true) {
-                delay(3_000)
-                tick++
+    LaunchedEffect(range, refreshKey, foreground, repo) {
+        if (!foreground) return@LaunchedEffect
+        suspend fun loadAll() {
+            val now = Instant.now()
+            val zone = ZoneId.systemDefault()
+            val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+            val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
+            val results = coroutineScope {
+                val h = async { runCatching { repo.home(range, now) }.getOrNull() }
+                val s = async { runCatching { repo.syncInfo() }.getOrNull() }
+                val d = async {
+                    if (range != Range.TODAY) runCatching { repo.dailyUsage(range, now) }.getOrNull() else null
+                }
+                val e = async {
+                    runCatching { repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50) }.getOrNull()
+                }
+                val bs = async {
+                    runCatching { repo.currentBatteryState(now) }.getOrNull()
+                }
+                val bd = async {
+                    runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull()
+                }
+                listOf(h, s, d, e, bs, bd).map { it.await() }
             }
+            @Suppress("UNCHECKED_CAST")
+            val loadedHome = results[0] as? HomeOverview
+            @Suppress("UNCHECKED_CAST")
+            val loadedSync = results[1] as? SyncInfo
+            @Suppress("UNCHECKED_CAST")
+            val loadedDaily = results[2] as? List<TrendPoint>
+            @Suppress("UNCHECKED_CAST")
+            val loadedEvents = results[3] as? List<EventLogRow>
+            @Suppress("UNCHECKED_CAST")
+            val loadedBattery = results[4] as? BatteryStateRow
+            @Suppress("UNCHECKED_CAST")
+            val loadedDays = results[5] as? List<BatteryDayRow>
+            // 一次性提交所有状态，避免各查询到达时间不同导致整页多次重组
+            if (loadedHome != null) state = loadedHome
+            if (loadedSync != null) sync = loadedSync
+            if (loadedDaily != null) daily = loadedDaily
+            if (loadedEvents != null) recentEvents = loadedEvents
+            if (loadedBattery != null) batteryState = loadedBattery
+            if (loadedDays != null) batteryDays = loadedDays
+            val savedAt = System.currentTimeMillis()
+            lastLoadedAt = savedAt
+            lastRefreshKey = refreshKey
+            HomeSnapshotCache.put(
+                repo,
+                HomeSnapshot(
+                    range = range,
+                    home = state,
+                    sync = sync,
+                    daily = daily,
+                    recentEvents = recentEvents,
+                    batteryState = batteryState,
+                    batteryDays = batteryDays,
+                    savedAt = savedAt,
+                ),
+            )
         }
-    }
-    val state by produceState<HomeOverview?>(null, range, refreshKey, tick) {
-        value = repo.home(range, Instant.now())
-    }
-    val sync by produceState<SyncInfo?>(null, refreshKey, tick) {
-        value = repo.syncInfo()
-    }
-    val daily by produceState<List<TrendPoint>>(emptyList(), range, refreshKey, tick) {
-        if (range != Range.TODAY) value = repo.dailyUsage(range, Instant.now())
-    }
-    val recentEvents by produceState<List<EventLogRow>>(emptyList(), refreshKey, tick) {
-        value = repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50)
+        val hasCache = HomeSnapshotCache.get(repo, range) != null
+        val forceRefresh = refreshKey != lastRefreshKey
+        val freshEnough = hasCache && !forceRefresh && System.currentTimeMillis() - lastLoadedAt < 8_000L
+        if (!freshEnough) {
+            if (hasCache) delay(280) // 等转场动画结束再刷新，避免抢主线程帧
+            loadAll()
+        }
+        while (true) {
+            delay(3_000)
+            if (System.currentTimeMillis() - lastLoadedAt >= 8_000L) loadAll()
+        }
     }
     // 首页专用合并（第 2 批第 3.4 项）：先取最近 50 条原始事件，再按同应用同秒同类合并
     val recentGroups = remember(recentEvents) {
@@ -215,16 +303,6 @@ fun HomeScreen(
     }
     // 合并卡片展开状态：按组 key 记忆；切日期重置（3s 刷新同一组仍保持展开）
     var expandedRecent by remember(range) { mutableStateOf<Set<String>>(emptySet()) }
-    val batteryState by produceState<BatteryStateRow?>(null, refreshKey, tick) {
-        value = runCatching { repo.currentBatteryState(Instant.now()) }.getOrNull()
-    }
-    val batteryDays by produceState<List<BatteryDayRow>?>(null, refreshKey, tick) {
-        val zone = ZoneId.systemDefault()
-        val now = Instant.now()
-        val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
-        val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
-        value = runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull()
-    }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         val ov = state
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -411,7 +489,7 @@ fun HomeScreen(
  * 第 2 批第 3 项调整：
  *  - 时间列显示「今天 HH:mm:ss」等（fmtEventTime），字号 12sp，主题次要文字色，列宽 96dp、右对齐、垂直居中；
  *  - 卡片左右内边距 16dp（对称），固定高度 58dp，32dp 图标；
- *  - 「后台」标签（7sp、圆角 3dp、橙色 12% 透明底）；
+ *  - 右侧固定列：可选紧凑「后台」胶囊（按首页字号比例缩放）+ 单个时间（固定宽度、右对齐）；
  *  - 同应用同秒同类合并卡片（count>1）：副标题直接含 ×N（如「TCP ×4」，不带地址），
  *    点击在卡片正下方展开明细（逐条完整副标题 + HH:mm:ss，每条可点进事件详情），再点收起；
  *    单条卡片点击行为不变（直接进事件详情）。
@@ -474,7 +552,7 @@ private fun HomeRecentCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                // 行2：事件名（合并卡片含 ×N）+ 后台标签（有则显示、不占位）
+                // 行2：事件名（合并卡片含 ×N）；后台标签统一移到右侧时间前，避免随描述长短漂移
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         subtitle,
@@ -484,24 +562,21 @@ private fun HomeRecentCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (!g.foreground) {
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "后台",
-                            fontSize = 7.sp,
-                            color = EventBgStrip,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(EventBgStrip.copy(alpha = 0.12f))
-                                .padding(horizontal = 3.dp, vertical = 0.dp),
-                        )
-                    }
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            // 右侧时间列：今天 HH:mm:ss、固定宽度、右对齐、垂直居中（合并卡片取组内最新时间）
+            Spacer(Modifier.width(6.dp))
+            // 右侧固定列：后台紧凑胶囊（按首页字号比例略大）→ 单个时间（固定宽度、右对齐）
+            if (!g.foreground) {
+                BgEventBadge(
+                    fontSize = 8.sp,
+                    horizontalPadding = 3.dp,
+                    corner = 6.5.dp,
+                    height = 12.5.dp,
+                )
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
-                fmtEventTime(g.lastTs, now, zone),
+                fmtEventTime(g.firstTs, now, zone),
                 fontSize = 12.sp,
                 color = TextFaint,
                 maxLines = 1,
