@@ -1,0 +1,194 @@
+package com.usageguard.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.usageguard.data.repo.EventLogRow
+import com.usageguard.data.repo.UsageRepository
+import com.usageguard.data.repo.behaviorCategory
+import com.usageguard.domain.fmtEventTime
+import com.usageguard.ui.common.AppIcon
+import com.usageguard.ui.common.Chevron
+import com.usageguard.ui.common.EmptyState
+import com.usageguard.ui.common.RangeSwitcher
+import com.usageguard.ui.common.UsageHeader
+import com.usageguard.ui.common.UsageProgressBar
+import com.usageguard.ui.theme.tnum
+import androidx.compose.ui.text.TextStyle
+import com.usageguard.ui.theme.Primary
+import com.usageguard.ui.theme.TextFaint
+import com.usageguard.ui.theme.TextMain
+import com.usageguard.ui.theme.TextSub
+import com.usageguard.util.Range
+import java.time.Instant
+import java.time.ZoneId
+
+/** 单分类应用排行行数据（4B：该分类下按 pkg 聚合）。 */
+internal data class CategoryRankRow(
+    val pkg: String,
+    val label: String,
+    val total: Int,
+    val bg: Int,
+    val lastTs: Long,
+)
+
+/**
+ * 4B：单分类记录页（记录页分类视图点击进入）。
+ * 上部该分类下应用排行（→ detail/{pkg}），下部该类事件时间线卡片流（→ 事件详情页）。
+ */
+@Composable
+fun RecordsCategoryScreen(
+    cat: String,
+    range: Range,
+    repo: UsageRepository,
+    onRangeChange: (Range) -> Unit = {},
+    onBack: () -> Unit = {},
+    onOpenApp: (String) -> Unit = {},
+    onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
+) {
+    var bgOnly by rememberSaveable { mutableStateOf(false) }
+    val zone = remember { ZoneId.systemDefault() }
+
+    val ranking by produceState<List<CategoryRankRow>>(emptyList(), cat, range, bgOnly) {
+        val z = ZoneId.systemDefault()
+        val n = Instant.now()
+        val from = range.start(n, z).toEpochMilli()
+        val fg = if (bgOnly) false else null
+        val rows = repo.permissionEventRows(null, from, n.toEpochMilli(), fg)
+            .filter { behaviorCategory(it.op ?: "其他") == cat }
+        val labels = repo.allApps(range, n).associate { it.pkg to it.label }
+        value = rows.groupBy { it.pkg }.map { (pkg, list) ->
+            CategoryRankRow(
+                pkg = pkg,
+                label = labels[pkg] ?: pkg,
+                total = list.size,
+                bg = list.count { !it.foreground },
+                lastTs = list.maxOf { it.ts },
+            )
+        }.sortedByDescending { it.total }
+    }
+
+    val events by produceState<List<EventLogRow>>(emptyList(), cat, range, bgOnly) {
+        val z = ZoneId.systemDefault()
+        val n = Instant.now()
+        val from = range.start(n, z).toEpochMilli()
+        val fg = if (bgOnly) false else null
+        value = repo.permissionEventRows(null, from, n.toEpochMilli(), fg)
+            .filter { behaviorCategory(it.op ?: "其他") == cat }
+            .sortedByDescending { it.ts }
+    }
+
+    val maxTotal = ranking.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
+    val flow = rememberRecordFlowState(events)
+    // 切换筛选（日期/全部/后台）后展开状态按原逻辑清掉，不残留
+    var expandedHour by remember(events) { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        UsageHeader(onBack, title = "$cat 记录", subtitle = "权限行为大类")
+        Column {
+            Spacer(Modifier.height(10.dp))
+            RangeSwitcher(range, onChange = onRangeChange)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip("全部", selected = !bgOnly) { bgOnly = false }
+                FilterChip("后台", selected = bgOnly) { bgOnly = true }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "rank-title") {
+                Text(
+                    "应用排行", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                )
+            }
+            if (ranking.isEmpty()) {
+                item(key = "rank-empty") { EmptyState("该分类下暂无应用记录", modifier = Modifier.fillMaxWidth()) }
+            } else {
+                items(ranking, key = { it.pkg }) { row ->
+                    Card(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onOpenApp(row.pkg) }
+                    ) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            AppIcon(pkg = row.pkg, label = row.label, size = 40.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        row.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                                    )
+                                    Text("${row.total} 次", style = tnum(TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold)), color = Primary)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    buildString {
+                                        if (row.bg > 0) append("后台 ${row.bg} 次 · ")
+                                        append("最近 ${fmtEventTime(row.lastTs, Instant.now(), zone)}")
+                                    },
+                                    style = tnum(TextStyle(fontSize = 11.sp)), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Chevron()
+                        }
+                    }
+                }
+            }
+            item(key = "flow-title") {
+                Text(
+                    "事件时间线", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                )
+            }
+            timelineFlowItems(
+                state = flow,
+                expandedHour = expandedHour,
+                onToggleHour = { expandedHour = it },
+                hasMore = false,
+                loadingMore = false,
+                emptyText = "这段时间没有这类记录。",
+                onLoadMore = {},
+                onOpenEvent = onOpenEvent,
+            )
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}

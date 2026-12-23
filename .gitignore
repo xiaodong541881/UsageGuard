@@ -1,0 +1,32 @@
+# 内存/插件数据
+.memsearch/
+
+# Android 构建产物
+AndroidApp/.gradle/
+AndroidApp/.kotlin/
+AndroidApp/build/
+AndroidApp/**/build/
+AndroidApp/.idea/
+AndroidApp/local.properties
+AndroidApp/captures/
+AndroidApp/app/release/
+
+# 签名密钥与口令（保留在磁盘，不入库；丢失后无法再更新已发布 APK）
+AndroidApp/release.keystore
+AndroidApp/keystore.properties
+
+# 调试日志 / 一次性产物
+*.log
+*.idsig
+*.txt.tmp
+
+# 交付 APK（构建产物，由源码重建）
+*-release.apk
+releases/*/*.apk
+
+# 设计稿截图（非代码，体积大）
+design-mockups/
+
+# 系统文件
+desktop.ini
+Thumbs.db

@@ -1,0 +1,1927 @@
+package com.usageguard.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ybblab.jiumi.adb.AirModePairingManager.PairingState
+import com.ybblab.jiumi.adb.AirModePairingManager.PairingTrustState
+import com.ybblab.jiumi.adb.AirPairingFailure
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.usageguard.data.repo.AppRow
+import com.usageguard.data.repo.AppSort
+import com.usageguard.data.repo.BatteryDayRow
+import com.usageguard.data.repo.BatteryStateRow
+import com.usageguard.data.repo.EventLogRow
+import com.usageguard.data.repo.HeatmapRow
+import com.usageguard.data.repo.HomeOverview
+import com.usageguard.data.repo.SyncInfo
+import com.usageguard.data.repo.UsageRepository
+import com.usageguard.data.repo.behaviorCategory
+import com.usageguard.data.repo.appSourceOf
+import com.usageguard.data.source.AppSource
+import com.usageguard.domain.BatteryMath
+import com.usageguard.domain.EventGroupRow
+import com.usageguard.domain.RiskLevel
+import com.usageguard.domain.TrendPoint
+import com.usageguard.domain.eventKeyOf
+import com.usageguard.domain.fmtHMS
+import com.usageguard.domain.fmtEventTime
+import com.usageguard.domain.hourBucketLabel
+import com.usageguard.domain.mergeHomeRecent
+import com.usageguard.domain.mergeEventGroups
+import com.usageguard.monitor.MonitorManager
+import com.usageguard.monitor.opShortLabel
+import com.usageguard.ui.common.AppFilterChip
+import com.usageguard.ui.common.AppIcon
+import com.usageguard.ui.common.AppLabel
+import com.usageguard.ui.common.AppSegmentedControl
+import com.usageguard.ui.common.Chevron
+import com.usageguard.ui.common.EmptyState
+import com.usageguard.ui.common.EventCard
+import com.usageguard.ui.common.RangeSwitcher
+import com.usageguard.ui.common.SectionTitle
+import com.usageguard.ui.common.SearchField
+import com.usageguard.ui.common.SettingsSectionRow
+import com.usageguard.ui.common.SwitchRow
+import com.usageguard.ui.common.TimelineCurve
+import com.usageguard.ui.common.TrendBars
+import com.usageguard.ui.common.UsageHeader
+import com.usageguard.ui.common.UsageProgressBar
+import com.usageguard.ui.common.fmtDateTime
+import com.usageguard.ui.common.fmtDuration
+import com.usageguard.ui.theme.BgBadgeBg
+import com.usageguard.ui.theme.BgBadgeFg
+import com.usageguard.ui.theme.Card as CardColor
+import com.usageguard.ui.theme.EventBgStrip
+import com.usageguard.ui.theme.EventAbnormalStrip
+import com.usageguard.ui.theme.EventFgStrip
+import com.usageguard.ui.theme.EventNetStrip
+import com.usageguard.ui.theme.FgBadgeBg
+import com.usageguard.ui.theme.FgBadgeFg
+import com.usageguard.ui.theme.Field
+import com.usageguard.ui.theme.HomeStatusRunningBg
+import com.usageguard.ui.theme.HomeStatusRunningDot
+import com.usageguard.ui.theme.HomeStatusRunningText
+import com.usageguard.ui.theme.HomeStatusStoppedBg
+import com.usageguard.ui.theme.HomeStatusStoppedDot
+import com.usageguard.ui.theme.Line
+import com.usageguard.ui.theme.Primary
+import com.usageguard.ui.theme.PrimaryDark
+import com.usageguard.ui.theme.TextFaint
+import com.usageguard.ui.theme.TextMain
+import com.usageguard.ui.theme.TextSub
+import com.usageguard.ui.theme.ChargeColor
+import com.usageguard.ui.theme.tnum
+import com.usageguard.util.Range
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+
+// ---------- 首页 ----------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    range: Range,
+    repo: UsageRepository,
+    onRangeChange: (Range) -> Unit = {},
+    onOpenApp: (String) -> Unit,
+    onOpenApps: () -> Unit,
+    onOpenRecords: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenUsage: () -> Unit = {},
+    onOpenBattery: () -> Unit = {},
+    onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
+    refreshKey: Long = 0,
+    monitor: MonitorManager? = null,
+) {
+    var tick by remember { mutableStateOf(0L) }
+    // 前台感知的约 3 秒自动刷新：回前台立即刷新一次，后台/息屏停止轮询（现象四）
+    var foreground by remember { mutableStateOf(true) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            foreground = when (event) {
+                Lifecycle.Event.ON_RESUME -> true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> false
+                else -> foreground
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(range, refreshKey, foreground) {
+        if (foreground) {
+            tick++
+            while (true) {
+                delay(3_000)
+                tick++
+            }
+        }
+    }
+    val state by produceState<HomeOverview?>(null, range, refreshKey, tick) {
+        value = repo.home(range, Instant.now())
+    }
+    val sync by produceState<SyncInfo?>(null, refreshKey, tick) {
+        value = repo.syncInfo()
+    }
+    val daily by produceState<List<TrendPoint>>(emptyList(), range, refreshKey, tick) {
+        if (range != Range.TODAY) value = repo.dailyUsage(range, Instant.now())
+    }
+    val recentEvents by produceState<List<EventLogRow>>(emptyList(), refreshKey, tick) {
+        value = repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50)
+    }
+    // 首页专用合并（第 2 批第 3.4 项）：先取最近 50 条原始事件，再按同应用同秒同类合并
+    val recentGroups = remember(recentEvents) {
+        mergeHomeRecent(recentEvents, ZoneId.systemDefault())
+    }
+    // 合并卡片展开状态：按组 key 记忆；切日期重置（3s 刷新同一组仍保持展开）
+    var expandedRecent by remember(range) { mutableStateOf<Set<String>>(emptySet()) }
+    val batteryState by produceState<BatteryStateRow?>(null, refreshKey, tick) {
+        value = runCatching { repo.currentBatteryState(Instant.now()) }.getOrNull()
+    }
+    val batteryDays by produceState<List<BatteryDayRow>?>(null, refreshKey, tick) {
+        val zone = ZoneId.systemDefault()
+        val now = Instant.now()
+        val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+        val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
+        value = runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull()
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        val ov = state
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item { Spacer(Modifier.height(10.dp)) }
+                item { HomeStatusBar(sync, monitor, onClick = onOpenSettings) }
+                item { RangeSwitcher(range, onChange = onRangeChange) }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MiniStat("应用", ov?.let { "${it.appCount} 个" } ?: "—", onClick = onOpenApps, modifier = Modifier.weight(1f))
+                        MiniStat("权限调用", ov?.let { "${it.permissionCalls} 次" } ?: "—", onClick = onOpenRecords, modifier = Modifier.weight(1f))
+                        MiniStat("风险应用", ov?.let { "${it.riskAppCount} 个" } ?: "—", onClick = onOpenApps, modifier = Modifier.weight(1f))
+                    }
+                }
+                item {
+                    // 首页大卡：使用统计（顶部标题行 + 大字总时长 + 副标题行）——复测要求删蓝条与小字，
+                    // 卡片只保留三部分，上下间距紧凑整齐
+                    Card(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onOpenUsage() }
+                    ) {
+                        Column(Modifier.padding(20.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "使用统计",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextMain,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "查看 >",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Primary, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                ov?.let { fmtDuration(it.totalUsageMs) } ?: "—",
+                                style = tnum(MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)),
+                                color = TextMain
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                ov?.let {
+                                    "${if (range == Range.TODAY) "今日" else if (range == Range.WEEK) "本周" else "本月"} · " +
+                                        "涉及 ${it.appCount} 个应用 · 后台调用 ${it.backgroundCalls} 次"
+                                } ?: "正在加载…",
+                                style = tnum(MaterialTheme.typography.labelMedium),
+                                color = TextFaint
+                            )
+                        }
+                    }
+                }
+                item {
+                    // 电池统计入口卡（第三批）：电量 + 今日耗电 + 查看 >
+                    Card(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onOpenBattery() }
+                    ) {
+                        Column(Modifier.padding(20.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "电池统计",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextMain,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "查看 >",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Primary, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val bs = batteryState
+                            val level = bs?.level
+                            // 复测修正：充电时不带括号（避免"（交流）"被折行）——主行只到"充电中"，
+                            // 插头类型作为行内小标签紧随其后；充电/未充电主行位置字重一致、高度不抖动
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "电量 ${level?.let { "$it%" } ?: "未知"} · ${plugShort(bs?.charging)}",
+                                    style = tnum(MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)),
+                                    color = TextMain,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (bs?.charging == true && bs.plugType != null && bs.plugType != 0) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        plugTypeName(bs.plugType),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Primary.copy(alpha = 0.12f))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            val zone = remember { ZoneId.systemDefault() }
+                            val now = Instant.now()
+                            val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+                            val yesterdayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate().minusDays(1))
+                            val cur = batteryDays?.firstOrNull { it.dayId == todayId }?.drainPercent
+                            val prev = batteryDays?.firstOrNull { it.dayId == yesterdayId }?.drainPercent
+                            val delta = BatteryMath.deltaPoints(cur, prev)
+                            Text(
+                                buildString {
+                                    append("今日耗电 ")
+                                    append(cur?.let { "$it%" } ?: "未知")
+                                    delta?.let {
+                                        append(" · 较昨日全天 ")
+                                        append(if (it > 0) "+$it" else if (it == 0) "持平" else "$it")
+                                        if (it != 0) append(" 个百分点")
+                                    }
+                                },
+                                style = tnum(MaterialTheme.typography.labelMedium),
+                                color = TextFaint
+                            )
+                        }
+                    }
+                }
+                if (range == Range.TODAY && ov != null) {
+                    item {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("今日权限访问（按小时）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                                Spacer(Modifier.height(10.dp))
+                                TimelineCurve(ov.hourly)
+                            }
+                        }
+                    }
+                } else if (range != Range.TODAY) {
+                    item {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(
+                                    if (range == Range.WEEK) "本周使用时长（按天）" else "本月使用时长（按天）",
+                                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                TrendBars(daily)
+                            }
+                        }
+                    }
+                }
+                item { SectionTitle("最近活动", action = "查看全部", onAction = onOpenRecords) }
+                items(recentGroups, key = { "h-${it.group.type}-${it.group.pkg}-${it.group.firstTs}-${it.group.op ?: ""}" }) { hg ->
+                    val g = hg.group
+                    val key = "h-${g.type}-${g.pkg}-${g.firstTs}-${g.op ?: ""}"
+                    HomeRecentCard(
+                        g = g,
+                        now = Instant.now(),
+                        zone = ZoneId.systemDefault(),
+                        onClick = if (g.count > 1) {
+                            {
+                                android.util.Log.d("HomeToggle", "toggle key=$key in=${key in expandedRecent} size=${expandedRecent.size}")
+                                expandedRecent = if (key in expandedRecent) expandedRecent - key else expandedRecent + key
+                            }
+                        } else eventClick(g, onOpenEvent),
+                        expanded = key in expandedRecent,
+                        detailRows = hg.rows,
+                        onOpenDetail = { r ->
+                            onOpenEvent(r.type, r.pkg, eventKeyOf(r.type, r.op, r.detail), r.ts)
+                        },
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+    }
+}
+
+/**
+ * 首页「最近活动」专用事件卡（仅首页使用；记录页时间线仍用 EventCard，不受影响）。
+ * 第 2 批第 3 项调整：
+ *  - 时间列显示「今天 HH:mm:ss」等（fmtEventTime），字号 12sp，主题次要文字色，列宽 96dp、右对齐、垂直居中；
+ *  - 卡片左右内边距 16dp（对称），固定高度 58dp，32dp 图标；
+ *  - 「后台」标签（7sp、圆角 3dp、橙色 12% 透明底）；
+ *  - 同应用同秒同类合并卡片（count>1）：副标题直接含 ×N（如「TCP ×4」，不带地址），
+ *    点击在卡片正下方展开明细（逐条完整副标题 + HH:mm:ss，每条可点进事件详情），再点收起；
+ *    单条卡片点击行为不变（直接进事件详情）。
+ * 第二批 UI 收尾轮（2026-12-22）调整：
+ *  - 去掉卡片最左侧彩色细竖条（EventFg/Net/AbnormalStrip 仅保留给应用来源圆点使用），
+ *    卡片最左即应用图标，左右内边距对称一致（16dp）；
+ *  - 卡片放大：行高 54→58dp、图标 24→32dp、应用名 12→14sp 加粗、副标题 9→11sp、时间 9→12sp（右对齐）；
+ *  - 列表垂直间距 8→10dp。
+ * 列表稳定唯一 key（带 pkg/type/秒/op）防 3s 刷新重复 key 崩溃。
+ */
+@Composable
+private fun HomeRecentCard(
+    g: EventGroupRow,
+    now: Instant,
+    zone: ZoneId,
+    onClick: (() -> Unit)?,
+    expanded: Boolean = false,
+    detailRows: List<EventLogRow> = emptyList(),
+    onOpenDetail: ((EventLogRow) -> Unit)? = null,
+) {
+    val title = g.label.ifBlank { g.pkg }
+    val netDetail = if (g.detail.startsWith("${g.op?.uppercase()} · ")) g.detail
+    else "${g.op?.uppercase()} · ${g.detail}"
+    // 合并卡片（count>1）：副标题直接用合并文案（已含 ×N）；单条卡片保持原样（不出现 ×1）
+    val subtitle = if (g.count > 1) g.detail else when (g.type) {
+        "network" -> netDetail
+        else -> g.detail
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .animateContentSize(tween(180)),
+    ) {
+        Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 应用图标
+            AppIcon(g.pkg, title, 32.dp)
+            Spacer(Modifier.width(8.dp))
+            // 中间内容区：占满剩余宽度，两行整体垂直居中
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                // 行1：应用名（加粗、单行省略）
+                Text(
+                    title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                // 行2：事件名（合并卡片含 ×N）+ 后台标签（有则显示、不占位）
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        subtitle,
+                        fontSize = 11.sp,
+                        color = TextSub,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (!g.foreground) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "后台",
+                            fontSize = 7.sp,
+                            color = EventBgStrip,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(EventBgStrip.copy(alpha = 0.12f))
+                                .padding(horizontal = 3.dp, vertical = 0.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            // 右侧时间列：今天 HH:mm:ss、固定宽度、右对齐、垂直居中（合并卡片取组内最新时间）
+            Text(
+                fmtEventTime(g.lastTs, now, zone),
+                fontSize = 12.sp,
+                color = TextFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(96.dp),
+            )
+        }
+            // 合并卡片展开明细：逐条完整副标题 + 右侧 HH:mm:ss，每条可点进事件详情（同列表项内，不跳页）
+            if (expanded && detailRows.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                detailRows.forEach { r ->
+                    val detail = when (r.type) {
+                        "network" -> if (r.detail.startsWith("${r.op?.uppercase()} · ")) r.detail
+                        else "${r.op?.uppercase()} · ${r.detail}"
+                        else -> r.detail
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (onOpenDetail != null) Modifier.clickable { onOpenDetail(r) } else Modifier)
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            detail,
+                            fontSize = 10.sp,
+                            color = TextSub,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(fmtHMS(r.ts, zone), fontSize = 10.sp, color = TextFaint)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+// ---------- 应用列表 ----------
+
+@Composable
+fun AppsScreen(
+    range: Range,
+    repo: UsageRepository,
+    onRangeChange: (Range) -> Unit = {},
+    onOpenApp: (String) -> Unit,
+    refreshKey: Long = 0,
+    monitor: MonitorManager? = null,
+) {
+    // 排序下拉：默认使用时长；选中项蓝色高亮并带对勾
+    var sort by rememberSaveable { mutableStateOf(AppSort.USAGE) }
+    var sortOpen by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var status by rememberSaveable { mutableStateOf("ALL") }
+    var sourceFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var tick by remember { mutableStateOf(0) }
+    // 前台约 1s 轻量刷新（与首页同模式：ON_PAUSE / ON_STOP 停止轮询）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var foreground by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    foreground = true
+                    tick++
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> foreground = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(foreground) {
+        if (foreground) {
+            while (true) {
+                delay(1000)
+                tick++
+            }
+        }
+    }
+    val all by produceState<List<AppRow>>(emptyList(), range, refreshKey, tick) {
+        value = repo.allApps(range, Instant.now())
+    }
+    val uninstalled by produceState<List<AppRow>>(emptyList(), range, refreshKey, tick) {
+        val now = Instant.now()
+        val fromMs = range.start(now, java.time.ZoneId.systemDefault()).toEpochMilli()
+        val installed = repo.allApps(range, now).map { it.pkg }.toSet()
+        value = repo.eventPkgs(fromMs, now.toEpochMilli(), null)
+            .filterNot { it in installed }
+            .map { pkg ->
+                AppRow(
+                    pkg = pkg, label = pkg, usageMs = 0L, launches = 0,
+                    score = 0, level = RiskLevel.NORMAL,
+                    installer = null, isSystem = false,
+                    isDisabled = false, isSuspended = false,
+                    lastUsedAt = 0L, source = null,
+                )
+            }
+    }
+    // 「已停用」筛选依据：实时 PackageManager 应用级停用集合（不依赖快照缓存的旧 enabled 字段）
+    val allPkgs = remember(all) { all.map { it.pkg } }
+    val disabledPkgs by produceState<Set<String>>(emptySet(), allPkgs, refreshKey, status) {
+        if (status != "DISABLED") {
+            value = emptySet()
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) { repo.disabledAppPkgs(allPkgs) }
+    }
+    val state = remember(all, uninstalled, disabledPkgs, status, sourceFilter, sort, query) {
+        var rows = all
+        if (status == "DISABLED") rows = rows.filter { it.pkg in disabledPkgs }
+        if (status == "UNINSTALLED") rows = uninstalled
+        if (sourceFilter != null) rows = rows.filter { appSourceOf(it) == sourceFilter }
+        if (query.isNotBlank()) {
+            rows = rows.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
+        }
+        when (sort) {
+            AppSort.USAGE -> rows.sortedByDescending { it.usageMs }
+            AppSort.RISK -> rows.sortedByDescending { it.score }
+            AppSort.NAME -> rows.sortedBy { AppLabel.readable(it.label, it.pkg) }
+        }
+    }
+    val sourceCounts = remember(all) {
+        all.groupingBy { appSourceOf(it) }.eachCount()
+    }
+    val grouped = remember(state) { state.groupBy { appSourceOf(it) } }
+    val sourceOrder = remember(grouped) {
+        val five = SOURCE_STATS_ORDER.map { it.label }.filter { grouped.containsKey(it) }
+        // 其他（未识别来源 / 已卸载记录）也参与分组展示，排在 5 列之后；统计条不显示「其他」列
+        if (grouped.containsKey(AppSource.OTHER.label)) five + AppSource.OTHER.label else five
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(10.dp))
+        // 1. 顶部标题行：左「应用」，右「N 个包」
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("应用", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+            Spacer(Modifier.weight(1f))
+            Text("${all.size} 个包", fontSize = 14.sp, color = TextSub)
+        }
+        Spacer(Modifier.height(8.dp))
+        // 4. 状态切换：全宽三等分蓝白分段条（全部 / 已停用 / 已卸载）
+        AppSegmentedControl(
+            labels = listOf("全部", "已停用", "已卸载"),
+            selectedIndex = when (status) {
+                "DISABLED" -> 1
+                "UNINSTALLED" -> 2
+                else -> 0
+            },
+            onSelect = { idx -> status = listOf("ALL", "DISABLED", "UNINSTALLED")[idx] }
+        )
+        Spacer(Modifier.height(3.dp))
+        Text("已卸载按当前日期范围统计", fontSize = 10.sp, color = TextFaint)
+        Spacer(Modifier.height(6.dp))
+        // 5. 搜索框：圆角浅灰底（共享 SearchField，与全局一致）
+        SearchField(query, { query = it }, "搜索应用名称 / 包名")
+        Spacer(Modifier.height(8.dp))
+        // 6. 来源统计条：严格 5 项（应用商店/自行安装/系统预装/系统组件/系统模块，无「其他」），
+        //    每项上方数字、下方小色点+标签；数字与分组数量一致，五列之和 == 已安装总数；点击联动筛选，再点取消
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                SOURCE_STATS_ORDER.forEachIndexed { i, src ->
+                    if (i > 0) Box(Modifier.width(1.dp).height(34.dp).background(Line))
+                    val sel = sourceFilter == src.label
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { sourceFilter = if (sel) null else src.label }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "${sourceCounts[src.label] ?: 0}", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            color = if (sel) Primary else TextMain
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(5.dp).clip(CircleShape).background(sourceColor(src)))
+                            Spacer(Modifier.width(4.dp))
+                            Text(src.label, fontSize = 10.sp, color = if (sel) Primary else TextFaint)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        // 8. 列表控制行：左「共 N 个应用」，右排序下拉入口（选中项蓝色高亮 + 对勾；点外部/返回键关闭）
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("共 ${state.size} 个应用", fontSize = 13.sp, color = TextFaint)
+            Spacer(Modifier.weight(1f))
+            Box {
+                Row(
+                    Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Field)
+                        .clickable { sortOpen = !sortOpen }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${sortLabel(sort)} ⇅", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain
+                    )
+                }
+                DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                    AppSort.entries.forEach { s ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    sortLabel(s), fontSize = 14.sp,
+                                    color = if (s == sort) Primary else TextMain,
+                                    fontWeight = if (s == sort) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            trailingIcon = {
+                                if (s == sort) Icon(Icons.Filled.Check, contentDescription = "已选", tint = Primary)
+                            },
+                            onClick = { sort = s; sortOpen = false },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        // 9. 所有应用放在一个白色大圆角容器内，按来源分组；组与组、行与行之间用细分割线。
+        //    搜索/筛选无结果时不渲染空容器，显示统一空态文案
+        if (state.isEmpty()) {
+            EmptyState("暂无匹配应用", modifier = Modifier.fillMaxWidth())
+        } else {
+            Card(Modifier.fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxWidth()) {
+                    var firstGroup = true
+                    sourceOrder.forEach { src ->
+                        val rows = grouped[src] ?: return@forEach
+                        if (!firstGroup) {
+                            item(key = "div-hdr-$src") {
+                                HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                            }
+                        }
+                        firstGroup = false
+                        item(key = "hdr-$src") {
+                            Text(
+                                "$src · ${rows.size}",
+                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextFaint,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                        rows.forEachIndexed { i, a ->
+                            if (i > 0) {
+                                item(key = "div-${a.pkg}") {
+                                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                                }
+                            }
+                            item(key = a.pkg) { AppListRow(a, onOpenApp) }
+                        }
+                    }
+                    item { Spacer(Modifier.height(24.dp)) }
+                }
+            }
+        }
+    }
+}
+
+/** 排序项显示名。 */
+private fun sortLabel(s: AppSort): String = when (s) {
+    AppSort.USAGE -> "使用时长"
+    AppSort.RISK -> "风险分"
+    AppSort.NAME -> "名称"
+}
+
+/** 来源统计条固定 5 项（应用商店/自行安装/系统预装/系统组件/系统模块；删除「其他」）。 */
+private val SOURCE_STATS_ORDER: List<AppSource> = listOf(
+    AppSource.APP_STORE,
+    AppSource.SIDELOADED,
+    AppSource.SYSTEM_PREINSTALLED,
+    AppSource.SYSTEM_COMPONENT,
+    AppSource.SYSTEM_MODULE,
+)
+
+/** 来源小色点配色（复用主题变量，不写死色值）。 */
+@Composable
+private fun sourceColor(src: AppSource): Color = when (src) {
+    AppSource.APP_STORE -> Primary
+    AppSource.SIDELOADED -> EventFgStrip
+    AppSource.SYSTEM_PREINSTALLED -> ChargeColor
+    AppSource.SYSTEM_COMPONENT -> EventNetStrip
+    AppSource.SYSTEM_MODULE -> EventAbnormalStrip
+    AppSource.OTHER -> TextFaint
+}
+
+/** 4A-1 返工：应用列表项（图标 + 两行文字 + 箭头；无右侧来源胶囊与多余摘要；整行热区 ≥44dp）。 */
+@Composable
+private fun AppListRow(a: AppRow, onOpenApp: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable { onOpenApp(a.pkg) }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppIcon(a.pkg, a.label, 40.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                AppLabel.readable(a.label, a.pkg), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                a.pkg, fontSize = 12.sp, color = TextFaint,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Chevron()
+    }
+}
+
+@Composable
+fun FilterChip(text: String, selected: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) Primary else CardColor)
+            .clickable { onToggle() }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text, fontSize = 14.sp,
+            color = if (selected) Color.White else TextSub,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+// ---------- 记录 ----------
+
+@Composable
+fun RecordsScreen(
+    range: Range,
+    repo: UsageRepository,
+    onRangeChange: (Range) -> Unit = {},
+    onOpenApp: (String) -> Unit,
+    onBack: () -> Unit = {},
+    onOpenCategory: (String) -> Unit = {},
+    onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
+) {
+    var view by rememberSaveable { mutableStateOf("TIMELINE") }
+    var bgOnly by rememberSaveable { mutableStateOf(false) }
+    val zone = remember { ZoneId.systemDefault() }
+    var fromMs by remember(range) { mutableStateOf(range.start(Instant.now(), zone).toEpochMilli()) }
+    var total by remember { mutableStateOf(0) }
+    var events by remember { mutableStateOf<List<EventLogRow>>(emptyList()) }
+    var limit by remember { mutableStateOf(500) }
+    var hasMore by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var appShown by remember { mutableStateOf(20) }
+    var tick by remember { mutableStateOf(0) }
+
+    // 返回前台立即刷新（从二级页/应用详情返回时即时取数，不等 ticker）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) tick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 切范围/筛选：重置分页计数与总数（不在此取列表，避免与下面的取数 effect 重复请求）
+    LaunchedEffect(range, bgOnly, tick) {
+        fromMs = range.start(Instant.now(), zone).toEpochMilli()
+        limit = 500
+        appShown = 20
+        total = repo.eventLogCount(null, fromMs, System.currentTimeMillis(), if (bgOnly) false else null)
+    }
+
+    // 列表数据跟随 limit/范围/筛选 State 重新计算（点「加载更多」只改 limit，State 驱动取数即重组刷新；
+    // 切条件时旧协程自动取消，不重复加载同一批；loadingMore 用 try/finally 复位，异常/取消也不卡按钮）
+    LaunchedEffect(limit, range, bgOnly, tick) {
+        loadingMore = true
+        try {
+            val toMs = System.currentTimeMillis()
+            val rows = repo.eventLogRange(null, fromMs, toMs, if (bgOnly) false else null, 0, limit)
+            events = rows
+            hasMore = rows.size >= limit
+        } finally {
+            loadingMore = false
+        }
+    }
+
+    // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）
+    val appRows by produceState<List<AppViewRow>>(emptyList(), range, bgOnly, tick) {
+        val now = Instant.now()
+        val z = ZoneId.systemDefault()
+        val from = range.start(now, z).toEpochMilli()
+        val fg = if (bgOnly) false else null
+        val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
+        val labels = repo.allApps(range, now).associate { it.pkg to it.label }
+        value = rows.groupBy { it.pkg }.map { (pkg, list) ->
+            val byOp = list.groupBy { it.op }
+            val byCat = list.groupBy { behaviorCategory(it.op ?: "其他") }
+            AppViewRow(
+                pkg = pkg,
+                label = labels[pkg] ?: pkg,
+                total = list.size,
+                bg = list.count { !it.foreground },
+                topOp = byOp.maxByOrNull { it.value.size }?.key,
+                topCount = byOp.values.maxOfOrNull { it.size } ?: 0,
+                catSummary = byCat.entries.sortedByDescending { it.value.size }.take(3).map { it.key },
+            )
+        }.sortedByDescending { it.total }
+    }
+
+    // 分类视图：权限事件按行为大类聚合（覆盖应用数/总次数/后台次数/最近时间）
+    val catRows by produceState<List<CatViewRow>>(emptyList(), range, bgOnly, tick) {
+        val now = Instant.now()
+        val z = ZoneId.systemDefault()
+        val from = range.start(now, z).toEpochMilli()
+        val fg = if (bgOnly) false else null
+        val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
+        value = rows.groupBy { behaviorCategory(it.op ?: "其他") }
+            .map { (cat, list) ->
+                CatViewRow(
+                    cat = cat,
+                    apps = list.map { it.pkg }.distinct().size,
+                    total = list.size,
+                    bg = list.count { !it.foreground },
+                    lastTs = list.maxOf { it.ts },
+                )
+            }
+            .sortedByDescending { it.total }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        UsageHeader(onBack, title = "记录", subtitle = "共 $total 条记录")
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(10.dp))
+            AppSegmentedControl(
+                labels = listOf("时间线", "应用", "分类"),
+                selectedIndex = when (view) { "APPS" -> 1; "CATEGORIES" -> 2; else -> 0 },
+                onSelect = { view = listOf("TIMELINE", "APPS", "CATEGORIES")[it] },
+            )
+            Spacer(Modifier.height(10.dp))
+            RangeSwitcher(range, onChange = onRangeChange)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppFilterChip("全部", selected = !bgOnly) { bgOnly = false }
+                AppFilterChip("后台", selected = bgOnly) { bgOnly = true }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        when (view) {
+            "APPS" -> RecordsAppView(
+                rows = appRows,
+                shown = appShown,
+                emptyText = if (bgOnly) "该时间范围暂无后台应用记录" else "该时间范围暂无应用记录",
+                onShowMore = { appShown += 20 },
+                onOpenApp = onOpenApp,
+            )
+            "CATEGORIES" -> RecordsCategoriesView(
+                rows = catRows,
+                emptyText = if (bgOnly) "该时间范围暂无后台分类记录" else "该时间范围暂无分类记录",
+                onOpenCategory = onOpenCategory,
+            )
+            else -> RecordsTimelineFlow(
+                events = events,
+                hasMore = hasMore,
+                loadingMore = loadingMore,
+                emptyText = if (bgOnly) "该时间范围暂无后台记录" else "该时间范围暂无记录",
+                onLoadMore = {
+                    if (!loadingMore && hasMore) {
+                        limit += 500
+                    }
+                },
+                onOpenEvent = onOpenEvent,
+            )
+        }
+    }
+}
+
+/** 应用视图行数据（4B：记录页按 pkg 聚合权限事件）。 */
+internal data class AppViewRow(
+    val pkg: String,
+    val label: String,
+    val total: Int,
+    val bg: Int,
+    val topOp: String?,
+    val topCount: Int,
+    val catSummary: List<String>,
+)
+
+/** 分类视图行数据（4B：记录页按行为大类聚合权限事件）。 */
+internal data class CatViewRow(
+    val cat: String,
+    val apps: Int,
+    val total: Int,
+    val bg: Int,
+    val lastTs: Long,
+)
+
+/** 2C 时间线卡片流的合并组与小时桶状态（宿主需为 @Composable）。 */
+@Composable
+internal fun rememberRecordFlowState(events: List<EventLogRow>): RecordFlowState {
+    val zone = ZoneId.systemDefault()
+    val now = remember(events) { Instant.now() }
+    val groups = remember(events) { mergeEventGroups(events, zone, now) }
+    // 第 2 批第 1 项：不再顶部单列最新几条，全部按小时折叠（第一条即最新小时折叠行）
+    val buckets = remember(groups) {
+        val map = LinkedHashMap<String, MutableList<EventGroupRow>>()
+        for (g in groups) {
+            map.getOrPut(hourBucketLabel(g.firstTs, now, zone)) { mutableListOf() }.add(g)
+        }
+        map.toList()
+    }
+    return RecordFlowState(buckets)
+}
+
+/** 时间线卡片流的状态载体。 */
+internal class RecordFlowState(
+    val buckets: List<Pair<String, List<EventGroupRow>>>,
+)
+
+/** 2C 时间线卡片流的 LazyList 内容（小时折叠 + 加载更多 + 空态），供记录页/单应用/单分类共用，行为与 2C 完全一致。 */
+internal fun LazyListScope.timelineFlowItems(
+    state: RecordFlowState,
+    expandedHour: String?,
+    onToggleHour: (String?) -> Unit,
+    hasMore: Boolean,
+    loadingMore: Boolean,
+    emptyText: String,
+    onLoadMore: () -> Unit,
+    onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit,
+) {
+    if (state.buckets.isEmpty()) {
+        item { EmptyState(emptyText, modifier = Modifier.fillMaxWidth()) }
+    } else {
+        state.buckets.forEach { (label, gs) ->
+            item(key = "b-$label") {
+                val expanded = expandedHour == label
+                HourSummaryRow(
+                    label = label,
+                    count = gs.size,
+                    summary = gs.first().let { "${it.label} · ${it.detail}" },
+                    expanded = expanded,
+                    onToggle = { onToggleHour(if (expanded) null else label) },
+                )
+            }
+            if (expandedHour == label) {
+                items(gs, key = { "g-${it.type}-${it.pkg}-${eventKeyOf(it.type, it.op, it.detail)}-${it.firstTs}" }) { g ->
+                    EventCard(
+                        g, Instant.now(), ZoneId.systemDefault(),
+                        onClick = eventClick(g, onOpenEvent)
+                    )
+                }
+            }
+        }
+        if (hasMore) {
+            item(key = "load-more") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    // 热区 ≥44dp：整颗按钮可点，不被底部导航/其它层挡住
+                    TextButton(
+                        enabled = !loadingMore,
+                        onClick = onLoadMore,
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    ) {
+                        Text(if (loadingMore) "加载中…" else "加载更多", fontSize = 13.sp, color = Primary)
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/** 记录页/单应用/单分类共用的 2C 时间线卡片流包装（行为与 2C 完全一致）。 */
+@Composable
+internal fun RecordsTimelineFlow(
+    events: List<EventLogRow>,
+    hasMore: Boolean,
+    loadingMore: Boolean,
+    emptyText: String,
+    onLoadMore: () -> Unit,
+    onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit,
+) {
+    val flow = rememberRecordFlowState(events)
+    // 切换筛选（今天/本周/本月/总共、全部/后台、视图）后展开状态按原逻辑清掉，不残留
+    var expandedHour by remember(events) { mutableStateOf<String?>(null) }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        timelineFlowItems(flow, expandedHour, { expandedHour = it }, hasMore, loadingMore, emptyText, onLoadMore, onOpenEvent)
+    }
+}
+
+/** 4B 记录页应用视图：按 pkg 聚合权限事件（Top 20 + 查看更多）。 */
+@Composable
+internal fun RecordsAppView(
+    rows: List<AppViewRow>,
+    shown: Int,
+    emptyText: String,
+    onShowMore: () -> Unit,
+    onOpenApp: (String) -> Unit,
+) {
+    val visible = rows.take(shown)
+    val maxTotal = rows.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (rows.isEmpty()) {
+            item { EmptyState(emptyText, modifier = Modifier.fillMaxWidth()) }
+        } else {
+            visible.forEachIndexed { i, row ->
+                item(key = row.pkg) {
+                    AppViewRowItem(rank = i + 1, row = row, maxTotal = maxTotal, onOpenApp = onOpenApp)
+                }
+            }
+            if (rows.size > shown) {
+                item(key = "more") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        TextButton(onClick = onShowMore) {
+                            Text("查看更多", fontSize = 13.sp, color = Primary)
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+/** 4B 记录页应用视图行：序号 / 图标 / 名称 / 权限摘要 / 总次数 / 进度条 / 后台次数 / Top 事件 / 箭头。 */
+@Composable
+private fun AppViewRowItem(rank: Int, row: AppViewRow, maxTotal: Int, onOpenApp: (String) -> Unit) {
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onOpenApp(row.pkg) }
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$rank", fontSize = 12.sp, color = TextFaint, modifier = Modifier.width(26.dp))
+            AppIcon(pkg = row.pkg, label = row.label, size = 40.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        row.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                    )
+                    Text("${row.total} 次", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Primary)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    buildString {
+                        if (row.catSummary.isNotEmpty()) append(row.catSummary.joinToString(" · "))
+                        if (row.bg > 0) append(if (isNotEmpty()) " · " else "").append("后台 ${row.bg} 次")
+                    },
+                    fontSize = 11.sp, color = TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    row.topOp?.let { "${opShortLabel(it)} ×${row.topCount}" } ?: "",
+                    fontSize = 11.sp, color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Chevron()
+        }
+    }
+}
+
+/** 4B 记录页分类视图：按 categoryOpsShort 行为大类聚合权限事件。 */
+@Composable
+internal fun RecordsCategoriesView(
+    rows: List<CatViewRow>,
+    emptyText: String,
+    onOpenCategory: (String) -> Unit,
+) {
+    val maxTotal = rows.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "hint") {
+            Text(
+                "权限行为大类", fontSize = 11.sp, color = TextFaint,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        }
+        if (rows.isEmpty()) {
+            item { EmptyState(emptyText, modifier = Modifier.fillMaxWidth()) }
+        } else {
+            items(rows, key = { it.cat }) { row ->
+                CatViewRowItem(row = row, maxTotal = maxTotal, onOpenCategory = onOpenCategory)
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+/** 4B 记录页分类视图行：主题色首字图标 / 分类名 / 覆盖应用数 / 总次数 / 进度条 / 后台次数 / 最近时间 / 箭头。 */
+@Composable
+private fun CatViewRowItem(row: CatViewRow, maxTotal: Int, onOpenCategory: (String) -> Unit) {
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onOpenCategory(row.cat) }
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            CatCharIcon(row.cat)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        row.cat, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (row.bg > 0) {
+                        Text("后台 ${row.bg} 次", fontSize = 11.sp, color = TextFaint)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Chevron()
+                }
+                Spacer(Modifier.height(2.dp))
+                Text("覆盖 ${row.apps} 个应用 · 总 ${row.total} 次", fontSize = 11.sp, color = TextFaint)
+                Spacer(Modifier.height(6.dp))
+                UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
+                Spacer(Modifier.height(4.dp))
+                Text("最近 ${fmtEventTime(row.lastTs, Instant.now(), ZoneId.systemDefault())}", fontSize = 11.sp, color = TextSub)
+            }
+        }
+    }
+}
+
+/** 分类图标：主题色底 + 首字（不硬编码色值）。 */
+@Composable
+private fun CatCharIcon(cat: String) {
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Primary.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(cat.take(1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Primary)
+    }
+}
+
+private fun eventClick(
+    g: EventGroupRow,
+    onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit,
+): (() -> Unit)? =
+    if (g.pkg.startsWith("system:")) null
+    else {
+        {
+            onOpenEvent(
+                g.type, g.pkg,
+                eventKeyOf(g.type, g.op, g.detail),
+                g.firstTs
+            )
+        }
+    }
+
+/** 记录页小时折叠摘要条：时段 / 记录数 / 主要应用事件摘要；展开只影响当前时段。 */
+@Composable
+private fun HourSummaryRow(
+    label: String,
+    count: Int,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onToggle() }
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "$count 条记录 · $summary",
+                    fontSize = 12.sp, color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                if (expanded) "收起 ▴" else "展开 ▾",
+                fontSize = 12.sp, color = Primary, fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+fun FgBgBadge(foreground: Boolean) {
+    val (bg, fg, txt) = if (foreground) {
+        Triple(FgBadgeBg, FgBadgeFg, "前台")
+    } else {
+        Triple(BgBadgeBg, BgBadgeFg, "后台")
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(txt, fontSize = 11.sp, color = fg, fontWeight = FontWeight.Bold)
+    }
+}
+
+// ---------- 设置 ----------
+
+@Composable
+fun SettingsScreen(
+    repo: UsageRepository,
+    onRules: () -> Unit,
+    monitor: MonitorManager?,
+    onPairing: () -> Unit,
+    onHistory: () -> Unit = {},
+    onPerms: () -> Unit = {},
+    onPrivacy: () -> Unit = {},
+    onExclusions: () -> Unit = {},
+    onCapture: () -> Unit = {},
+    onNotifications: () -> Unit = {},
+    onData: () -> Unit = {},
+    onWeekly: () -> Unit = {},
+    onAbout: () -> Unit = {},
+    themeMode: String = "system",
+    onThemeMode: (String) -> Unit = {},
+    hideRecent: Boolean = false,
+    onHideRecent: (Boolean) -> Unit = {},
+) {
+    val scope = rememberCoroutineScope()
+    val info by produceState<SyncInfo?>(null) { value = repo.syncInfo() }
+    val mon by monitor?.state?.collectAsState() ?: remember { mutableStateOf(MonitorManager.UiState()) }
+    val context = LocalContext.current
+    val versionName = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            .getOrNull() ?: "?"
+    }
+    var autostart by remember { mutableStateOf(monitor?.autostartEnabled ?: true) }
+    // 回到设置页即自愈：监控被系统清理/广播丢失停摆时，无需手动点「开始监控」
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, monitor) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) monitor?.onResume()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+        Spacer(Modifier.height(8.dp))
+        // ---- 组1：实时监控 ----
+        if (monitor != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("实时监控", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                    Spacer(Modifier.height(6.dp))
+                    val methods = MonitorManager.Method.entries.filter { it != MonitorManager.Method.NETWORK }
+                    AppSegmentedControl(
+                        labels = methods.map { m ->
+                            when (m) {
+                                MonitorManager.Method.ROOT -> "Root"
+                                MonitorManager.Method.WIRELESS -> "无线调试"
+                                else -> "Shizuku"
+                            }
+                        },
+                        selectedIndex = methods.indexOf(mon.method),
+                        onSelect = { idx -> monitor.setMethod(methods[idx]) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val problem = mon.problem
+                    val status = when {
+                        mon.starting -> "正在启动探针…"
+                        mon.running -> "监控运行中 · 累计已采集 ${mon.eventCount} 条事件"
+                        problem != null -> problem
+                        else -> "未运行"
+                    }
+                    Text(status, fontSize = 13.sp, color = if (problem != null) PrimaryDark else TextFaint)
+                    if (problem != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("状态：Root ${if (mon.rootReady) "可用" else "未授权"} · 无线 ${if (mon.wirelessReady) "已配对" else "未配对"} · Shizuku ${if (mon.shizukuReady) "就绪" else "未安装"}",
+                            fontSize = 12.sp, color = TextFaint)
+                        // 复测问题二：Root 授权失败/探针未回连时给出一条可操作路径（打开 Root 管理器）
+                        if (mon.method == MonitorManager.Method.ROOT &&
+                            (problem.contains("未授权") || problem.contains("Root 管理器") || problem.contains("未回连"))
+                        ) {
+                            TextButton(onClick = { openRootManager(context) }) {
+                                Text("打开 Root 管理器", fontSize = 13.sp, color = Primary)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { if (mon.running) monitor.stop() else monitor.start() },
+                            modifier = Modifier.weight(1f),
+                            enabled = !mon.starting
+                        ) { Text(if (mon.running) "停止监控" else "开始监控", fontSize = 15.sp) }
+                        if (mon.method == MonitorManager.Method.WIRELESS) {
+                            Button(
+                                onClick = onPairing,
+                                modifier = Modifier.weight(1f),
+                                enabled = !mon.running
+                            ) { Text("无线配对", fontSize = 15.sp) }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+        // ---- 组2：采集与白名单 ----
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                Text("采集与白名单", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                SettingsSectionRow(
+                    label = "监控白名单",
+                    secondLine = "忽略这些应用的采集与提醒",
+                    onClick = onExclusions
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "采集开关",
+                    secondLine = "权限访问 · 网络连接 · 异常检测",
+                    onClick = onCapture
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // ---- 组3：提醒与自启 ----
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                Text("提醒与自启", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                SettingsSectionRow(
+                    label = "提醒设置",
+                    secondLine = "常驻通知 · 风险阈值 · 免打扰时段",
+                    onClick = onNotifications
+                )
+                SettingsDivider()
+                SwitchRow(
+                    label = "监控自启",
+                    secondLine = "开机后自动开始监控",
+                    checked = autostart,
+                    onCheckedChange = { enabled ->
+                        autostart = enabled
+                        monitor?.autostartEnabled = enabled
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // ---- 组4：数据 ----
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                Text("数据", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                info?.let {
+                    val last = it.lastSyncTs?.let { ts -> fmtDateTime(ts) } ?: "从未同步"
+                    Text("上次同步：$last · 记录 ${it.eventCount} 条 · 异常 ${it.abnormalCount} 条",
+                        fontSize = 12.sp, color = TextFaint,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                }
+                SettingsSectionRow(
+                    label = "备份与导出",
+                    secondLine = "导出权限 / 网络记录为 CSV",
+                    onClick = onData
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "数据保留",
+                    secondLine = "自动清理旧记录",
+                    onClick = onData
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "隐私周报",
+                    secondLine = "每周隐私健康报告与深夜活动",
+                    onClick = onWeekly
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "系统历史",
+                    secondLine = "系统自己保留的权限访问记录（监测开始前）",
+                    onClick = onHistory
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "隐私仪表盘",
+                    secondLine = "按权限类别总览与一键管理",
+                    onClick = onPrivacy
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "应用敏感权限",
+                    secondLine = "查看应用被授予的敏感权限，一键跳转系统设置",
+                    onClick = onPerms
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // ---- 组5：界面 ----
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                Text("界面", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("深色模式", fontSize = 14.sp, color = TextMain,
+                    modifier = Modifier.padding(horizontal = 16.dp))
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    AppSegmentedControl(
+                        labels = listOf("跟随系统", "浅色", "深色"),
+                        selectedIndex = when (themeMode) {
+                            "light" -> 1
+                            "dark" -> 2
+                            else -> 0
+                        },
+                        onSelect = { idx -> onThemeMode(listOf("system", "light", "dark")[idx]) }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                SwitchRow(
+                    label = "隐藏最近任务",
+                    secondLine = "最近任务与截图不显示本应用内容",
+                    checked = hideRecent,
+                    onCheckedChange = onHideRecent,
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // ---- 组6：关于 ----
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                Text("关于", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                SettingsSectionRow(label = "风险分怎么算", secondLine = "查看完整加分规则", onClick = onRules)
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "关于本应用",
+                    secondLine = "版本 v$versionName · 数据只存本地 · 不联网",
+                    onClick = onAbout
+                )
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+}
+
+/** 设置分组内分隔线：与组标题/行文字左缘对齐，左右各留 16dp。 */
+@Composable
+private fun SettingsDivider() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(1.dp)
+            .background(Line)
+    )
+}
+
+// ---------- 无线调试配对 ----------
+
+@Composable
+fun PairingScreen(
+    monitor: MonitorManager,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val state by monitor.pairingState.collectAsState()
+    val trust by monitor.pairingTrust.collectAsState()
+    val failure by monitor.pairingFailure.collectAsState()
+    var code by rememberSaveable { mutableStateOf("") }
+    var autoSubmitted by rememberSaveable { mutableStateOf("") }
+    var confirmUnpair by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* 授权结果在用户下一次点击「开始配对」时生效 */ }
+
+    val inFlow = state == PairingState.DISCOVERING || state == PairingState.AWAITING_CODE || state == PairingState.PAIRING
+    val connectionFailed = failure in setOf(
+        AirPairingFailure.LOCAL_ADB_CONNECTION_FAILED, AirPairingFailure.ADB_CONNECTION_FAILED,
+        AirPairingFailure.ADB_ENDPOINT_UNREACHABLE, AirPairingFailure.WIRELESS_DEBUGGING_OFF,
+        AirPairingFailure.WIFI_UNAVAILABLE
+    )
+
+    // 自动配对：应用在后台排队提交，规避 MIUI 切页杀配对会话。
+    LaunchedEffect(state, code, failure, trust) {
+        if (code.length == 6 && trust != PairingTrustState.PAIRED) {
+            val canAuto = autoSubmitted != code ||
+                (failure != null && state == PairingState.DISCOVERING)
+            if (canAuto) {
+                if (state == PairingState.IDLE) {
+                    monitor.pairing.startRequiredPairing(
+                        com.ybblab.jiumi.adb.AirModePairingManager.PairingInput.APP
+                    )
+                }
+                if (state == PairingState.DISCOVERING || state == PairingState.AWAITING_CODE) {
+                    if (monitor.pairing.submitInAppPairingCode(code)) autoSubmitted = code
+                }
+            }
+        }
+    }
+
+    fun openDeveloperOptions() {
+        runCatching {
+            val highlight = "toggle_adb_wireless"
+            val args = Bundle().apply { putString(":settings:fragment_args_key", highlight) }
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    .putExtra(":settings:fragment_args_key", highlight)
+                    .putExtra(":settings:show_fragment_args", args)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    fun startNotificationPairing() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (monitor.startPairing(
+                com.ybblab.jiumi.adb.AirModePairingManager.PairingInput.NOTIFICATION
+            )
+        ) {
+            monitor.preparePairingSettings()
+            openDeveloperOptions()
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("无线调试配对", fontSize = 15.sp, color = TextSub)
+                Spacer(Modifier.height(6.dp))
+                val trustText = when (trust) {
+                    PairingTrustState.PAIRED -> "已配对"
+                    PairingTrustState.PAIRING_REQUIRED -> "需要重新配对"
+                    else -> "未配对"
+                }
+                Text("状态：${trustText}（${state.name}）", fontSize = 13.sp, color = TextMain)
+                Spacer(Modifier.height(4.dp))
+                val statusText = when {
+                    trust == PairingTrustState.PAIRED -> "配对成功，可以开始监控了"
+                    trust == PairingTrustState.PAIRING_REQUIRED -> "检测到调试密钥已失效，请重新配对"
+                    state == PairingState.DISCOVERING -> "正在查找配对服务…"
+                    state == PairingState.AWAITING_CODE -> "请在系统「无线调试」弹窗出现后，在通知里输入配对码"
+                    state == PairingState.PAIRING -> "正在配对…"
+                    state == PairingState.CONNECTING -> "正在连接…"
+                    else -> "点击下方「开始配对」"
+                }
+                Text(statusText, fontSize = 13.sp, color = TextSub)
+                failure?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text("失败：${it.name}", fontSize = 12.sp, color = PrimaryDark)
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(
+                                android.content.Context.CLIPBOARD_SERVICE
+                            ) as android.content.ClipboardManager
+                            cm.setPrimaryClip(
+                                android.content.ClipData.newPlainText(
+                                    "pairing", monitor.pairingDiagnostics()
+                                )
+                            )
+                            android.widget.Toast.makeText(
+                                context, "诊断信息已复制", android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) { Text("复制诊断信息", fontSize = 13.sp) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "1. 打开手机「开发者选项 → 无线调试」并确认开启\n" +
+                        "2. 点「使用配对码配对设备」，记下 6 位配对码\n" +
+                        "3. 在通知里输入配对码（应用在后台自动完成配对）",
+                    fontSize = 13.sp, color = TextSub, lineHeight = 20.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                // 手动输入入口（备用）：与自动提交互补
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) code = it },
+                    label = { Text("配对码（备用）") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val ok = monitor.pairing.startRequiredPairing(com.ybblab.jiumi.adb.AirModePairingManager.PairingInput.APP)
+                                if (ok && code.length == 6) monitor.pairing.submitInAppPairingCode(code)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("配对", fontSize = 15.sp) }
+                    Button(onClick = { monitor.pairing.stopInAppPairing() }, modifier = Modifier.weight(1f)) {
+                        Text("取消", fontSize = 15.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // 底部动作（仿揪咪逻辑）：配对中→取消；连接失败→重试；已配对→完成；否则→开始配对
+        when {
+            inFlow -> Button(
+                onClick = { monitor.cancelPairing() },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("取消配对", fontSize = 15.sp) }
+
+            connectionFailed && trust != PairingTrustState.PAIRED -> Button(
+                onClick = { monitor.retryWirelessConnection() },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("重试连接", fontSize = 15.sp) }
+
+            trust == PairingTrustState.PAIRED -> {
+                Button(
+                    onClick = onBack,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("完成", fontSize = 15.sp) }
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = { confirmUnpair = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("解除配对", fontSize = 14.sp, color = PrimaryDark) }
+            }
+
+            else -> Button(
+                onClick = { startNotificationPairing() },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("开始配对（通知输入）", fontSize = 15.sp) }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (confirmUnpair) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmUnpair = false },
+            title = { Text("解除配对？") },
+            text = { Text("解除后需重新配对才能通过无线调试启动监控。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        monitor.unpair()
+                        confirmUnpair = false
+                    }
+                ) { Text("解除", color = PrimaryDark) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnpair = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+// ---------- 主页辅助（v1.5.1） ----------
+
+/** 监控状态条：有数据=运行中（绿点+上次同步），无数据=未运行（灰点，点击去设置）。 */
+@Composable
+private fun HomeStatusBar(sync: SyncInfo?, monitor: MonitorManager?, onClick: () -> Unit) {
+    val monState by monitor?.state?.collectAsState()
+        ?: remember { mutableStateOf(MonitorManager.UiState()) }
+    // 以真实运行态为准：进程被杀 / 未开始监控时如实显示「未运行」，
+    // 不再仅凭历史同步时间（lastSyncTs）判定运行中（那会在重启后残留“监控运行中”假象）。
+    val running = monState.running
+    var showDetail by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (running) HomeStatusRunningBg else HomeStatusStoppedBg)
+            .clickable { showDetail = true }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (running) HomeStatusRunningDot else HomeStatusStoppedDot)
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (running) "监控运行中 · 累计已采集 ${sync?.eventCount ?: 0} 条"
+                else monState.problem?.let { "监控已停止：$it" } ?: "监控未运行 · 点击查看监控详情",
+                style = tnum(TextStyle(fontSize = 13.sp)),
+                color = if (running) HomeStatusRunningText else TextSub,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            if (running) {
+                Text(
+                    "更新于 ${fmtDateTime(sync?.lastSyncTs ?: 0L)}",
+                    style = tnum(TextStyle(fontSize = 11.sp)), color = HomeStatusRunningText,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (running) {
+            Text("详情", fontSize = 13.sp, color = Primary)
+        }
+    }
+    if (showDetail) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDetail = false },
+            title = { Text("监控详情", fontSize = 17.sp) },
+            text = {
+                Column {
+                    Text("通道：${methodLabel(monState.method)}", fontSize = 14.sp, color = TextMain)
+                    Spacer(Modifier.height(6.dp))
+                    Text("状态：${if (running) "运行中" else "未运行"}", fontSize = 14.sp, color = TextMain)
+                    Spacer(Modifier.height(6.dp))
+                    if (!running && monState.problem != null) {
+                        Text("问题：${monState.problem}", fontSize = 14.sp, color = TextMain)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text("已采集：${monState.eventCount} 条事件", fontSize = 14.sp, color = TextMain)
+                    Spacer(Modifier.height(6.dp))
+                    Text("上次同步：${sync?.lastSyncTs?.let { fmtDateTime(it) } ?: "—"}", fontSize = 14.sp, color = TextMain)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDetail = false
+                    if (running) {
+                        monitor?.stop()
+                        android.widget.Toast.makeText(context, "已停止监控", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        scope.launch { monitor?.start() }
+                        android.widget.Toast.makeText(context, "正在启动监控…", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text(
+                        if (running) "停止监控" else "开始监控",
+                        color = if (running) com.usageguard.ui.theme.riskColor(com.usageguard.domain.RiskLevel.DANGEROUS) else Primary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDetail = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+private fun methodLabel(m: MonitorManager.Method?): String = when (m) {
+    MonitorManager.Method.ROOT -> "Root"
+    MonitorManager.Method.WIRELESS -> "无线调试"
+    MonitorManager.Method.SHIZUKU -> "Shizuku"
+    else -> "未选择"
+}
+
+/** 主页三数据小统计（应用 / 权限调用 / 风险应用）。 */
+@Composable
+private fun MiniStat(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+    ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, fontSize = 12.sp, color = TextFaint)
+            Spacer(Modifier.height(4.dp))
+            Text(value, style = tnum(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)), color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun plugShort(charging: Boolean?): String = when (charging) {
+    true -> "充电中"
+    false -> "未充电"
+    else -> "未知"
+}
+
+private fun plugTypeName(plugType: Int?): String = when (plugType) {
+    1 -> "交流"
+    2 -> "USB"
+    4 -> "无线"
+    8 -> "底座"
+    else -> "充电"
+}

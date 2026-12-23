@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：白色盾牌，用于监控状态与异常提醒（通知图标须纯 alpha 白形）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,1L3,4.5V11c0,5.05 3.41,9.61 9,11c5.59,-1.39 9,-5.95 9,-11V4.5L12,1zM12,4.07l6.3,2.45V11c0,4.04 -2.72,7.69 -6.3,8.86V4.07z" />
+</vector>
