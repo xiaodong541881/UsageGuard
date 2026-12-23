@@ -109,6 +109,8 @@ class SyncManager(
     private val context: Context,
     private val processor: SyncProcessor,
     private val systemQuery: SystemQuery,
+    /** 是否允许高级采集（AppOps 通道）；基础模式仅采集 UsageStats，不访问 shell 通道。 */
+    private val advanced: () -> Boolean = { true },
 ) {
     /** 切日幂等游标：持久化于 sync_state（key="last_day_id"），跨进程/重启/时区回退均有效。 */
     companion object {
@@ -129,6 +131,8 @@ class SyncManager(
             // 1) UsageStats（使用情况访问已授予时）
             val usage = UsageStatsCollector(context).collectDailyUsage(7)
             dao.upsertDailyUsage(usage)
+            // 基础模式：不调用 AppOps / shell 通道，不使用情况也不报同步失败
+            if (!advanced()) return SyncResult.Success(0)
 
             // 2) 通道 AppOps（当前选中通道 → 其余已就绪通道；无通道判失败，不写脏数据）
             val dump = AppOpsCollector(systemQuery).collectDump()
@@ -151,6 +155,8 @@ class RealUsageRepository(
     private val abnormalEnabled: () -> Boolean = { true },
     /** 监控白名单（采集时过滤这些应用的事件，不入库）。 */
     private val exclusions: () -> Set<String> = { emptySet() },
+    /** 是否处于高级采集模式；基础模式禁止任何 su / shell 通道调用。 */
+    private val advanced: () -> Boolean = { true },
 ) : UsageRepository {
     /** 内置追踪器 IP 库（assets/trackers.json），网络记录标记用。 */
     private val trackerRules: com.usageguard.monitor.TrackerRules by lazy {
@@ -253,7 +259,7 @@ class RealUsageRepository(
     )
     /** 系统只读查询（三通道 + PM 回退，缓存）。 */
     private val systemQuery = SystemQuery(appContext)
-    private val syncManager = SyncManager(dao, appContext, processor, systemQuery)
+    private val syncManager = SyncManager(dao, appContext, processor, systemQuery, advanced)
 
     private fun isSystemPackage(pkg: String): Boolean = try {
         val ai = pm.getApplicationInfo(pkg, 0)
@@ -1304,8 +1310,9 @@ class RealUsageRepository(
         return parsed
     }
 
-    /** 应用启动时调用一次：prefs 无上次充满时间则后台单次回填，不阻塞 UI。 */
+    /** 应用启动时调用一次：prefs 无上次充满时间则后台单次回填，不阻塞 UI；基础模式不执行 su。 */
     suspend fun prefetchLastFullChargeIfNeeded() = withContext(Dispatchers.IO) {
+        if (!advanced()) return@withContext
         ensureLastFullChargeBackfilled()
     }
 
@@ -1378,8 +1385,9 @@ class RealUsageRepository(
         }
     }
 
-    /** root 命令执行（su -c cmd）：先读完流再 waitFor，防管道阻塞。 */
+    /** root 命令执行（su -c cmd）：先读完流再 waitFor，防管道阻塞；基础模式直接返回空串。 */
     private fun runRoot(cmd: String): String {
+        if (!advanced()) return ""
         val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().use { it.readText() } // 必须先读完流再 waitFor
         p.waitFor()
@@ -1430,6 +1438,7 @@ class RealUsageRepository(
 
     override suspend fun batteryAppsBetween(dayId: String, now: Instant): List<BatteryAppRow> =
         withContext(Dispatchers.IO) {
+            if (!advanced()) return@withContext emptyList()
             // 保留：应用详情页「近7天」差值历史依赖基线链
             ensureAppBatterySnapshots(dayId, now)
             // 取数（本轮指定实现）：su -c dumpsys batterystats --charged → Estimated power use (mAh) → 包名映射
@@ -1465,6 +1474,9 @@ class RealUsageRepository(
      */
     override suspend fun appPowerUsageCard(now: Instant): AppPowerUsageDisplay = withContext(Dispatchers.IO) {
         val caliber = fullChargeStore.caliber()
+        if (!advanced()) {
+            return@withContext AppPowerUsageDisplay(emptyList(), caliber, false, false)
+        }
         val snap = try { PowerDumpReader.snapshot() } catch (t: Throwable) { PowerDumpReader.Snapshot(emptyMap(), emptyMap()) }
         val raw = snap.raw
         val plugged = try { PowerDumpReader.pluggedNow(appContext) } catch (t: Throwable) { false }
@@ -1558,6 +1570,9 @@ class RealUsageRepository(
 
     override suspend fun powerCaliberInfo(now: Instant): PowerCaliberInfo = withContext(Dispatchers.IO) {
         val caliber = fullChargeStore.caliber()
+        if (!advanced()) {
+            return@withContext PowerCaliberInfo(caliber, fullChargeStore.read(), fullChargeStore.lastUnplugMs())
+        }
         val lastFull = ensureLastFullChargeBackfilled()
         // 上次拔电：prefs 有值即用；unplug 口径且无值 → 用 dump 的 Start clock time 兜底（系统拔电清零时刻）
         val lastUnplug = fullChargeStore.lastUnplugMs()
@@ -1571,6 +1586,7 @@ class RealUsageRepository(
      * 与 currentPowerByUid 共用同一套读取与漏事件兜底（含统一充电状态源）。
      */
     override suspend fun powerRawBase(now: Instant): PowerRawBase? = withContext(Dispatchers.IO) {
+        if (!advanced()) return@withContext null
         val snap = PowerDumpReader.snapshot()
         val raw = snap.raw
         val caliber = fullChargeStore.caliber()
@@ -1637,6 +1653,7 @@ class RealUsageRepository(
         }
 
     override suspend fun batteryHealth(now: Instant): BatteryHealth? = withContext(Dispatchers.IO) {
+        if (!advanced()) return@withContext null
         val dump = runCatching { systemQuery.batteryHealthDump() }.getOrNull()
             ?: return@withContext null
         // 逐行解析 "==路径/字段==\n值"；同名候选路径按遍历顺序取第一个有值的（battery → BAT0 → BAT1）

@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
+import com.usageguard.monitor.MonitorManager
 import com.usageguard.ui.theme.Card
 import com.usageguard.ui.theme.ChargeColor
 import com.usageguard.ui.theme.Line
@@ -377,4 +379,14 @@ fun CategoryIcon(
     ) {
         Text(emoji, fontSize = (size.value * 0.42f).sp)
     }
+}
+
+/** 读取当前是否高级采集模式；未接入 MonitorManager（测试/预览）时按高级模式处理，保持原界面行为。 */
+@Composable
+fun rememberAdvancedMode(monitor: MonitorManager?): Boolean {
+    val flow = monitor?.state ?: remember {
+        kotlinx.coroutines.flow.MutableStateFlow(MonitorManager.UiState())
+    }
+    val state by flow.collectAsState()
+    return if (monitor == null) true else state.advanced
 }

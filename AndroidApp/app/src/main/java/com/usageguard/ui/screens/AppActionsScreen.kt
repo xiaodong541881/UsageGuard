@@ -47,9 +47,11 @@ import com.usageguard.data.repo.ExportFormat
 import com.usageguard.data.repo.ExportKind
 import com.usageguard.data.repo.RealUsageRepository
 import com.usageguard.data.repo.UsageRepository
+import com.usageguard.monitor.MonitorManager
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.EmptyState
+import com.usageguard.ui.common.rememberAdvancedMode
 import com.usageguard.ui.theme.Primary
 import com.usageguard.ui.theme.TextFaint
 import com.usageguard.ui.theme.TextMain
@@ -186,7 +188,9 @@ fun BackupAppScreen(
     repo: UsageRepository,
     onBack: () -> Unit,
     refreshKey: Long = 0,
+    monitor: MonitorManager? = null,
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf<String?>(null) }
@@ -380,13 +384,17 @@ fun BackupAppScreen(
                 Column(Modifier.padding(16.dp)) {
                     OutlinedButton(
                         onClick = { runBackup(false) },
-                        enabled = busy == null,
+                        enabled = busy == null && advanced,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             if (busy == "backup" || busy == "export") "正在备份…" else "开始备份",
                             fontSize = 14.sp
                         )
+                    }
+                    if (!advanced) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("需开启高级采集", fontSize = 12.sp, color = TextFaint)
                     }
                     if (donePath != null) {
                         Spacer(Modifier.height(8.dp))
@@ -426,7 +434,7 @@ fun BackupAppScreen(
                                 )
                             }
                             TextButton(onClick = {
-                                if (busy != null) return@TextButton
+                                if (busy != null || !advanced) return@TextButton
                                 busy = "restore"
                                 scope.launch {
                                     val ok = repo.restoreBackup(b.pkg)
@@ -437,7 +445,17 @@ fun BackupAppScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
-                            }) { Text(if (busy == "restore") "恢复中…" else "恢复", fontSize = 13.sp, color = Primary) }
+                            }, enabled = advanced) {
+                                Text(
+                                    when {
+                                        !advanced -> "需开启高级采集"
+                                        busy == "restore" -> "恢复中…"
+                                        else -> "恢复"
+                                    },
+                                    fontSize = 13.sp,
+                                    color = if (advanced) Primary else TextFaint
+                                )
+                            }
                             TextButton(onClick = { confirm = b.pkg }) {
                                 Text("删除", fontSize = 13.sp, color = TextSub)
                             }

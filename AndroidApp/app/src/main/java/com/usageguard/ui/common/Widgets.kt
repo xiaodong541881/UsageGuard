@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -579,13 +580,16 @@ fun SettingsSectionRow(
     onClick: (() -> Unit)? = null,
     iconContent: (@Composable () -> Unit)? = null,
     showChevron: Boolean = true,
+    enabled: Boolean = true,
 ) {
+    val rowAlpha = if (enabled) 1f else 0.45f
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 44.dp)
-            .clickable(enabled = onClick != null) { onClick?.invoke() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .clickable(enabled = enabled && onClick != null) { onClick?.invoke() }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .alpha(rowAlpha),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (iconContent != null) {
@@ -594,7 +598,8 @@ fun SettingsSectionRow(
         }
         Column(Modifier.weight(1f)) {
             Text(
-                label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                color = if (enabled) TextMain else TextSub,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             if (secondLine != null) {
@@ -616,6 +621,7 @@ fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     iconContent: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     SettingsSectionRow(
         label = label,
@@ -623,8 +629,9 @@ fun SwitchRow(
         onClick = { onCheckedChange(!checked) },
         iconContent = iconContent,
         showChevron = false,
+        enabled = enabled,
         trailing = {
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         }
     )
 }

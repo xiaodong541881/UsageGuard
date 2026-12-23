@@ -15,8 +15,9 @@ object PowerDumpReader {
 
     private const val TAG = "BatteryUsage"
 
-    /** su 执行命令并读全部输出（先读流再 waitFor，避免阻塞）。失败返回 null。 */
+    /** su 执行命令并读全部输出（先读流再 waitFor，避免阻塞）。基础模式或失败返回 null。 */
     private suspend fun runRoot(cmd: String): String? = withContext(Dispatchers.IO) {
+        if (AppGraph.monitor?.isAdvancedMode == false) return@withContext null
         runCatching {
             val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
             val text = p.inputStream.readBytes().decodeToString()

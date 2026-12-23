@@ -26,9 +26,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +68,7 @@ import com.usageguard.data.repo.buildPowerRows
 import com.usageguard.data.repo.resolveAppActivityDisplay
 import com.usageguard.data.repo.UsageRepository
 import com.usageguard.domain.BatteryMath
+import com.usageguard.monitor.MonitorManager
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.ChartBubbleContent
@@ -79,6 +83,7 @@ import com.usageguard.ui.common.UsageHeader
 import com.usageguard.ui.common.UsageProgressBar
 import com.usageguard.ui.common.fmtDuration
 import com.usageguard.ui.common.niceTickMax
+import com.usageguard.ui.common.rememberAdvancedMode
 import com.usageguard.ui.theme.Card
 import com.usageguard.ui.theme.ChargeColor
 import com.usageguard.ui.theme.Line
@@ -99,7 +104,10 @@ fun BatteryHomeScreen(
     onOpenApp: (String) -> Unit,
     refreshKey: Long,
     now: Instant = Instant.now(),
+    onOpenAdvanced: () -> Unit = {},
+    monitor: MonitorManager? = null,
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     val zone: ZoneId = remember { ZoneId.systemDefault() }
     var nowVal by remember { mutableStateOf(now) }
     val today: String = remember(nowVal) { BatteryMath.DAY_FMT.format(nowVal.atZone(zone).toLocalDate()) }
@@ -161,15 +169,27 @@ fun BatteryHomeScreen(
         chargeKey = key
         if (old != null && old != key) dataTick++
     }
-    val powerCard by produceState<AppPowerUsageDisplay?>(null, refreshKey, dataTick) {
+    val powerCard by produceState<AppPowerUsageDisplay?>(null, refreshKey, dataTick, advanced) {
+        if (!advanced) {
+            value = null
+            return@produceState
+        }
         value = runCatching { repo.appPowerUsageCard(Instant.now()) }.getOrNull()
     }
-    val health by produceState<BatteryHealth?>(null, refreshKey, dataTick) {
+    val health by produceState<BatteryHealth?>(null, refreshKey, dataTick, advanced) {
+        if (!advanced) {
+            value = null
+            return@produceState
+        }
         value = runCatching { repo.batteryHealth(Instant.now()) }.getOrNull()
     }
     var caliber by remember { mutableStateOf("full") }
     var calInfo by remember { mutableStateOf<PowerCaliberInfo?>(null) }
-    LaunchedEffect(refreshKey, dataTick) {
+    LaunchedEffect(refreshKey, dataTick, advanced) {
+        if (!advanced) {
+            calInfo = null
+            return@LaunchedEffect
+        }
         caliber = runCatching { repo.powerCaliber() }.getOrDefault("full")
         calInfo = runCatching { repo.powerCaliberInfo(Instant.now()) }.getOrNull()
     }
@@ -183,35 +203,77 @@ fun BatteryHomeScreen(
         Spacer(Modifier.height(10.dp))
         BatteryLevelCard(state)
         Spacer(Modifier.height(12.dp))
-        BatteryHealthCard(health)
+        if (advanced) {
+            BatteryHealthCard(health)
+        } else {
+            BatteryGuideCard(
+                title = "电池健康",
+                message = "开启高级采集后可查看电池健康",
+                actionText = "去开启高级采集",
+                onAction = onOpenAdvanced,
+            )
+        }
         Spacer(Modifier.height(12.dp))
         DailyDrainCard(days, today, nowVal, zone)
         Spacer(Modifier.height(12.dp))
-        val card = powerCard
-        val lastUnplugText = calInfo?.lastUnplugAt?.let { fmtDateTime(it) }
-        val activityNote = when {
-            card == null -> null
-            card.fallbackFromFull ->
-                "刚充满电，暂展示自上次拔电以来累计" + (lastUnplugText?.let { "（基准 $it）" } ?: "")
-            card.effectiveCaliber == "unplug" ->
-                "自上次拔电以来累计" + (lastUnplugText?.let { "（基准 $it）" } ?: "")
-            else -> "自上次充满以来累计"
-        }
-        val activityEmptyText = if (card?.justFullPlugged == true) {
-            "刚充满电，暂无自上次充满后的耗电；可在应用电池用量页切换「上次拔电」查看"
+        if (advanced) {
+            val card = powerCard
+            val lastUnplugText = calInfo?.lastUnplugAt?.let { fmtDateTime(it) }
+            val activityNote = when {
+                card == null -> null
+                card.fallbackFromFull ->
+                    "刚充满电，暂展示自上次拔电以来累计" + (lastUnplugText?.let { "（基准 $it）" } ?: "")
+                card.effectiveCaliber == "unplug" ->
+                    "自上次拔电以来累计" + (lastUnplugText?.let { "（基准 $it）" } ?: "")
+                else -> "自上次充满以来累计"
+            }
+            val activityEmptyText = if (card?.justFullPlugged == true) {
+                "刚充满电，暂无自上次充满后的耗电；可在应用电池用量页切换「上次拔电」查看"
+            } else {
+                "暂无逐应用耗电明细（请确认已授予 Root 且 dumpsys batterystats 可用）"
+            }
+            AppActivityCard(
+                apps = card?.rows,
+                onOpenApp = onOpenApp,
+                caliber = card?.effectiveCaliber ?: caliber,
+                caliberNote = activityNote,
+                emptyText = activityEmptyText,
+            )
         } else {
-            "暂无逐应用耗电明细（请确认已授予 Root 且 dumpsys batterystats 可用）"
+            AppActivityCard(
+                apps = null,
+                onOpenApp = onOpenApp,
+                caliber = "full",
+                caliberNote = null,
+                emptyText = "逐应用耗电统计需要 Root 权限",
+                emptyActionText = "了解 Root 通道",
+                onEmptyAction = onOpenAdvanced,
+            )
         }
-        AppActivityCard(
-            apps = card?.rows,
-            onOpenApp = onOpenApp,
-            caliber = card?.effectiveCaliber ?: caliber,
-            caliberNote = activityNote,
-            emptyText = activityEmptyText,
-        )
         Spacer(Modifier.height(12.dp))
         BatteryEntriesRow(onOpenBatteryUsage)
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 基础模式电池引导卡（统一浅色卡片风格）。 */
+@Composable
+private fun BatteryGuideCard(
+    title: String,
+    message: String,
+    actionText: String,
+    onAction: () -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+            Spacer(Modifier.height(4.dp))
+            Text(message, style = MaterialTheme.typography.labelMedium, color = TextSub)
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) {
+                Text(actionText, fontSize = 14.sp)
+            }
+        }
     }
 }
 
@@ -381,6 +443,8 @@ private fun AppActivityCard(
     caliber: String,
     caliberNote: String?,
     emptyText: String,
+    emptyActionText: String? = null,
+    onEmptyAction: (() -> Unit)? = null,
 ) {
     val calLabel = if (caliber == "unplug") "（自上次拔电）" else "（自上次充满）"
     Card(Modifier.fillMaxWidth()) {
@@ -393,6 +457,12 @@ private fun AppActivityCard(
             Spacer(Modifier.height(4.dp))
             if (apps.isNullOrEmpty()) {
                 EmptyState(emptyText)
+                if (emptyActionText != null && onEmptyAction != null) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = onEmptyAction, modifier = Modifier.fillMaxWidth()) {
+                        Text(emptyActionText, fontSize = 14.sp)
+                    }
+                }
                 return@Column
             }
             apps.take(5).forEach { row ->
@@ -621,7 +691,10 @@ fun BatteryAppsScreen(
     onOpenApp: (String) -> Unit,
     refreshKey: Long,
     now: Instant = Instant.now(),
+    onOpenAdvanced: () -> Unit = {},
+    monitor: MonitorManager? = null,
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     val zone: ZoneId = remember { ZoneId.systemDefault() }
     var caliber by remember { mutableStateOf("full") }
     var calInfo by remember { mutableStateOf<PowerCaliberInfo?>(null) }
@@ -629,7 +702,12 @@ fun BatteryAppsScreen(
     var source by remember { mutableStateOf<PowerRawBase?>(null) }
     var gen by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(refreshKey, advanced) {
+        if (!advanced) {
+            source = null
+            calInfo = null
+            return@LaunchedEffect
+        }
         gen++
         val g = gen
         caliber = runCatching { repo.powerCaliber() }.getOrDefault("full")
@@ -675,6 +753,17 @@ fun BatteryAppsScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
         ) {
+            if (!advanced) {
+                Spacer(Modifier.height(12.dp))
+                BatteryGuideCard(
+                    title = "应用电池用量",
+                    message = "逐应用耗电统计需要 Root 权限",
+                    actionText = "了解 Root 通道",
+                    onAction = onOpenAdvanced,
+                )
+                Spacer(Modifier.height(24.dp))
+                return@Column
+            }
             PowerCaliberSwitcher(
                 caliber = caliber,
                 onChange = { c ->
@@ -788,21 +877,36 @@ fun BatteryAppDetailScreen(
     onBack: () -> Unit,
     refreshKey: Long,
     now: Instant = Instant.now(),
+    onOpenAdvanced: () -> Unit = {},
+    monitor: MonitorManager? = null,
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     val zone: ZoneId = remember { ZoneId.systemDefault() }
     val today: String = remember(now) { BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate()) }
     val weekStart: String = remember(today) { BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(today).minusDays(6)) }
     // 与首页应用活动卡 / 应用电池用量页同一数据源：刚充满仍插电时自动回退「上次拔电」累计，避免首页有数、详情未知
-    val display by produceState<AppPowerUsageDisplay?>(null, refreshKey) {
+    val display by produceState<AppPowerUsageDisplay?>(null, refreshKey, advanced) {
+        if (!advanced) {
+            value = null
+            return@produceState
+        }
         value = runCatching { repo.appPowerUsageCard(now) }.getOrNull()
     }
     val row = display?.rows?.firstOrNull { it.pkg == pkg || pkg in it.groupPkgs }
-    val days by produceState<List<BatteryAppDayRow>?>(null, refreshKey) {
+    val days by produceState<List<BatteryAppDayRow>?>(null, refreshKey, advanced) {
+        if (!advanced) {
+            value = null
+            return@produceState
+        }
         value = runCatching { repo.batteryAppDaysBetween(pkg, weekStart, today, now) }.getOrNull()
     }
     var caliber by remember { mutableStateOf("full") }
     var calInfo by remember { mutableStateOf<PowerCaliberInfo?>(null) }
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(refreshKey, advanced) {
+        if (!advanced) {
+            calInfo = null
+            return@LaunchedEffect
+        }
         caliber = runCatching { repo.powerCaliber() }.getOrDefault("full")
         calInfo = runCatching { repo.powerCaliberInfo(now) }.getOrNull()
     }
@@ -818,6 +922,17 @@ fun BatteryAppDetailScreen(
     ) {
         UsageHeader(onBack = onBack, title = row?.label ?: pkg, subtitle = pkg)
         Column {
+            if (!advanced) {
+                Spacer(Modifier.height(12.dp))
+                BatteryGuideCard(
+                    title = "应用耗电详情",
+                    message = "逐应用耗电统计需要 Root 权限",
+                    actionText = "了解 Root 通道",
+                    onAction = onOpenAdvanced,
+                )
+                Spacer(Modifier.height(24.dp))
+                return@Column
+            }
             val calLine = when {
                 fallbackFromFull ->
                     "刚充满电，暂展示自上次拔电以来累计 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "未知"}"

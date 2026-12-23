@@ -54,7 +54,11 @@ class MonitorManager(
         val lastSyncAt: Long = 0L,
         val rootReady: Boolean = false,
         val shizukuReady: Boolean = false,
-        val wirelessReady: Boolean = false
+        val wirelessReady: Boolean = false,
+        /** 是否曾经保存过监控通道（用于高级采集配置页「从未选过则不选中」）。 */
+        val hasSavedMethod: Boolean = false,
+        /** 是否处于高级采集模式（true=已开启高级采集；false=基础模式，仅统计屏幕使用时长）。 */
+        val advanced: Boolean = true
     )
 
     val root = RootShell(appContext)
@@ -209,23 +213,46 @@ class MonitorManager(
         else cur >= hmStart || cur <= hmEnd
     }
 
+    /** 老用户升级兼容：未写入 advanced_enabled 时，曾保存过采集通道或已完成旧版首次引导的，都沿用高级模式（不打扰老用户）；
+     *  新装（无 method 且未完成旧引导）按基础模式处理。之后以 advanced_enabled 为准（用户主动停止即回到基础模式）。 */
+    private fun resolveAdvancedMode(): Boolean =
+        if (prefs.contains(KEY_ADVANCED)) {
+            prefs.getBoolean(KEY_ADVANCED, false)
+        } else {
+            prefs.getString(KEY_METHOD, null) != null ||
+                appContext.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE)
+                    .getBoolean("onboarded", false)
+        }
+
+    /** 当前是否高级采集模式。 */
+    val isAdvancedMode: Boolean get() = _state.value.advanced
+
     /** 每次启动探针时同步运行一次的状态检查结果会被刷新。 */
     fun init() {
-        probe.register()
+        val advanced = resolveAdvancedMode()
+        if (advanced) probe.register()
         // 恢复上次选择的通道（setMethod 已持久化，进程重启后默认是 ROOT）
         _state.update {
             it.copy(
                 method = prefs.getString(KEY_METHOD, null)
                     ?.let { m -> Method.entries.firstOrNull { e -> e.name == m } }
-                    ?: Method.ROOT
+                    ?: Method.ROOT,
+                hasSavedMethod = prefs.getString(KEY_METHOD, null) != null,
+                advanced = advanced,
             )
         }
-        refreshChecks()
+        if (advanced) refreshChecks()
+    }
+
+    /** 基础模式：不启动探针、不调用 su；保留上次通道配置供下次重新开启。 */
+    fun enterBasicMode() {
+        prefs.edit().putBoolean(KEY_ADVANCED, false).putBoolean(KEY_AUTOSTART, false).apply()
+        _state.update { it.copy(advanced = false, running = false, starting = false) }
     }
 
     fun setMethod(method: Method) {
         prefs.edit().putString(KEY_METHOD, method.name).apply()
-        _state.update { it.copy(method = method) }
+        _state.update { it.copy(method = method, hasSavedMethod = true) }
         // 通道切换使系统快照缓存失效（来源分类等下次查询按新通道重建）。
         SystemQueryCache.invalidate()
         // 选中 Shizuku 时主动发起授权：Shizuku 运行中且尚未授权会弹出授权对话框，
@@ -296,14 +323,23 @@ class MonitorManager(
     }
 
     fun start() {
-        // 用户主动「开始监控」即表示希望持续采集：同时打开自启（供 onResume 自愈与开机自启判断）。
-        prefs.edit().putBoolean(KEY_AUTOSTART, true).apply()
+        // 用户主动「开启高级采集」即进入高级模式并打开自启（供 onResume 自愈与开机自启判断）；
+        // 同时把当前通道落盘，后续「高级采集设置」据此高亮上次使用的通道。
+        val method = _state.value.method
+        prefs.edit()
+            .putString(KEY_METHOD, method.name)
+            .putBoolean(KEY_ADVANCED, true)
+            .putBoolean(KEY_AUTOSTART, true)
+            .apply()
+        _state.update { it.copy(method = method, hasSavedMethod = true, advanced = true) }
+        probe.register()
         appScope.launch { startInternal() }
     }
     /** 启动应用后自动开始监控：首次流程选定的方式已持久化（KEY_METHOD），
-     *  已就绪且未在运行/启动中时才真正启动（幂等）。 */
+     *  已就绪且未在运行/启动中时才真正启动（幂等）；基础模式不自动启动。 */
     fun autoStartIfNeeded() {
         appScope.launch {
+            if (!_state.value.advanced) return@launch
             if (!prefs.getBoolean(KEY_AUTOSTART, true)) return@launch
             // KEY_METHOD 缺失（首次流程未手动点选方式卡片，沿用默认 Root）时，
             // 以当前状态的方式兜底并持久化，保证自动启动总能按既定通道执行。
@@ -318,13 +354,20 @@ class MonitorManager(
     }
 
     fun stop() {
-        // 用户主动「停止监控」后不应被 onResume 自愈/开机自启复活，直到再次点「开始监控」；
-        // 同步写自启标记（与 start() 一致，也便于测试断言）。
-        prefs.edit().putBoolean(KEY_AUTOSTART, false).apply()
+        // 「停止监控」后回到基础模式并回到基础模式显示，但保留上次通道配置供下次重新开启；
+        // 同步写自启标记，避免 onResume 自愈/开机自启复活。
+        val wasAdvanced = _state.value.advanced
+        val stopMethod = _state.value.method
+        prefs.edit()
+            .putBoolean(KEY_ADVANCED, false)
+            .putBoolean(KEY_AUTOSTART, false)
+            .apply()
+        _state.update { it.copy(advanced = false, running = false, starting = false) }
+        if (!wasAdvanced) return
         appScope.launch {
             com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
             runCatching { probe.service.value?.shutdown() }
-            launchShell(STOP_COMMAND)
+            launchShellForMethod(stopMethod, STOP_COMMAND)
             _state.update { it.copy(running = false, starting = false) }
         }
     }
@@ -347,6 +390,7 @@ class MonitorManager(
     /** onResume 自愈的判定条件（纯逻辑，便于测试）。 */
     internal fun shouldAutoRestartOnResume(): Boolean {
         val s = _state.value
+        if (!s.advanced) return false
         if (s.running || s.starting) return false
         if (!prefs.getBoolean(KEY_AUTOSTART, true)) return false
         val method = prefs.getString(KEY_METHOD, null) ?: s.method.name
@@ -362,6 +406,7 @@ class MonitorManager(
 
     private suspend fun startInternal() {
         // 幂等护栏：autoStartIfNeeded / onResume / 用户手动启动可能并发触发，避免重复启动探针。
+        if (!_state.value.advanced) return
         if (_state.value.starting || _state.value.running) return
         _state.update { it.copy(starting = true, problem = null) }
         val config = buildConfigJson()
@@ -477,7 +522,12 @@ class MonitorManager(
     }
 
     private suspend fun launchShell(command: String) {
-        when (_state.value.method) {
+        if (!_state.value.advanced) return
+        launchShellForMethod(_state.value.method, command)
+    }
+
+    private suspend fun launchShellForMethod(method: Method, command: String) {
+        when (method) {
             Method.ROOT -> root.shell(command, 15_000L, PREPARE_DIR)
             Method.WIRELESS -> pairing.shell(command)
             Method.SHIZUKU -> shizuku.shell(command, 15_000L)
@@ -485,8 +535,9 @@ class MonitorManager(
         }
     }
 
-    /** 按当前通道执行一条 shell 命令（Root/无线/Shizuku），成功返回 true。 */
+    /** 按当前通道执行一条 shell 命令（Root/无线/Shizuku），成功返回 true；基础模式下拒绝执行。 */
     suspend fun runShell(command: String): Boolean = withContext(Dispatchers.IO) {
+        if (!_state.value.advanced) return@withContext false
         when (_state.value.method) {
             // Root 通道：优先以 root（uid 0）执行（pm revoke/grant 等系统级操作需要），
             // su 不提供 root 时回退为 libjiumi_shell 的 shell 身份。
@@ -793,6 +844,7 @@ class MonitorManager(
         const val TAG = "UsageGuardMonitor"
         const val PREFS = "usageguard_monitor"
         const val KEY_METHOD = "method"
+        const val KEY_ADVANCED = "advanced_enabled"
         const val KEY_EPOCH = "epoch"
         const val KEY_SEQ = "after_seq"
         const val KEY_EXCLUSIONS = "exclusions"

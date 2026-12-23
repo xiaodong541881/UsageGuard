@@ -43,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -124,6 +125,7 @@ import com.usageguard.ui.common.UsageHeader
 import com.usageguard.ui.common.UsageProgressBar
 import com.usageguard.ui.common.fmtDateTime
 import com.usageguard.ui.common.fmtDuration
+import com.usageguard.ui.common.rememberAdvancedMode
 import com.usageguard.ui.theme.BgBadgeBg
 import com.usageguard.ui.theme.BgBadgeFg
 import com.usageguard.ui.theme.Card as CardColor
@@ -200,7 +202,9 @@ fun HomeScreen(
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
     refreshKey: Long = 0,
     monitor: MonitorManager? = null,
+    onOpenAdvanced: () -> Unit = {},
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     // 首帧直接使用上次快照（若有），不再 6 路 produceState 同时闪动
     val initialSnapshot = remember(repo, range) { HomeSnapshotCache.get(repo, range) }
     var state by remember(repo, range) { mutableStateOf(initialSnapshot?.home) }
@@ -307,7 +311,7 @@ fun HomeScreen(
         val ov = state
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item { Spacer(Modifier.height(10.dp)) }
-                item { HomeStatusBar(sync, monitor, onClick = onOpenSettings) }
+                item { HomeStatusBar(sync, monitor, advanced = advanced, onClick = onOpenSettings, onOpenAdvanced = onOpenAdvanced) }
                 item { RangeSwitcher(range, onChange = onRangeChange) }
                 item {
                     Row(
@@ -315,8 +319,18 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MiniStat("应用", ov?.let { "${it.appCount} 个" } ?: "—", onClick = onOpenApps, modifier = Modifier.weight(1f))
-                        MiniStat("权限调用", ov?.let { "${it.permissionCalls} 次" } ?: "—", onClick = onOpenRecords, modifier = Modifier.weight(1f))
-                        MiniStat("风险应用", ov?.let { "${it.riskAppCount} 个" } ?: "—", onClick = onOpenApps, modifier = Modifier.weight(1f))
+                        MiniStat(
+                            "权限调用",
+                            if (!advanced) "未开启" else ov?.let { "${it.permissionCalls} 次" } ?: "—",
+                            onClick = onOpenRecords,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniStat(
+                            "风险应用",
+                            if (!advanced) "未开启" else ov?.let { "${it.riskAppCount} 个" } ?: "—",
+                            onClick = onOpenApps,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
                 item {
@@ -352,8 +366,12 @@ fun HomeScreen(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 ov?.let {
-                                    "${if (range == Range.TODAY) "今日" else if (range == Range.WEEK) "本周" else "本月"} · " +
-                                        "涉及 ${it.appCount} 个应用 · 后台调用 ${it.backgroundCalls} 次"
+                                    val period = if (range == Range.TODAY) "今日" else if (range == Range.WEEK) "本周" else "本月"
+                                    if (advanced) {
+                                        "$period · 涉及 ${it.appCount} 个应用 · 后台调用 ${it.backgroundCalls} 次"
+                                    } else {
+                                        "$period · 涉及 ${it.appCount} 个应用"
+                                    }
                                 } ?: "正在加载…",
                                 style = tnum(MaterialTheme.typography.labelMedium),
                                 color = TextFaint
@@ -434,7 +452,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (range == Range.TODAY && ov != null) {
+                if (range == Range.TODAY && ov != null && advanced) {
                     item {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
@@ -458,26 +476,44 @@ fun HomeScreen(
                         }
                     }
                 }
-                item { SectionTitle("最近活动", action = "查看全部", onAction = onOpenRecords) }
-                items(recentGroups, key = { "h-${it.group.type}-${it.group.pkg}-${it.group.firstTs}-${it.group.op ?: ""}" }) { hg ->
-                    val g = hg.group
-                    val key = "h-${g.type}-${g.pkg}-${g.firstTs}-${g.op ?: ""}"
-                    HomeRecentCard(
-                        g = g,
-                        now = Instant.now(),
-                        zone = ZoneId.systemDefault(),
-                        onClick = if (g.count > 1) {
-                            {
-                                android.util.Log.d("HomeToggle", "toggle key=$key in=${key in expandedRecent} size=${expandedRecent.size}")
-                                expandedRecent = if (key in expandedRecent) expandedRecent - key else expandedRecent + key
+                item { SectionTitle("最近活动", action = if (advanced) "查看全部" else null, onAction = onOpenRecords) }
+                if (!advanced) {
+                    item {
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(
+                                    "开启高级采集后显示权限与网络活动",
+                                    style = tnum(MaterialTheme.typography.labelMedium),
+                                    color = TextSub
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(onClick = onOpenAdvanced, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                                    Text("去开启高级采集", fontSize = 13.sp)
+                                }
                             }
-                        } else eventClick(g, onOpenEvent),
-                        expanded = key in expandedRecent,
-                        detailRows = hg.rows,
-                        onOpenDetail = { r ->
-                            onOpenEvent(r.type, r.pkg, eventKeyOf(r.type, r.op, r.detail), r.ts)
-                        },
-                    )
+                        }
+                    }
+                } else {
+                    items(recentGroups, key = { "h-${it.group.type}-${it.group.pkg}-${it.group.firstTs}-${it.group.op ?: ""}" }) { hg ->
+                        val g = hg.group
+                        val key = "h-${g.type}-${g.pkg}-${g.firstTs}-${g.op ?: ""}"
+                        HomeRecentCard(
+                            g = g,
+                            now = Instant.now(),
+                            zone = ZoneId.systemDefault(),
+                            onClick = if (g.count > 1) {
+                                {
+                                    android.util.Log.d("HomeToggle", "toggle key=$key in=${key in expandedRecent} size=${expandedRecent.size}")
+                                    expandedRecent = if (key in expandedRecent) expandedRecent - key else expandedRecent + key
+                                }
+                            } else eventClick(g, onOpenEvent),
+                            expanded = key in expandedRecent,
+                            detailRows = hg.rows,
+                            onOpenDetail = { r ->
+                                onOpenEvent(r.type, r.pkg, eventKeyOf(r.type, r.op, r.detail), r.ts)
+                            },
+                        )
+                    }
                 }
                 item { Spacer(Modifier.height(24.dp)) }
             }
@@ -630,9 +666,14 @@ fun AppsScreen(
     refreshKey: Long = 0,
     monitor: MonitorManager? = null,
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     // 排序下拉：默认使用时长；选中项蓝色高亮并带对勾
     var sort by rememberSaveable { mutableStateOf(AppSort.USAGE) }
     var sortOpen by remember { mutableStateOf(false) }
+    val availableSorts = remember(advanced) { if (advanced) AppSort.entries.toList() else AppSort.entries.filter { it != AppSort.RISK } }
+    LaunchedEffect(advanced) {
+        if (!advanced && sort == AppSort.RISK) sort = AppSort.USAGE
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("ALL") }
     var sourceFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -694,7 +735,7 @@ fun AppsScreen(
         }
         value = withContext(Dispatchers.IO) { repo.disabledAppPkgs(allPkgs) }
     }
-    val state = remember(all, uninstalled, disabledPkgs, status, sourceFilter, sort, query) {
+    val state = remember(all, uninstalled, disabledPkgs, status, sourceFilter, sort, query, advanced) {
         var rows = all
         if (status == "DISABLED") rows = rows.filter { it.pkg in disabledPkgs }
         if (status == "UNINSTALLED") rows = uninstalled
@@ -702,7 +743,8 @@ fun AppsScreen(
         if (query.isNotBlank()) {
             rows = rows.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
         }
-        when (sort) {
+        val effectiveSort = if (!advanced && sort == AppSort.RISK) AppSort.USAGE else sort
+        when (effectiveSort) {
             AppSort.USAGE -> rows.sortedByDescending { it.usageMs }
             AppSort.RISK -> rows.sortedByDescending { it.score }
             AppSort.NAME -> rows.sortedBy { AppLabel.readable(it.label, it.pkg) }
@@ -791,7 +833,7 @@ fun AppsScreen(
                     )
                 }
                 DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
-                    AppSort.entries.forEach { s ->
+                    availableSorts.forEach { s ->
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -935,12 +977,16 @@ fun RecordsScreen(
     onBack: () -> Unit = {},
     onOpenCategory: (String) -> Unit = {},
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
+    monitor: MonitorManager? = null,
+    onOpenAdvanced: () -> Unit = {},
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     var view by rememberSaveable { mutableStateOf("TIMELINE") }
     var bgOnly by rememberSaveable { mutableStateOf(false) }
     val zone = remember { ZoneId.systemDefault() }
     var fromMs by remember(range) { mutableStateOf(range.start(Instant.now(), zone).toEpochMilli()) }
     var total by remember { mutableStateOf(0) }
+    var totalLoaded by remember { mutableStateOf(false) }
     var events by remember { mutableStateOf<List<EventLogRow>>(emptyList()) }
     var limit by remember { mutableStateOf(500) }
     var hasMore by remember { mutableStateOf(false) }
@@ -959,11 +1005,15 @@ fun RecordsScreen(
     }
 
     // 切范围/筛选：重置分页计数与总数（不在此取列表，避免与下面的取数 effect 重复请求）
+    LaunchedEffect(range, bgOnly) {
+        totalLoaded = false
+    }
     LaunchedEffect(range, bgOnly, tick) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
         limit = 500
         appShown = 20
         total = repo.eventLogCount(null, fromMs, System.currentTimeMillis(), if (bgOnly) false else null)
+        totalLoaded = true
     }
 
     // 列表数据跟随 limit/范围/筛选 State 重新计算（点「加载更多」只改 limit，State 驱动取数即重组刷新；
@@ -1037,47 +1087,88 @@ fun RecordsScreen(
 
     Column(Modifier.fillMaxSize()) {
         UsageHeader(onBack, title = "记录", subtitle = "共 $total 条记录")
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(10.dp))
-            AppSegmentedControl(
-                labels = listOf("时间线", "应用", "分类"),
-                selectedIndex = when (view) { "APPS" -> 1; "CATEGORIES" -> 2; else -> 0 },
-                onSelect = { view = listOf("TIMELINE", "APPS", "CATEGORIES")[it] },
-            )
-            Spacer(Modifier.height(10.dp))
-            RangeSwitcher(range, onChange = onRangeChange)
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppFilterChip("全部", selected = !bgOnly) { bgOnly = false }
-                AppFilterChip("后台", selected = bgOnly) { bgOnly = true }
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-        when (view) {
-            "APPS" -> RecordsAppView(
-                rows = appRows,
-                shown = appShown,
-                emptyText = if (bgOnly) "该时间范围暂无后台应用记录" else "该时间范围暂无应用记录",
-                onShowMore = { appShown += 20 },
-                onOpenApp = onOpenApp,
-            )
-            "CATEGORIES" -> RecordsCategoriesView(
-                rows = catRows,
-                emptyText = if (bgOnly) "该时间范围暂无后台分类记录" else "该时间范围暂无分类记录",
-                onOpenCategory = onOpenCategory,
-            )
-            else -> RecordsTimelineFlow(
-                events = events,
-                hasMore = hasMore,
-                loadingMore = loadingMore,
-                emptyText = if (bgOnly) "该时间范围暂无后台记录" else "该时间范围暂无记录",
-                onLoadMore = {
-                    if (!loadingMore && hasMore) {
-                        limit += 500
+        if (!advanced && totalLoaded && total == 0) {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("高级采集未开启", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "高级采集可以记录应用的权限调用与后台行为。开启后，这里会按时间线展示权限与网络活动记录。",
+                            fontSize = 13.sp, color = TextSub, textAlign = TextAlign.Center, lineHeight = 20.sp
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Button(onClick = onOpenAdvanced) { Text("去开启高级采集") }
                     }
-                },
-                onOpenEvent = onOpenEvent,
-            )
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        } else {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Spacer(Modifier.height(10.dp))
+                if (!advanced && totalLoaded) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "高级采集未开启，当前显示历史记录",
+                                fontSize = 12.sp, color = TextSub, modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onOpenAdvanced) { Text("去开启", fontSize = 13.sp) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (totalLoaded || advanced) {
+                    AppSegmentedControl(
+                        labels = listOf("时间线", "应用", "分类"),
+                        selectedIndex = when (view) { "APPS" -> 1; "CATEGORIES" -> 2; else -> 0 },
+                        onSelect = { view = listOf("TIMELINE", "APPS", "CATEGORIES")[it] },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    RangeSwitcher(range, onChange = onRangeChange)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppFilterChip("全部", selected = !bgOnly) { bgOnly = false }
+                        AppFilterChip("后台", selected = bgOnly) { bgOnly = true }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+            if (totalLoaded || advanced) {
+                when (view) {
+                    "APPS" -> RecordsAppView(
+                        rows = appRows,
+                        shown = appShown,
+                        emptyText = if (bgOnly) "该时间范围暂无后台应用记录" else "该时间范围暂无应用记录",
+                        onShowMore = { appShown += 20 },
+                        onOpenApp = onOpenApp,
+                    )
+                    "CATEGORIES" -> RecordsCategoriesView(
+                        rows = catRows,
+                        emptyText = if (bgOnly) "该时间范围暂无后台分类记录" else "该时间范围暂无分类记录",
+                        onOpenCategory = onOpenCategory,
+                    )
+                    else -> RecordsTimelineFlow(
+                        events = events,
+                        hasMore = hasMore,
+                        loadingMore = loadingMore,
+                        emptyText = if (bgOnly) "该时间范围暂无后台记录" else "该时间范围暂无记录",
+                        onLoadMore = {
+                            if (!loadingMore && hasMore) {
+                                limit += 500
+                            }
+                        },
+                        onOpenEvent = onOpenEvent,
+                    )
+                }
+            }
         }
     }
 }
@@ -1447,16 +1538,21 @@ fun SettingsScreen(
     hideRecent: Boolean = false,
     onHideRecent: (Boolean) -> Unit = {},
     hasNewVersion: Boolean = false,
+    onAdvanced: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val info by produceState<SyncInfo?>(null) { value = repo.syncInfo() }
     val mon by monitor?.state?.collectAsState() ?: remember { mutableStateOf(MonitorManager.UiState()) }
+    val advanced = rememberAdvancedMode(monitor)
     val context = LocalContext.current
     val versionName = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
             .getOrNull() ?: "?"
     }
     var autostart by remember { mutableStateOf(monitor?.autostartEnabled ?: true) }
+    LaunchedEffect(advanced) {
+        autostart = monitor?.autostartEnabled ?: false
+    }
     // 回到设置页即自愈：监控被系统清理/广播丢失停摆时，无需手动点「开始监控」
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, monitor) {
@@ -1470,60 +1566,56 @@ fun SettingsScreen(
         Spacer(Modifier.height(10.dp))
         Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
         Spacer(Modifier.height(8.dp))
-        // ---- 组1：实时监控 ----
+        // ---- 组1：高级采集 ----
         if (monitor != null) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("实时监控", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                    Text("高级采集", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
                     Spacer(Modifier.height(6.dp))
-                    val methods = MonitorManager.Method.entries.filter { it != MonitorManager.Method.NETWORK }
-                    AppSegmentedControl(
-                        labels = methods.map { m ->
-                            when (m) {
-                                MonitorManager.Method.ROOT -> "Root"
-                                MonitorManager.Method.WIRELESS -> "无线调试"
-                                else -> "Shizuku"
-                            }
-                        },
-                        selectedIndex = methods.indexOf(mon.method),
-                        onSelect = { idx -> monitor.setMethod(methods[idx]) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val problem = mon.problem
-                    val status = when {
-                        mon.starting -> "正在启动探针…"
-                        mon.running -> "监控运行中 · 累计已采集 ${mon.eventCount} 条事件"
-                        problem != null -> problem
-                        else -> "未运行"
-                    }
-                    Text(status, fontSize = 13.sp, color = if (problem != null) PrimaryDark else TextFaint)
-                    if (problem != null) {
+                    if (!advanced) {
+                        Text("未开启", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                         Spacer(Modifier.height(4.dp))
-                        Text("状态：Root ${if (mon.rootReady) "可用" else "未授权"} · 无线 ${if (mon.wirelessReady) "已配对" else "未配对"} · Shizuku ${if (mon.shizukuReady) "就绪" else "未安装"}",
-                            fontSize = 12.sp, color = TextFaint)
-                        // 复测问题二：Root 授权失败/探针未回连时给出一条可操作路径（打开 Root 管理器）
-                        if (mon.method == MonitorManager.Method.ROOT &&
-                            (problem.contains("未授权") || problem.contains("Root 管理器") || problem.contains("未回连"))
-                        ) {
-                            TextButton(onClick = { openRootManager(context) }) {
-                                Text("打开 Root 管理器", fontSize = 13.sp, color = Primary)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("仅统计使用时长，权限与后台活动未采集", fontSize = 12.sp, color = TextFaint)
+                        Spacer(Modifier.height(10.dp))
                         Button(
-                            onClick = { if (mon.running) monitor.stop() else monitor.start() },
-                            modifier = Modifier.weight(1f),
-                            enabled = !mon.starting
-                        ) { Text(if (mon.running) "停止监控" else "开始监控", fontSize = 15.sp) }
-                        if (mon.method == MonitorManager.Method.WIRELESS) {
-                            Button(
-                                onClick = onPairing,
+                            onClick = onAdvanced,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("开启高级采集", fontSize = 15.sp) }
+                    } else {
+                        Text(
+                            "当前通道：${methodLabel(mon.method)}",
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val problem = mon.problem
+                        val status = when {
+                            mon.starting -> "正在启动探针…"
+                            mon.running -> "监控运行中 · 累计已采集 ${mon.eventCount} 条事件"
+                            problem != null -> "失败原因：$problem"
+                            else -> "未运行"
+                        }
+                        Text(status, fontSize = 13.sp, color = if (problem != null) PrimaryDark else TextFaint)
+                        if (mon.running) {
+                            Text(
+                                "上次同步：${info?.lastSyncTs?.let { ts -> fmtDateTime(ts) } ?: "—"}",
+                                fontSize = 12.sp, color = TextFaint,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = onAdvanced,
                                 modifier = Modifier.weight(1f),
-                                enabled = !mon.running
-                            ) { Text("无线配对", fontSize = 15.sp) }
+                            ) { Text("高级采集设置", fontSize = 14.sp) }
+                            Button(
+                                onClick = {
+                                    monitor.stop()
+                                    android.widget.Toast.makeText(context, "已停止高级采集，回到基础模式", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                enabled = !mon.starting
+                            ) { Text("停止监控", fontSize = 14.sp) }
                         }
                     }
                 }
@@ -1537,14 +1629,16 @@ fun SettingsScreen(
                     modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
                 SettingsSectionRow(
                     label = "监控白名单",
-                    secondLine = "忽略这些应用的采集与提醒",
-                    onClick = onExclusions
+                    secondLine = if (advanced) "忽略这些应用的采集与提醒" else "需开启高级采集",
+                    onClick = onExclusions,
+                    enabled = advanced,
                 )
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "采集开关",
-                    secondLine = "权限访问 · 网络连接 · 异常检测",
-                    onClick = onCapture
+                    secondLine = if (advanced) "权限访问 · 网络连接 · 异常检测" else "需开启高级采集",
+                    onClick = onCapture,
+                    enabled = advanced,
                 )
             }
         }
@@ -1556,18 +1650,20 @@ fun SettingsScreen(
                     modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
                 SettingsSectionRow(
                     label = "提醒设置",
-                    secondLine = "常驻通知 · 风险阈值 · 免打扰时段",
-                    onClick = onNotifications
+                    secondLine = if (advanced) "常驻通知 · 风险阈值 · 免打扰时段" else "需开启高级采集",
+                    onClick = onNotifications,
+                    enabled = advanced,
                 )
                 SettingsDivider()
                 SwitchRow(
                     label = "监控自启",
-                    secondLine = "开机后自动开始监控",
-                    checked = autostart,
+                    secondLine = if (advanced) "开机后自动开始监控" else "需开启高级采集",
+                    checked = if (advanced) autostart else false,
                     onCheckedChange = { enabled ->
                         autostart = enabled
                         monitor?.autostartEnabled = enabled
-                    }
+                    },
+                    enabled = advanced,
                 )
             }
         }
@@ -1591,20 +1687,23 @@ fun SettingsScreen(
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "隐私周报",
-                    secondLine = "每周隐私健康报告与深夜活动",
-                    onClick = onWeekly
+                    secondLine = if (advanced) "每周隐私健康报告与深夜活动" else "需开启高级采集",
+                    onClick = onWeekly,
+                    enabled = advanced,
                 )
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "系统历史",
-                    secondLine = "系统自己保留的权限访问记录（监测开始前）",
-                    onClick = onHistory
+                    secondLine = if (advanced) "系统自己保留的权限访问记录（监测开始前）" else "需开启高级采集",
+                    onClick = onHistory,
+                    enabled = advanced,
                 )
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "隐私仪表盘",
-                    secondLine = "按权限类别总览与一键管理",
-                    onClick = onPrivacy
+                    secondLine = if (advanced) "按权限类别总览与一键管理" else "需开启高级采集",
+                    onClick = onPrivacy,
+                    enabled = advanced,
                 )
                 SettingsDivider()
                 SettingsSectionRow(
@@ -1895,9 +1994,66 @@ fun PairingScreen(
 
 /** 监控状态条：有数据=运行中（绿点+上次同步），无数据=未运行（灰点，点击去设置）。 */
 @Composable
-private fun HomeStatusBar(sync: SyncInfo?, monitor: MonitorManager?, onClick: () -> Unit) {
+private fun HomeStatusBar(
+    sync: SyncInfo?,
+    monitor: MonitorManager?,
+    advanced: Boolean = true,
+    onClick: () -> Unit,
+    onOpenAdvanced: () -> Unit = {},
+) {
     val monState by monitor?.state?.collectAsState()
         ?: remember { mutableStateOf(MonitorManager.UiState()) }
+    var showBasicInfo by remember { mutableStateOf(false) }
+    if (!advanced) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Primary.copy(alpha = 0.08f))
+                .clickable { showBasicInfo = true }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Primary)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "基础模式 · 仅统计使用时长",
+                style = tnum(TextStyle(fontSize = 13.sp)),
+                color = PrimaryDark,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text("了解", fontSize = 13.sp, color = Primary)
+        }
+        if (showBasicInfo) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showBasicInfo = false },
+                title = { Text("基础模式", fontSize = 17.sp) },
+                text = {
+                    Text(
+                        "基础模式只使用系统「使用情况访问」统计屏幕使用时长、应用列表和电量，不采集权限调用与网络活动。\n\n" +
+                            "开启高级采集后，可以查看权限调用记录、后台行为、网络活动、风险分析，以及逐应用 mAh 耗电统计（需要 Root / 无线调试 / Shizuku 之一）。",
+                        fontSize = 14.sp, color = TextMain, lineHeight = 21.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showBasicInfo = false
+                        onOpenAdvanced()
+                    }) { Text("去开启高级采集", color = Primary) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBasicInfo = false }) { Text("关闭") }
+                }
+            )
+        }
+        return
+    }
     // 以真实运行态为准：进程被杀 / 未开始监控时如实显示「未运行」，
     // 不再仅凭历史同步时间（lastSyncTs）判定运行中（那会在重启后残留“监控运行中”假象）。
     val running = monState.running

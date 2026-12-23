@@ -98,6 +98,8 @@ class SystemQuery(
     /** 通道顺序：当前选中通道优先，其余按 Root → 无线 → Shizuku 偏好补齐。 */
     private fun channels(): List<ReadChannel> {
         val m = monitor() ?: return emptyList()
+        // 基础模式不允许任何 shell 通道（Root/无线/Shizuku）；包清单走 PackageManager 回退。
+        if (!m.isAdvancedMode) return emptyList()
         val root = RootChannel(m.root)
         val wireless = WirelessChannel(m.pairing)
         val shizuku = ShizukuChannel(m.shizuku)

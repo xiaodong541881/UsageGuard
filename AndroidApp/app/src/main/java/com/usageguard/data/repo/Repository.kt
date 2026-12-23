@@ -1278,6 +1278,7 @@ object AppGraph {
                 alertPolicy = { pkg, score -> m?.shouldAlert(pkg, score) ?: true },
                 abnormalEnabled = { m?.captureAbnormal ?: true },
                 exclusions = { m?.exclusions() ?: emptySet() },
+                advanced = { m?.isAdvancedMode ?: true },
             )
         }
         // 事件落库接线（monitor 与 repository 都可能被重建，重复接线幂等）。

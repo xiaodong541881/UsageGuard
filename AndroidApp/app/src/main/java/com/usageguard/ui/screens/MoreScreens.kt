@@ -109,6 +109,7 @@ import com.usageguard.monitor.opShortLabel
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.EmptyState
+import com.usageguard.ui.common.rememberAdvancedMode
 import com.usageguard.ui.common.GroupFooter
 import com.usageguard.ui.common.InsetDivider
 import com.usageguard.ui.common.ListRow
@@ -230,359 +231,9 @@ private fun RuleLine(title: String, vararg detail: String) {
     }
 }
 
-// ---------- 首次引导（揪咪式流程：先选监控方式，再按该方式逐步完成；UI 保持我方风格） ----------
-
-@Composable
-fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val mon by monitor.state.collectAsState()
-    val trust by monitor.pairingTrust.collectAsState()
-    val pairingState by monitor.pairingState.collectAsState()
-    val failure by monitor.pairingFailure.collectAsState()
-    val rootState by monitor.root.state.collectAsState()
-    val rootChecking = rootState == com.ybblab.jiumi.access.RootShell.State.CHECKING
-
-    var usageOk by remember { mutableStateOf(UsageStatsCollector(context).hasUsageAccess()) }
-    var developerEnabled by remember { mutableStateOf(isDeveloperOptionsEnabled(context)) }
-    var developerConfirmed by rememberSaveable { mutableStateOf(false) }
-    var askedNotifications by rememberSaveable { mutableStateOf(false) }
-    var manualCode by rememberSaveable { mutableStateOf("") }
-    var showManual by rememberSaveable { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(-1) }
-
-    val lifecycle = LocalLifecycleOwner.current
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) {
-                // 从系统页面（使用情况访问/开发者选项/Shizuku 授权）返回后重新读取状态
-                usageOk = UsageStatsCollector(context).hasUsageAccess()
-                developerEnabled = isDeveloperOptionsEnabled(context)
-                monitor.refreshChecks()
-            }
-        }
-        lifecycle.lifecycle.addObserver(observer)
-        onDispose { lifecycle.lifecycle.removeObserver(observer) }
-    }
-    val notificationLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { askedNotifications = true }
-    val notificationsGranted =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-
-    val trusted = trust == AirModePairingManager.PairingTrustState.PAIRED
-    val connecting = pairingState == AirModePairingManager.PairingState.CONNECTING
-    val connectionFailed = trusted && failure != null
-    val inFlow = pairingState in setOf(
-        AirModePairingManager.PairingState.DISCOVERING,
-        AirModePairingManager.PairingState.AWAITING_CODE,
-        AirModePairingManager.PairingState.PAIRING,
-        AirModePairingManager.PairingState.CONNECTING,
-    )
-
-    // 步骤定义：所有方式都先要「使用情况访问」（应用时长统计依赖），再按方式补各自步骤
-    data class Step(
-        val title: String,
-        val desc: String,
-        val action: String,
-        val done: Boolean,
-        val run: () -> Unit,
-    )
-
-    val steps = buildList {
-        add(Step(
-            "使用情况访问", "授权本应用读取使用时长统计（与监控方式无关）",
-            if (usageOk) "已授权" else "去授权", usageOk
-        ) {
-            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-        })
-        when (mon.method) {
-            MonitorManager.Method.ROOT -> add(Step(
-                "Root 授权", "手机已 Root（SukiSU/KernelSU）时使用：弹窗授权后以 shell 身份读取权限调用",
-                if (rootChecking) "正在请求授权…" else if (mon.rootReady) "已就绪" else "授权 Root", mon.rootReady
-            ) {
-                monitor.requestRootAuthorization()
-            })
-            MonitorManager.Method.WIRELESS -> {
-                add(Step(
-                    "通知权限", "配对时系统「无线调试」弹窗会盖住应用，靠通知直接输入 6 位配对码",
-                    when {
-                        notificationsGranted -> "已开启"
-                        askedNotifications -> "去应用设置开启"
-                        else -> "开启通知"
-                    }, notificationsGranted || trusted
-                ) {
-                    if (!askedNotifications) {
-                        askedNotifications = true
-                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        openAppSettings(context)
-                    }
-                })
-                add(Step(
-                    "开发者选项", "无线调试开关在系统「开发者选项」里，需要先开启开发者选项",
-                    "打开设置", developerEnabled || developerConfirmed || trusted
-                ) {
-                    if (!developerEnabled && !developerConfirmed) openAboutPhone(context)
-                    else openWirelessDebugging(context)
-                })
-                add(Step(
-                    "配对", if (trusted) "已配对：可以直接开始监控了" else
-                        "在系统「无线调试」配对弹窗出现后，在通知里输入 6 位配对码",
-                    when {
-                        connecting -> "正在连接…"
-                        connectionFailed -> "重试连接"
-                        inFlow -> "打开无线调试"
-                        else -> "开始配对"
-                    }, trusted && !connecting && !connectionFailed
-                ) {
-                    when {
-                        connectionFailed -> monitor.retryWirelessConnection()
-                        inFlow -> openWirelessDebugging(context)
-                        else -> {
-                            monitor.startPairing(AirModePairingManager.PairingInput.NOTIFICATION)
-                            monitor.preparePairingSettings()
-                            openWirelessDebugging(context)
-                        }
-                    }
-                })
-            }
-            MonitorManager.Method.SHIZUKU -> {
-                add(Step(
-                    "打开 Shizuku", "Shizuku 让应用以 shell 身份运行，免 Root；需要先安装并启动 Shizuku",
-                    if (!mon.shizukuReady) "打开 Shizuku" else "已就绪", mon.shizukuReady
-                ) {
-                    scope.launch {
-                        monitor.shizuku.refresh()
-                        val s = monitor.shizuku.state.value
-                        if (!s.installed && !s.running) monitor.shizuku.openDownload() else monitor.shizuku.openManager()
-                    }
-                })
-                add(Step(
-                    "授权 Shizuku", "允许用量管家使用 Shizuku（弹窗里点允许）",
-                    if (!mon.shizukuReady) "授权 Shizuku" else "已授权", mon.shizukuReady
-                ) {
-                    scope.launch {
-                        monitor.shizuku.refresh()
-                        monitor.shizuku.requestAuthorization()
-                        monitor.refreshChecks()
-                    }
-                })
-            }
-            MonitorManager.Method.NETWORK -> Unit
-        }
-    }
-    val current = steps.indexOfFirst { !it.done }
-
-    Column(Modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-        ) {
-            Spacer(Modifier.height(42.dp))
-            Text("用量管家", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-            Text("联网仅用于软件更新 · 不上传个人隐私及任何应用信息", fontSize = 13.sp, color = TextSub)
-            Spacer(Modifier.height(22.dp))
-            Text("选择监控方式", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-            Text("各方式都能读取权限调用记录；推荐无线调试，无需 Root", fontSize = 12.sp, color = TextSub)
-            Spacer(Modifier.height(10.dp))
-
-            MonitorManager.Method.entries.filter { it != MonitorManager.Method.NETWORK }.forEach { m ->
-                val label = when (m) {
-                    MonitorManager.Method.ROOT -> "Root 通道"
-                    MonitorManager.Method.WIRELESS -> "无线调试"
-                    else -> "Shizuku"
-                }
-                val hint = when (m) {
-                    MonitorManager.Method.ROOT -> "需要已 Root 的手机（SukiSU / KernelSU）"
-                    MonitorManager.Method.WIRELESS -> "系统「无线调试」配对一次，之后免 Root"
-                    else -> "安装并授权 Shizuku，免 Root"
-                }
-                val selected = mon.method == m
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (selected) Primary.copy(alpha = 0.08f) else CardColor)
-                        .border(1.dp, if (selected) Primary else Line, RoundedCornerShape(16.dp))
-                        .clickable { monitor.setMethod(m) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Primary else Line),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (selected) {
-                            Box(Modifier.size(9.dp).clip(CircleShape).background(Color.White))
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            label, fontSize = 15.sp,
-                            color = if (selected) TextMain else TextSub,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                        Text(hint, fontSize = 12.sp, color = TextFaint)
-                    }
-                    if (m == MonitorManager.Method.WIRELESS) {
-                        Text(
-                            "推荐", fontSize = 11.sp, color = Primary,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Primary.copy(alpha = 0.12f))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                if (current < 0) "全部完成，点击下方「开始使用」"
-                else "已完成 ${steps.count { it.done }}/${steps.size} 步 · 下一步：${steps[current].action}",
-                fontSize = 12.sp, color = TextSub
-            )
-            Spacer(Modifier.height(8.dp))
-
-            steps.forEachIndexed { i, s ->
-                val status = when {
-                    s.done -> 2
-                    i == current -> 1
-                    else -> 0
-                }
-                val isDevStep = mon.method == MonitorManager.Method.WIRELESS && i == 2
-                val isPairStep = mon.method == MonitorManager.Method.WIRELESS && i == 3
-                val isRootStep = mon.method == MonitorManager.Method.ROOT && i == 1
-                FirstRunStep(
-                    index = i, title = s.title, desc = s.desc, status = status,
-                    expanded = expanded == i,
-                    onToggle = { expanded = if (expanded == i) -1 else i }
-                ) {
-                    if (isRootStep) {
-                        // 复测问题二-1：点「授权 Root」必须看到反馈——请求中提示 + 失败后真实原因与重试/跳转
-                        if (rootChecking) {
-                            Text("正在请求授权…请留意系统弹出的 Root 授权窗口", fontSize = 12.sp, color = TextSub)
-                        } else if (!mon.rootReady) {
-                            mon.problem?.let { p ->
-                                Text(p, fontSize = 12.sp, color = PrimaryDark)
-                                Spacer(Modifier.height(2.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    TextButton(onClick = { openRootManager(context) }) {
-                                        Text("打开 Root 管理器", fontSize = 13.sp, color = Primary)
-                                    }
-                                    TextButton(onClick = { monitor.requestRootAuthorization() }) {
-                                        Text("重试", fontSize = 13.sp, color = Primary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (isDevStep && !developerEnabled && !developerConfirmed && !trusted) {
-                        TextButton(onClick = { developerConfirmed = true }) {
-                            Text("我已打开开发者选项", fontSize = 13.sp, color = Primary)
-                        }
-                    }
-                    if (isPairStep) {
-                        if (inFlow) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text("配对进行中：请留意系统弹窗，在通知里输入配对码", fontSize = 12.sp, color = TextSub, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { monitor.cancelPairing() }) {
-                                    Text("取消", fontSize = 13.sp, color = PrimaryDark)
-                                }
-                            }
-                        }
-                        failure?.let { f ->
-                            Text("配对失败：${f.name}", fontSize = 12.sp, color = PrimaryDark)
-                            Row {
-                                TextButton(onClick = { copyPairingDiagnostics(context, monitor) }) {
-                                    Text("复制诊断信息", fontSize = 13.sp, color = Primary)
-                                }
-                                if (connectionFailed) {
-                                    TextButton(onClick = { openWirelessDebugging(context) }) {
-                                        Text("打开无线调试", fontSize = 13.sp, color = Primary)
-                                    }
-                                }
-                            }
-                        }
-                        if (!trusted) {
-                            TextButton(onClick = { showManual = !showManual }) {
-                                Text("手动输入配对码", fontSize = 13.sp, color = TextSub)
-                            }
-                            if (showManual) {
-                                OutlinedTextField(
-                                    value = manualCode,
-                                    onValueChange = { if (it.length <= 6) manualCode = it },
-                                    singleLine = true,
-                                    placeholder = { Text("6 位配对码", fontSize = 14.sp) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = {
-                                            val ok = monitor.pairing.startRequiredPairing(
-                                                AirModePairingManager.PairingInput.APP
-                                            )
-                                            if (ok && manualCode.length == 6) {
-                                                monitor.pairing.submitInAppPairingCode(manualCode)
-                                            }
-                                        },
-                                        enabled = manualCode.length == 6
-                                    ) { Text("配对", fontSize = 14.sp) }
-                                    TextButton(onClick = { monitor.cancelPairing() }) {
-                                        Text("取消配对", fontSize = 14.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            Spacer(Modifier.height(14.dp))
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .background(Bg)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp)
-        ) {
-            if (current < 0) {
-                Button(
-                    onClick = onDone,
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) { Text("开始使用", fontSize = 16.sp) }
-            } else {
-                Button(
-                    onClick = { steps[current].run() },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    enabled = !mon.starting && !connecting
-                ) { Text(steps[current].action, fontSize = 16.sp) }
-            }
-        }
-    }
-}
-
 /** 第一步到第 N 步：圆点 + 标题 + 描述；完成打勾，当前步高亮，点击展开详情。 */
 @Composable
-private fun FirstRunStep(
+internal fun FirstRunStep(
     index: Int,
     title: String,
     desc: String,
@@ -643,14 +294,14 @@ private fun FirstRunStep(
     }
 }
 
-private fun isDeveloperOptionsEnabled(context: Context): Boolean = try {
+internal fun isDeveloperOptionsEnabled(context: Context): Boolean = try {
     Settings.Global.getInt(context.contentResolver, "development_settings_enabled", 0) == 1
 } catch (_: Exception) {
     false
 }
 
 /** 打开开发者选项，并尝试把「无线调试」开关高亮（MIUI 可能忽略高亮参数，至少能到达该页）。 */
-private fun openWirelessDebugging(context: Context) {
+internal fun openWirelessDebugging(context: Context) {
     runCatching {
         val fragmentArgs = android.os.Bundle().apply {
             putString(":settings:fragment_args_key", "toggle_adb_wireless")
@@ -664,7 +315,7 @@ private fun openWirelessDebugging(context: Context) {
     }
 }
 
-private fun openAboutPhone(context: Context) {
+internal fun openAboutPhone(context: Context) {
     runCatching {
         context.startActivity(
             Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)
@@ -673,7 +324,7 @@ private fun openAboutPhone(context: Context) {
     }
 }
 
-private fun openAppSettings(context: Context) {
+internal fun openAppSettings(context: Context) {
     runCatching {
         context.startActivity(
             Intent(
@@ -713,7 +364,7 @@ internal fun openRootManager(context: Context) {
     }
 }
 
-private fun copyPairingDiagnostics(context: Context, monitor: MonitorManager) {
+internal fun copyPairingDiagnostics(context: Context, monitor: MonitorManager) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     cm?.setPrimaryClip(ClipData.newPlainText("pairing-diagnostics", monitor.pairingDiagnostics()))
     Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
@@ -1331,7 +982,8 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
 // ---------- 设置子页：数据管理 ----------
 
 @Composable
-fun DataScreen(repo: UsageRepository, onBack: () -> Unit) {
+fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManager? = null) {
+    val advanced = rememberAdvancedMode(monitor)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE) }
@@ -1432,7 +1084,16 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit) {
                                 onClick = null
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { confirmRestore = b.pkg }) { Text("恢复", fontSize = 13.sp) }
+                                TextButton(
+                                    onClick = { if (advanced) confirmRestore = b.pkg },
+                                    enabled = advanced,
+                                ) {
+                                    Text(
+                                        if (advanced) "恢复" else "需开启高级采集",
+                                        fontSize = 13.sp,
+                                        color = if (advanced) Primary else TextFaint
+                                    )
+                                }
                                 TextButton(onClick = { confirmDelete = b.pkg }) { Text("删除", fontSize = 13.sp, color = TextSub) }
                             }
                         }

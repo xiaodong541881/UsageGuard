@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -93,6 +95,7 @@ import com.usageguard.ui.common.fmtDelta
 import com.usageguard.ui.common.fmtDeltaCount
 import com.usageguard.ui.common.fmtDuration
 import com.usageguard.ui.common.rangeLabel
+import com.usageguard.ui.common.rememberAdvancedMode
 import com.usageguard.ui.theme.Field
 import com.usageguard.ui.theme.Line
 import com.usageguard.ui.theme.Primary
@@ -181,9 +184,12 @@ fun AppDetailScreen(
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
     monitor: MonitorManager? = null,
     refreshKey: Long = 0,
+    onOpenAdvanced: () -> Unit = {},
 ) {
+    val advanced = rememberAdvancedMode(monitor)
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var mode by rememberSaveable { mutableStateOf(UsageMode.SCREEN) }
+    LaunchedEffect(advanced) { if (!advanced) mode = UsageMode.SCREEN }
     var trendRange by rememberSaveable { mutableStateOf(Range.TODAY) }
     var selectedHour by remember { mutableStateOf<Int?>(null) }
     var tick by remember { mutableStateOf(0) }
@@ -231,7 +237,11 @@ fun AppDetailScreen(
             runtime = repo.appRuntimeInfo(pkg),
         )
     }
-    val battery by produceState<AppDetailBattery?>(null, pkg, refreshKey, tick) {
+    val battery by produceState<AppDetailBattery?>(null, pkg, refreshKey, tick, advanced) {
+        if (!advanced) {
+            value = null
+            return@produceState
+        }
         val now = Instant.now()
         val z = ZoneId.systemDefault()
         val today = LocalDate.now(z)
@@ -242,7 +252,11 @@ fun AppDetailScreen(
         )
     }
     // 风险分快速路径：与 detail() 同口径，独立异步（徽章恒显，不等待 bundle/电池）
-    val risk by produceState<RiskScoreRow?>(null, pkg, range, refreshKey, tick) {
+    val risk by produceState<RiskScoreRow?>(null, pkg, range, refreshKey, tick, advanced) {
+        if (!advanced) {
+            value = null
+            return@produceState
+        }
         value = repo.appRiskOf(pkg, range, Instant.now())
     }
 
@@ -250,7 +264,11 @@ fun AppDetailScreen(
     var tab by rememberSaveable { mutableStateOf("TIMELINE") }
     var bgOnly by remember { mutableStateOf(false) }
     var activeCat by remember { mutableStateOf<String?>(null) }
-    val groups by produceState<List<com.usageguard.domain.EventGroupRow>>(emptyList(), pkg, range, tab, bgOnly, activeCat, tick) {
+    val groups by produceState<List<com.usageguard.domain.EventGroupRow>>(emptyList(), pkg, range, tab, bgOnly, activeCat, tick, advanced) {
+        if (!advanced) {
+            value = emptyList()
+            return@produceState
+        }
         val now = Instant.now()
         val z = ZoneId.systemDefault()
         val from = range.start(now, z).toEpochMilli()
@@ -268,8 +286,8 @@ fun AppDetailScreen(
             }
         }
     }
-    val catStats by produceState<List<CatStatRow>>(emptyList(), pkg, range, bgOnly, tick, tab) {
-        if (tab != "CATEGORY") {
+    val catStats by produceState<List<CatStatRow>>(emptyList(), pkg, range, bgOnly, tick, tab, advanced) {
+        if (tab != "CATEGORY" || !advanced) {
             value = emptyList()
             return@produceState
         }
@@ -340,12 +358,14 @@ fun AppDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DetailBadge(sourceLabelOf(h.profile), bg = Field, fg = TextSub)
-                val rl = risk?.level ?: RiskLevel.NORMAL
-                DetailBadge(
-                    "${risk?.score ?: 0} 分 · ${rl.label}",
-                    bg = riskColor(rl).copy(alpha = 0.14f),
-                    fg = riskColor(rl),
-                )
+                if (advanced) {
+                    val rl = risk?.level ?: RiskLevel.NORMAL
+                    DetailBadge(
+                        "${risk?.score ?: 0} 分 · ${rl.label}",
+                        bg = riskColor(rl).copy(alpha = 0.14f),
+                        fg = riskColor(rl),
+                    )
+                }
                 val statusText = when {
                     h.profile != null && !h.profile.installed -> "已卸载"
                     h.runtime?.suspended == true || h.profile?.suspended == true -> "已冻结"
@@ -375,88 +395,36 @@ fun AppDetailScreen(
                 label = AppLabel.readable(b?.d?.label ?: pkg, pkg),
                 profile = heavy?.profile,
                 monitor = monitor,
+                advanced = advanced,
                 repo = repo,
                 onChanged = { mgmtTick++ },
             )
             Spacer(Modifier.height(12.dp))
-            // 功能管理卡（权限管理/隐私仪表盘/导出记录/监控白名单/系统应用信息 + 备份 APK 跳转行）
+            // 功能管理卡（基础模式：依赖高级采集的入口置灰并标注）
+            val exclCtx = LocalContext.current
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 6.dp)) {
                     Text("功能管理", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenPerms() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("权限管理", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("一键禁用 / 恢复敏感权限", fontSize = 12.sp, color = TextFaint)
-                        Spacer(Modifier.width(8.dp))
-                        Chevron()
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenPrivacy() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("隐私仪表盘", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("应用敏感权限矩阵", fontSize = 12.sp, color = TextFaint)
-                        Spacer(Modifier.width(8.dp))
-                        Chevron()
-                    }
+                    DetailFeatureRow("权限管理", "一键禁用 / 恢复敏感权限", advanced, onOpenPerms)
+                    DetailFeatureRow("隐私仪表盘", "应用敏感权限矩阵", advanced, onOpenPrivacy)
                     // 应用画像：只导航到 app_profile/{pkg}（数据在档案页异步读取）
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenProfile(pkg) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("应用画像", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("版本 / 签名 / 组件等档案", fontSize = 12.sp, color = TextFaint)
-                        Spacer(Modifier.width(8.dp))
-                        Chevron()
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenExport() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("导出记录", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("导出权限 / 网络记录", fontSize = 12.sp, color = TextFaint)
-                        Spacer(Modifier.width(8.dp))
-                        Chevron()
-                    }
+                    DetailFeatureRow("应用画像", "版本 / 签名 / 组件等档案", true) { onOpenProfile(pkg) }
+                    DetailFeatureRow("导出记录", "导出权限 / 网络记录", advanced, onOpenExport)
                     // 备份 APK：普通跳转项（系统预装应用隐藏该行）
                     if (heavy?.profile?.preinstalled != true) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenBackup() }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("备份 APK", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                            Text("保存当前安装包", fontSize = 12.sp, color = TextFaint)
-                            Spacer(Modifier.width(8.dp))
-                            Chevron()
-                        }
+                        DetailFeatureRow("备份 APK", "保存当前安装包", advanced, onOpenBackup)
                     }
                     // 监控白名单：加入后该应用不入库、不提醒
-                    val exclCtx = LocalContext.current
                     var inExcl by remember { mutableStateOf(false) }
+                    val whitelistEnabled = monitor != null && advanced
                     LaunchedEffect(monitor, pkg, mgmtTick) {
                         inExcl = monitor?.exclusions()?.contains(pkg) ?: false
                     }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = monitor != null) {
+                            .alpha(if (whitelistEnabled) 1f else 0.45f)
+                            .clickable(enabled = whitelistEnabled) {
                                 val cur = monitor?.exclusions()?.toMutableSet() ?: return@clickable
                                 inExcl = !inExcl
                                 if (inExcl) cur.add(pkg) else cur.remove(pkg)
@@ -466,39 +434,35 @@ fun AppDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("监控白名单", fontSize = 15.sp, color = TextMain)
-                            Text(if (monitor == null) "请先开启监控" else "加入后该应用不入库、不提醒", fontSize = 12.sp, color = TextFaint)
+                            Text("监控白名单", fontSize = 15.sp, color = if (whitelistEnabled) TextMain else TextSub)
+                            Text(
+                                when {
+                                    !advanced -> "需开启高级采集"
+                                    monitor == null -> "请先开启监控"
+                                    else -> "加入后该应用不入库、不提醒"
+                                },
+                                fontSize = 12.sp, color = TextFaint
+                            )
                         }
                         Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = inExcl,
                             onCheckedChange = null,
-                            enabled = monitor != null
+                            enabled = whitelistEnabled
                         )
                     }
                     // 系统应用信息（跳转系统设置）
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                runCatching {
-                                    exclCtx.startActivity(
-                                        Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", pkg, null)
-                                        )
-                                    )
-                                }.onFailure {
-                                    Toast.makeText(exclCtx, "无法打开系统设置", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("系统应用信息", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("打开系统设置详情", fontSize = 12.sp, color = TextFaint)
-                        Spacer(Modifier.width(8.dp))
-                        Chevron()
+                    DetailFeatureRow("系统应用信息", "打开系统设置详情", true) {
+                        runCatching {
+                            exclCtx.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", pkg, null)
+                                )
+                            )
+                        }.onFailure {
+                            Toast.makeText(exclCtx, "无法打开系统设置", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }
@@ -512,10 +476,13 @@ fun AppDetailScreen(
                 // 概览大卡（屏幕/后台口径 + 上一期增减）
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        UsageModeSwitcher(mode, { mode = it; selectedHour = null })
-                        Spacer(Modifier.height(12.dp))
+                        if (advanced) {
+                            UsageModeSwitcher(mode, { mode = it; selectedHour = null })
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        val effectiveMode = if (advanced) mode else UsageMode.SCREEN
                         val d = bd.d
-                        val mainText = when (mode) {
+                        val mainText = when (effectiveMode) {
                             UsageMode.SCREEN -> fmtDuration(bd.rangeScreen)
                             UsageMode.BACKGROUND -> "${bd.rangeBg} 次"
                         }
@@ -531,7 +498,7 @@ fun AppDetailScreen(
                             Range.ALL -> null
                         }
                         if (prevPrefix != null) {
-                            val deltaText = when (mode) {
+                            val deltaText = when (effectiveMode) {
                                 UsageMode.SCREEN -> fmtDelta(prevPrefix, bd.rangeScreen - bd.rangePrevScreen)
                                 UsageMode.BACKGROUND -> fmtDeltaCount(prevPrefix, (bd.rangeBg - bd.rangePrevBg).toLong())
                             }
@@ -540,7 +507,11 @@ fun AppDetailScreen(
                         Spacer(Modifier.height(10.dp))
                         Row(Modifier.fillMaxWidth()) {
                             OverviewStat("启动次数", "${d?.launches ?: 0} 次", Modifier.weight(1f))
-                            OverviewStat("敏感调用", "${d?.sensitiveCalls ?: 0} 次", Modifier.weight(1f))
+                            OverviewStat(
+                                "敏感调用",
+                                if (advanced) "${d?.sensitiveCalls ?: 0} 次" else "未开启",
+                                Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -570,12 +541,13 @@ fun AppDetailScreen(
                         }
                     }
                 }
-                if (range == Range.TODAY) {
+                val hourMode = if (advanced) mode else UsageMode.SCREEN
+                if (range == Range.TODAY && (advanced || hourMode == UsageMode.SCREEN)) {
                     Spacer(Modifier.height(12.dp))
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
                             Text(
-                                when (mode) {
+                                when (hourMode) {
                                     UsageMode.SCREEN -> "按小时前台使用分钟数（屏幕口径）"
                                     UsageMode.BACKGROUND -> "按小时后台调用次数（次数口径，非时长）"
                                 },
@@ -583,18 +555,36 @@ fun AppDetailScreen(
                             )
                             Spacer(Modifier.height(10.dp))
                             UsageBars(
-                                values = if (mode == UsageMode.SCREEN) bd.hourlyScreen else bd.hourlyBg,
-                                valueLabel = if (mode == UsageMode.SCREEN) "屏幕使用时长" else "后台调用次数",
+                                values = if (hourMode == UsageMode.SCREEN) bd.hourlyScreen else bd.hourlyBg,
+                                valueLabel = if (hourMode == UsageMode.SCREEN) "屏幕使用时长" else "后台调用次数",
                                 valueOf = { v ->
-                                    if (mode == UsageMode.SCREEN) fmtDuration(v * 60_000L) else "$v 次"
+                                    if (hourMode == UsageMode.SCREEN) fmtDuration(v * 60_000L) else "$v 次"
                                 },
                                 selectedHour = selectedHour,
                                 onSelect = { selectedHour = it },
-                                maxCap = if (mode == UsageMode.SCREEN) 60 else null
+                                maxCap = if (hourMode == UsageMode.SCREEN) 60 else null
                             )
                         }
                     }
                 }
+                if (!advanced) {
+                    Spacer(Modifier.height(12.dp))
+                    AppDetailAdvancedGuideCard(onOpenAdvanced)
+                    Spacer(Modifier.height(12.dp))
+                    UsageLimitCard(
+                        limit = bd.limit,
+                        onToggle = { enabled ->
+                            scope.launch { repo.setUsageLimit(pkg, bd.limit.copy(enabled = enabled)) }
+                        },
+                        onEdit = {
+                            dailyStr = bd.limit.dailyMs?.div(60_000L)?.toString() ?: ""
+                            workdayStr = bd.limit.workdayMs?.div(60_000L)?.toString() ?: ""
+                            holidayStr = bd.limit.holidayMs?.div(60_000L)?.toString() ?: ""
+                            showLimitDialog = true
+                        }
+                    )
+                    Spacer(Modifier.height(24.dp))
+                } else {
                 val d = bd.d
                 if (d != null && d.permBreakdown.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
@@ -804,6 +794,7 @@ fun AppDetailScreen(
                         }
                     }
                 }
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -853,6 +844,50 @@ fun AppDetailScreen(
 // ---------- 私有组件 ----------
 
 private data class CatStatRow(val cat: String, val count: Int, val bgCount: Int)
+
+/** 基础模式应用详情的高级采集说明卡。 */
+@Composable
+private fun AppDetailAdvancedGuideCard(onOpenAdvanced: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("高级采集未开启", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "开启高级采集后，可以查看权限调用明细、行为分类、活动时间线、风险分析和逐应用耗电。",
+                fontSize = 13.sp, color = TextSub, lineHeight = 20.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onOpenAdvanced, modifier = Modifier.fillMaxWidth()) {
+                Text("去开启高级采集", fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailFeatureRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, fontSize = 15.sp, color = if (enabled) TextMain else TextSub, modifier = Modifier.weight(1f))
+        Text(
+            if (enabled) subtitle else "需开启高级采集",
+            fontSize = 12.sp, color = TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(8.dp))
+        Chevron()
+    }
+}
 
 @Composable
 private fun DetailBadge(text: String, bg: Color, fg: Color) {
@@ -962,6 +997,7 @@ private fun AppManageCard(
     label: String,
     profile: AppProfileRow?,
     monitor: MonitorManager?,
+    advanced: Boolean = true,
     repo: UsageRepository,
     onChanged: () -> Unit,
 ) {
@@ -969,12 +1005,16 @@ private fun AppManageCard(
     SectionTitle("应用管理")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text("强行停止 / 停用 / 卸载操作（需监控运行中）", fontSize = 12.sp, color = TextFaint)
+            Text(
+                if (advanced) "强行停止 / 停用 / 卸载操作（需监控运行中）" else "需开启高级采集",
+                fontSize = 12.sp, color = TextFaint
+            )
             Spacer(Modifier.height(8.dp))
             val mgmtCtx = LocalContext.current
             val mgmtScope = rememberCoroutineScope()
             var confirmAction by remember { mutableStateOf<String?>(null) }
             var managing by remember { mutableStateOf(false) }
+            val canManage = monitor != null && advanced && !managing
             fun doManage(action: String) {
                 if (managing) return
                 managing = true
@@ -995,21 +1035,21 @@ private fun AppManageCard(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { doManage("force_stop") },
-                    enabled = monitor != null && !managing,
+                    enabled = canManage,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 6.dp)
                 ) { Text("强行停止", fontSize = 13.sp, maxLines = 1) }
                 if (profile?.disabled == true) {
                     OutlinedButton(
                         onClick = { doManage("enable") },
-                        enabled = monitor != null && !managing,
+                        enabled = canManage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("启用", fontSize = 13.sp, maxLines = 1) }
                 } else {
                     OutlinedButton(
                         onClick = { confirmAction = "disable" },
-                        enabled = monitor != null && !managing,
+                        enabled = canManage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("停用", fontSize = 13.sp, maxLines = 1) }
@@ -1017,14 +1057,14 @@ private fun AppManageCard(
                 if (profile?.installed == false) {
                     OutlinedButton(
                         onClick = { doManage("restore") },
-                        enabled = monitor != null && !managing,
+                        enabled = canManage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("恢复", fontSize = 13.sp, maxLines = 1) }
                 } else {
                     OutlinedButton(
                         onClick = { confirmAction = "uninstall" },
-                        enabled = monitor != null && !managing,
+                        enabled = canManage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp)
                     ) { Text("卸载", fontSize = 13.sp, maxLines = 1) }

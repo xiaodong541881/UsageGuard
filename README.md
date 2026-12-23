@@ -6,10 +6,10 @@
 
 ## 下载安装
 
-- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.9.5 文件名：`UsageGuard-v1.9.5-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.5/UsageGuard-v1.9.5-release.apk)）
+- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.10.0 文件名：`UsageGuard-v1.10.0-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.10.0/UsageGuard-v1.10.0-release.apk)）
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备
 - 不需要 Google 移动服务（GMS）；除检查/下载更新外，其余功能不依赖联网
-- 安装后首次打开需要授予「使用情况访问」；通知统计、实时监控等功能按需再授权
+- 安装后首次打开可在「基础模式 / 高级模式」中选择：基础模式只需授予「使用情况访问」，无需 Root 即可记录屏幕使用时长、应用列表与电量统计；高级模式按需再开启高级采集
 
 ## 主要功能
 
@@ -27,11 +27,14 @@
 
 基础功能使用 Android 标准接口；实时监控等进阶功能依赖系统权限或外部通道：
 
-| 通道 | 要求 |
+| 模式 / 通道 | 要求 |
 |---|---|
-| Root | 手机已 Root（Magisk / KernelSU / SukiSU 等），并在 Root 管理器中授权本应用 |
-| 无线调试 | Android 11+ 的开发者选项 → 无线调试，配对一次后免 Root 使用 |
-| Shizuku | 另行安装并启动 Shizuku 应用，然后在本应用中授权 |
+| **基础模式（默认推荐）** | 仅需「使用情况访问」，无需 Root、无线调试或 Shizuku，即可记录屏幕使用时长、应用列表与电量统计 |
+| **高级模式 · Root** | 手机已 Root（Magisk / KernelSU / SukiSU 等），并在 Root 管理器中授权本应用 |
+| **高级模式 · 无线调试** | Android 11+ 的开发者选项 → 无线调试，配对一次后免 Root 使用，推荐 |
+| **高级模式 · Shizuku** | 另行安装并启动 Shizuku 应用，然后在本应用中授权 |
+
+高级模式可在「设置 → 高级采集设置」中统一选择通道、按步骤开启与停止；停止后回到基础模式并保留上次通道配置。
 
 - 主要真机验证环境：小米 HyperOS / Android 17；Android 8.0+ 的 64 位 Android 设备做了系统 API 兼容处理（旧设备真机表现欢迎反馈）。
 - 不同厂商可能限制后台运行，或改写 `dumpsys` 输出格式；逐应用耗电、系统历史等深度数据在不同品牌上的完整度可能不同。

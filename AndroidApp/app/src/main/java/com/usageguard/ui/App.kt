@@ -58,6 +58,8 @@ import com.usageguard.data.repo.AppGraph
 import com.usageguard.data.repo.FunctionalCategory
 import com.usageguard.monitor.MonitorManager
 import com.usageguard.ui.common.UsageModeViewModel
+import com.usageguard.ui.common.UsageMode
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.usageguard.ui.screens.AppsScreen
 import com.usageguard.ui.screens.AboutScreen
 import com.usageguard.ui.screens.AppDetailScreen
@@ -71,6 +73,7 @@ import com.usageguard.ui.screens.LicenseScreen
 import com.usageguard.ui.screens.ThirdPartyLicensesScreen
 import com.usageguard.ui.screens.ThirdPartyLicenseDetailScreen
 import com.usageguard.ui.screens.OnboardScreen
+import com.usageguard.ui.screens.AdvancedSetupScreen
 import com.usageguard.ui.screens.PairingScreen
 import com.usageguard.ui.screens.PermManageScreen
 import com.usageguard.ui.screens.PermissionsScreen
@@ -207,7 +210,13 @@ fun UsageGuardApp(
     var dataTick by rememberSaveable { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val range = rangeVm.range
-    val usageMode = usageModeVm.mode
+    val monitor = AppGraph.monitor
+    val monitorState by (monitor?.state ?: remember { MutableStateFlow(MonitorManager.UiState()) }).collectAsState()
+    val advanced = monitorState.advanced
+    val usageMode = if (advanced) usageModeVm.mode else UsageMode.SCREEN
+    LaunchedEffect(advanced) {
+        if (!advanced) usageModeVm.mode = UsageMode.SCREEN
+    }
     val updateState by UpdateManager.state.collectAsState()
 
     LaunchedEffect(updateState.installRequestToken) {
@@ -389,6 +398,7 @@ fun UsageGuardApp(
                         navController.navigate("event/$type/$pkg/${Uri.encode(opKey)}/$ts") { launchSingleTop = true }
                     },
                     onOpenSettings = { navToMain(navController, "settings") },
+                    onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
                     refreshKey = dataTick,
                     monitor = AppGraph.monitor,
                 )
@@ -404,6 +414,7 @@ fun UsageGuardApp(
                     onOpenApps = { navController.navigate("usage/apps") { launchSingleTop = true } },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
                     refreshKey = dataTick,
+                    showModeSwitcher = advanced,
                 )
             }
             composable("usage/apps") {
@@ -417,6 +428,7 @@ fun UsageGuardApp(
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
                     onOpenCategory = { cat -> navController.navigate("usage/category/${cat.name}") { launchSingleTop = true } },
                     refreshKey = dataTick,
+                    showModeSwitcher = advanced,
                 )
             }
             composable(
@@ -434,6 +446,7 @@ fun UsageGuardApp(
                     onBack = { navController.popBackStack() },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
                     refreshKey = dataTick,
+                    showModeSwitcher = advanced,
                 )
             }
             composable("battery") {
@@ -441,6 +454,8 @@ fun UsageGuardApp(
                     repo = repo,
                     onOpenBatteryUsage = { navController.navigate("battery/usage") { launchSingleTop = true } },
                     onOpenApp = { pkg -> navController.navigate("battery/app/$pkg") { launchSingleTop = true } },
+                    onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
+                    monitor = AppGraph.monitor,
                     refreshKey = dataTick,
                 )
             }
@@ -457,6 +472,8 @@ fun UsageGuardApp(
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     onOpenApp = { pkg -> navController.navigate("battery/app/$pkg") { launchSingleTop = true } },
+                    onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
+                    monitor = AppGraph.monitor,
                     refreshKey = dataTick,
                 )
             }
@@ -469,6 +486,8 @@ fun UsageGuardApp(
                     pkg = pkg,
                     repo = repo,
                     onBack = { navController.popBackStack() },
+                    onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
+                    monitor = AppGraph.monitor,
                     refreshKey = dataTick,
                 )
             }
@@ -478,6 +497,7 @@ fun UsageGuardApp(
                     onRangeChange = { rangeVm.range = it },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
                     refreshKey = dataTick,
+                    monitor = AppGraph.monitor,
                 )
             }
             composable("records") {
@@ -487,6 +507,8 @@ fun UsageGuardApp(
                     onOpenApp = { pkg -> navController.navigate("records/app/${Uri.encode(pkg)}") { launchSingleTop = true } },
                     onBack = { navController.popBackStack() },
                     onOpenCategory = { cat -> navController.navigate("records/category/${Uri.encode(cat)}") { launchSingleTop = true } },
+                    onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
+                    monitor = AppGraph.monitor,
                     onOpenEvent = { type, pkg, opKey, ts ->
                         navController.navigate("event/$type/$pkg/${Uri.encode(opKey)}/$ts") { launchSingleTop = true }
                     },
@@ -552,6 +574,7 @@ fun UsageGuardApp(
                     onRules = { navController.navigate("rules") { launchSingleTop = true } },
                     monitor = AppGraph.monitor,
                     onPairing = { navController.navigate("pairing") { launchSingleTop = true } },
+                    onAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
                     onHistory = { navController.navigate("system_history") { launchSingleTop = true } },
                     onPerms = { navController.navigate("permissions") { launchSingleTop = true } },
                     onPrivacy = { navController.navigate("privacy") { launchSingleTop = true } },
@@ -573,6 +596,12 @@ fun UsageGuardApp(
                     },
                     hasNewVersion = updateState.available != null,
                 )
+            }
+            composable("advanced") {
+                val manager = AppGraph.monitor
+                if (manager != null) {
+                    AdvancedSetupScreen(monitor = manager, onBack = { navController.popBackStack() })
+                }
             }
             composable("pairing") {
                 val manager = AppGraph.monitor
@@ -612,7 +641,8 @@ fun UsageGuardApp(
             composable("data") {
                 DataScreen(
                     repo = repo,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    monitor = AppGraph.monitor,
                 )
             }
             composable("weekly") {
@@ -637,6 +667,7 @@ fun UsageGuardApp(
                     onOpenPerms = { navController.navigate("permissions/$pkg") { launchSingleTop = true } },
                     onOpenExport = { navController.navigate("export/$pkg") { launchSingleTop = true } },
                     onOpenBackup = { navController.navigate("backup/$pkg") { launchSingleTop = true } },
+                    onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
                     onOpenEvent = { type, appPkg, opKey, ts ->
                         navController.navigate("event/$type/$appPkg/${Uri.encode(opKey)}/$ts") { launchSingleTop = true }
                     },
@@ -690,6 +721,7 @@ fun UsageGuardApp(
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     refreshKey = dataTick,
+                    monitor = AppGraph.monitor,
                 )
             }
             composable("rules") {

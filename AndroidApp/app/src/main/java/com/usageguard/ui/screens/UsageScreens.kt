@@ -183,6 +183,7 @@ fun UsageOverviewScreen(
     onOpenApps: () -> Unit,
     onOpenApp: (String) -> Unit,
     refreshKey: Long,
+    showModeSwitcher: Boolean = true,
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val context = LocalContext.current
@@ -319,8 +320,10 @@ fun UsageOverviewScreen(
     ) {
         UsageHeader(onBack, modeLabelOf(mode), periodTitle)
         Spacer(Modifier.height(4.dp))
-        UsageModeSwitcher(mode, onModeChange)
-        Spacer(Modifier.height(12.dp))
+        if (showModeSwitcher) {
+            UsageModeSwitcher(mode, onModeChange)
+            Spacer(Modifier.height(12.dp))
+        }
         RangeSwitcher(range, onRangeChange, options = listOf(Range.TODAY, Range.WEEK, Range.MONTH))
         Spacer(Modifier.height(12.dp))
 
@@ -626,6 +629,7 @@ fun UsageAppsScreen(
     onOpenApp: (String) -> Unit,
     onOpenCategory: (FunctionalCategory) -> Unit,
     refreshKey: Long,
+    showModeSwitcher: Boolean = true,
 ) {
     val zone = remember { ZoneId.systemDefault() }
     var query by rememberSaveable { mutableStateOf("") }
@@ -680,8 +684,10 @@ fun UsageAppsScreen(
     ) {
         UsageHeader(onBack, "应用统计", "${rangeLabel(range)}${if (mode == UsageMode.SCREEN) "使用时长" else "后台调用次数"}")
         Spacer(Modifier.height(4.dp))
-        UsageModeSwitcher(mode, onModeChange)
-        Spacer(Modifier.height(12.dp))
+        if (showModeSwitcher) {
+            UsageModeSwitcher(mode, onModeChange)
+            Spacer(Modifier.height(12.dp))
+        }
         RangeSwitcher(range, onRangeChange, options = listOf(Range.TODAY, Range.WEEK, Range.MONTH))
         Spacer(Modifier.height(12.dp))
         SearchField(query, { query = it }, "搜索应用名称 / 包名")
@@ -759,6 +765,7 @@ fun UsageCategoryDetailScreen(
     onBack: () -> Unit,
     onOpenApp: (String) -> Unit,
     refreshKey: Long,
+    showModeSwitcher: Boolean = true,
 ) {
     val zone = remember { ZoneId.systemDefault() }
     var dateOffset by rememberSaveable { mutableStateOf(0) }
@@ -834,8 +841,10 @@ fun UsageCategoryDetailScreen(
             periodLabel(range, dateOffset, pStart, pEnd)
         )
         Spacer(Modifier.height(4.dp))
-        UsageModeSwitcher(mode, onModeChange)
-        Spacer(Modifier.height(12.dp))
+        if (showModeSwitcher) {
+            UsageModeSwitcher(mode, onModeChange)
+            Spacer(Modifier.height(12.dp))
+        }
         RangeSwitcher(range, onRangeChange, options = listOf(Range.TODAY, Range.WEEK, Range.MONTH))
         Spacer(Modifier.height(12.dp))
 
