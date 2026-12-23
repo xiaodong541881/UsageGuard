@@ -1,5 +1,6 @@
 package com.usageguard.notify
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,9 +18,12 @@ import com.usageguard.R
 object Notifier {
     const val CHANNEL_MONITOR = "usageguard_monitor"
     const val CHANNEL_ALERTS = "usageguard_alerts"
+    const val CHANNEL_UPDATES = "usageguard_updates"
     const val ID_MONITOR = 7301
     const val ID_ALERT = 7302
+    const val ID_UPDATE = 7303
     const val ACTION_STOP = "com.usageguard.action.STOP_MONITOR"
+    const val ACTION_OPEN_UPDATE_INSTALL = "com.usageguard.action.OPEN_UPDATE_INSTALL"
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -31,6 +35,9 @@ object Notifier {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERTS, "异常提醒", NotificationManager.IMPORTANCE_HIGH)
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_UPDATES, "软件更新", NotificationManager.IMPORTANCE_DEFAULT)
+        )
     }
 
     private fun canNotify(context: Context): Boolean =
@@ -38,6 +45,7 @@ object Notifier {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     /** 监控运行期间的常驻状态通知（含「停止监控」动作）。 */
+    @SuppressLint("MissingPermission")
     fun postMonitorStatus(context: Context, text: String) {
         if (!canNotify(context)) return
         val stop = PendingIntent.getBroadcast(
@@ -67,6 +75,7 @@ object Notifier {
     }
 
     /** 新检测到的后台敏感调用/异常行为提醒。 */
+    @SuppressLint("MissingPermission")
     fun postAbnormalAlert(context: Context, pkgLabel: String, typeLabel: String) {
         if (!canNotify(context)) return
         val open = PendingIntent.getActivity(
@@ -88,5 +97,30 @@ object Notifier {
                 n,
             )
         }
+    }
+
+    /** 新版本 APK 下载完成（App 在后台或已退出）时发普通通知，点击进入系统安装确认。 */
+    @SuppressLint("MissingPermission")
+    fun postUpdateReady(context: Context, version: String) {
+        if (!canNotify(context)) return
+        val intent = Intent(context, com.usageguard.ui.MainActivity::class.java).apply {
+            action = ACTION_OPEN_UPDATE_INSTALL
+            putExtra("update_version", version)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val open = PendingIntent.getActivity(
+            context, 4, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("新版本已下载")
+            .setContentText("点击安装用量管家 v$version")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(ID_UPDATE, n) }
     }
 }

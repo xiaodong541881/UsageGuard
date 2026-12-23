@@ -41,10 +41,17 @@ class AboutScreensTest {
             )
         }
         compose.onNodeWithText("用量管家").assertIsDisplayed()
-        compose.onNodeWithText("数据仅存本地 · 不上传 · 不联网 · 无广告").assertIsDisplayed()
+        compose.onNodeWithText(
+            "本应用仅在检查更新和下载新版本时联网，联网仅用于软件更新；不会上传您的个人隐私，也不会上传手机中任何应用的信息（包括应用列表、使用记录、权限记录等）。所有监控数据只保存在本机。"
+        ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("功能介绍").assertIsDisplayed()
         compose.onNodeWithText("更新日志").assertIsDisplayed()
-        compose.onNodeWithText("开发者：董胖不胖").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("检查更新").assertIsDisplayed()
+        compose.onNodeWithText("自动检查更新").assertIsDisplayed()
+        compose.onNodeWithText("项目地址").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("许可协议").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("第三方许可").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("开发者：董胖不胖").assertIsDisplayed()
         // 返工 2：关于页「核心功能/适用人群/支持监控方式」整块已删除
         compose.onAllNodesWithText("核心功能").assertCountEquals(0)
         compose.onAllNodesWithText("适用人群").assertCountEquals(0)

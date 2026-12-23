@@ -151,12 +151,7 @@ internal class AirMdnsDiscovery(
                     isCurrent = { discovery === current },
                     onDiagnostic = { onDiagnostic("$it service=$serviceType") }
                 ) ?: return@launch
-                val hosts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    resolved.hostAddresses
-                } else {
-                    @Suppress("DEPRECATION")
-                    listOfNotNull(resolved.host)
-                }
+                val hosts = resolved.compatHostAddresses()
                 probeLocalEndpointsWhenReady(current, resolved.port, hosts, serviceInfo.serviceName)
             } finally {
                 synchronized(this@AirMdnsDiscovery) {
@@ -460,58 +455,11 @@ internal class AirNsdResolver {
         isCurrent: () -> Boolean,
         onDiagnostic: (String) -> Unit
     ): NsdServiceInfo? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val modern = resolveWithCallback(manager, service, isCurrent, onDiagnostic)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val modern = AirNsdResolverModern.resolve(manager, service, isCurrent, onDiagnostic, RESOLVE_TIMEOUT_MS)
             if (modern.handled) return modern.service
         }
         return resolveLegacy(manager, service, isCurrent, onDiagnostic)
-    }
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private suspend fun resolveWithCallback(
-        manager: NsdManager,
-        service: NsdServiceInfo,
-        isCurrent: () -> Boolean,
-        onDiagnostic: (String) -> Unit
-    ): CallbackOutcome {
-        if (!isCurrent()) return CallbackOutcome(handled = true, service = null)
-        val result = CompletableDeferred<NsdServiceInfo?>()
-        var registered = false
-        var registrationFailed = false
-        val callback = object : NsdManager.ServiceInfoCallback {
-            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                registrationFailed = true
-                onDiagnostic("nsd_callback_reg_failed code=$errorCode")
-                result.complete(null)
-            }
-
-            override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
-                if (serviceInfo.port in 1..65535 && serviceInfo.hostAddresses.isNotEmpty()) {
-                    result.complete(serviceInfo)
-                }
-            }
-
-            override fun onServiceLost() {
-                result.complete(null)
-            }
-
-            override fun onServiceInfoCallbackUnregistered() = Unit
-        }
-        return try {
-            manager.registerServiceInfoCallback(service, { it.run() }, callback)
-            registered = true
-            val resolved = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { result.await() }
-            if (!isCurrent()) return CallbackOutcome(handled = true, service = null)
-            if (resolved == null && !result.isCompleted) onDiagnostic("nsd_resolve_timeout")
-            CallbackOutcome(handled = !registrationFailed, service = resolved)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            onDiagnostic("nsd_callback_exception ${error.javaClass.simpleName}")
-            CallbackOutcome(handled = false, service = null)
-        } finally {
-            if (registered) runCatching { manager.unregisterServiceInfoCallback(callback) }
-        }
     }
 
     @Suppress("DEPRECATION") // Android 11–13 use ResolveListener.
@@ -552,7 +500,6 @@ internal class AirNsdResolver {
         null
     }
 
-    private data class CallbackOutcome(val handled: Boolean, val service: NsdServiceInfo?)
     private data class Resolution(val service: NsdServiceInfo? = null, val errorCode: Int? = null)
 
     private companion object {

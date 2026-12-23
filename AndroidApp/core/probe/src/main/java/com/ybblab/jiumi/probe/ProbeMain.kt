@@ -128,11 +128,21 @@ object ProbeMain {
         fun answer() {
             if (reoffer.delete()) onAsked()
         }
-        reofferWatch = object : android.os.FileObserver(dataDirectory, CREATE or MOVED_TO) {
-            override fun onEvent(event: Int, path: String?) {
-                if (path == REOFFER_FILE) handler.post(::answer)
+        val observer = if (android.os.Build.VERSION.SDK_INT >= 29) {
+            object : android.os.FileObserver(dataDirectory, CREATE or MOVED_TO) {
+                override fun onEvent(event: Int, path: String?) {
+                    if (path == REOFFER_FILE) handler.post(::answer)
+                }
             }
-        }.also { it.startWatching() }
+        } else {
+            @Suppress("DEPRECATION")
+            object : android.os.FileObserver(dataDirectory.absolutePath, CREATE or MOVED_TO) {
+                override fun onEvent(event: Int, path: String?) {
+                    if (path == REOFFER_FILE) handler.post(::answer)
+                }
+            }
+        }
+        reofferWatch = observer.also { it.startWatching() }
         // One left before this monitor started watching.
         handler.post(::answer)
     }

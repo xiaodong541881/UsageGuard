@@ -179,8 +179,13 @@ class SystemQuery(
             var sourceLabel: String? = null
             var sourcePkg: String? = null
             runCatching {
-                val src = pm.getInstallSourceInfo(pkg)
-                val sp = src.installingPackageName ?: src.initiatingPackageName
+                val sp = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val src = pm.getInstallSourceInfo(pkg)
+                    src.installingPackageName ?: src.initiatingPackageName
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getInstallerPackageName(pkg)
+                }
                 if (!sp.isNullOrBlank()) {
                     sourcePkg = sp
                     sourceLabel = runCatching {
@@ -201,11 +206,16 @@ class SystemQuery(
             // 签名 SHA-256：apkContentsSigners → signingCertificateHistory → signatures 兜底
             var sha: String? = null
             runCatching {
-                val signing = info.signingInfo
-                val sigs = when {
-                    signing == null -> info.signatures
-                    signing.hasMultipleSigners() -> signing.apkContentsSigners
-                    else -> signing.signingCertificateHistory ?: signing.apkContentsSigners
+                val sigs = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    val signing = info.signingInfo
+                    when {
+                        signing == null -> @Suppress("DEPRECATION") info.signatures
+                        signing.hasMultipleSigners() -> signing.apkContentsSigners
+                        else -> signing.signingCertificateHistory ?: signing.apkContentsSigners
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    info.signatures
                 }
                 if (sigs != null && sigs.isNotEmpty()) {
                     val digest = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray())
@@ -254,7 +264,7 @@ class SystemQuery(
             AppArchiveRow(
                 label = label,
                 versionName = info.versionName ?: "未知",
-                versionCode = info.longVersionCode,
+                versionCode = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info),
                 targetSdk = ai.targetSdkVersion,
                 minSdk = ai.minSdkVersion,
                 installedAt = Instant.ofEpochMilli(info.firstInstallTime),

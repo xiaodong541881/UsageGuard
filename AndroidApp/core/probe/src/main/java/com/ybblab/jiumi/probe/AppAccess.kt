@@ -282,7 +282,15 @@ internal class AppAccess(context: Context, directory: File, private val self: St
         return permissions.requested.map { name ->
             val granted = indices[name]?.let { flags?.getOrNull(it) }?.let { it and REQUESTED_PERMISSION_GRANTED != 0 }
             val isDangerous = t.lock == null && name in indices && dangerous.getOrPut(name) {
-                runCatching { pm.getPermissionInfo(name, 0).protection == PermissionInfo.PROTECTION_DANGEROUS }.getOrDefault(false)
+                runCatching {
+                    val pi = pm.getPermissionInfo(name, 0)
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        pi.protection == PermissionInfo.PROTECTION_DANGEROUS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        (pi.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) == PermissionInfo.PROTECTION_DANGEROUS
+                    }
+                }.getOrDefault(false)
             }
             permissionGrant(name, permissions, granted, runtimeApp, isDangerous, t.lock != null, t.expert)
         }.also { rows ->

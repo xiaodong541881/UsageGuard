@@ -152,9 +152,16 @@ class UsageStatsCollector(private val context: Context) {
     @Suppress("DEPRECATION")
     fun hasUsageAccess(): Boolean {
         val am = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        val mode = am.unsafeCheckOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName
-        )
+        @Suppress("DEPRECATION")
+        val mode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            am.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName
+            )
+        } else {
+            am.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName
+            )
+        }
         return mode == AppOpsManager.MODE_ALLOWED
     }
 

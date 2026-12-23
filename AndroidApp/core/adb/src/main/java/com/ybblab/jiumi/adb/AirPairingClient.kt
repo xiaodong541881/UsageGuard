@@ -3,7 +3,6 @@
 
 package com.ybblab.jiumi.adb
 
-import android.net.ssl.SSLSockets
 import android.os.Build
 import moe.shizuku.manager.adb.PairingContext
 import org.conscrypt.Conscrypt
@@ -151,11 +150,7 @@ internal class AirPairingClient(
 
     @Throws(IOException::class)
     private fun exportKeyingMaterial(socket: SSLSocket): ByteArray {
-        val material = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            SSLSockets.exportKeyingMaterial(socket, KEYING_MATERIAL_LABEL, null, KEYING_MATERIAL_LENGTH)
-        } else {
-            Conscrypt.exportKeyingMaterial(socket, KEYING_MATERIAL_LABEL, null, KEYING_MATERIAL_LENGTH)
-        }
+        val material = AirKeyingMaterial.export(socket, KEYING_MATERIAL_LABEL, null, KEYING_MATERIAL_LENGTH)
         return material ?: throw IOException("TLS keying material unavailable")
     }
 }

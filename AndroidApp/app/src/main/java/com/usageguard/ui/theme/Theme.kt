@@ -80,6 +80,10 @@ val EventNormalBg: Color
 val EventNormalFg: Color
     @Composable get() = if (isDarkScheme()) Color(0xFF98A2B3) else Color(0xFF5F6773)
 
+/** 设置页“有新版本”小红点与更新失败提示颜色。 */
+val UpdateRed: Color
+    @Composable get() = if (isDarkScheme()) Color(0xFFFF8A8F) else Color(0xFFE5484D)
+
 /** 风险等级配色（与 PRD 分档一致）。 */
 fun riskColor(level: RiskLevel): Color = when (level) {
     RiskLevel.NORMAL -> Color(0xFF22A06B)

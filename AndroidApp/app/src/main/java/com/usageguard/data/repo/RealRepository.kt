@@ -757,7 +757,9 @@ class RealUsageRepository(
             val enabled = pm.getApplicationEnabledSetting(pkg)
             val disabled = enabled == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
                 enabled == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-            val suspended = runCatching { pm.isPackageSuspended(pkg) }.getOrDefault(false)
+            val suspended = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                runCatching { pm.isPackageSuspended(pkg) }.getOrDefault(false)
+            } else false
             val preinstalled = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val installer = installerPackageName(pm, pkg)
             val apkBytes = runCatching {
@@ -781,7 +783,7 @@ class RealUsageRepository(
             AppProfileRow(
                 pkg = pkg, label = labelOf(pkg),
                 versionName = info.versionName,
-                versionCode = info.longVersionCode,
+                versionCode = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info),
                 targetSdk = app.targetSdkVersion,
                 minSdk = app.minSdkVersion,
                 installedAt = info.firstInstallTime,

@@ -34,7 +34,7 @@ internal class PackageApks(context: Context) {
         check(app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP or ApplicationInfo.FLAG_PERSISTENT) == 0)
         val splits = app.splitSourceDirs.orEmpty()
         check(splits.size == info.splitNames.orEmpty().size)
-        return ApkSet(pkg, uid, info.firstInstallTime, info.lastUpdateTime, info.longVersionCode,
+        return ApkSet(pkg, uid, info.firstInstallTime, info.lastUpdateTime, info.versionCodeLong(),
             (listOf(checkNotNull(app.sourceDir)) + splits).map(::File))
     }
 
@@ -56,6 +56,11 @@ internal class PackageApks(context: Context) {
         return reader
     }
 }
+
+/** Android 8.0–8.1 没有 longVersionCode（API 28+），统一用版本兼容读取。 */
+internal fun PackageInfo.versionCodeLong(): Long =
+    if (android.os.Build.VERSION.SDK_INT >= 28) longVersionCode
+    else @Suppress("DEPRECATION") versionCode.toLong()
 
 /** A fresh lookup for each read and a final lookup after copying detect package changes mid-backup. */
 internal class ApkSet(

@@ -106,7 +106,9 @@ class AndroidPmInventorySource(private val context: Context) : PmInventorySource
                 enabled = runCatching {
                     pm.getApplicationEnabledSetting(pkg) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 }.getOrDefault(true),
-                suspended = runCatching { pm.isPackageSuspended(pkg) }.getOrDefault(false),
+                suspended = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    runCatching { pm.isPackageSuspended(pkg) }.getOrDefault(false)
+                } else false,
                 installed = true,
             )
         }

@@ -149,7 +149,7 @@ internal class AccessWatcher(context: Context, private val spool: EventSpool, pr
     }
 
     private fun watchActive(ops: List<String>): Any {
-        val type = AppOpsManager.OnOpActiveChangedListener::class.java
+        val type = Class.forName("android.app.AppOpsManager\$OnOpActiveChangedListener")
         val listener = proxy(type) { args ->
             val active = args.firstOrNull { it is Boolean } as Boolean? ?: return@proxy
             val attribution = args.getOrNull(3) as? String

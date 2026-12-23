@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,14 +49,22 @@ import com.usageguard.ui.theme.Primary
 import com.usageguard.ui.theme.TextFaint
 import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
+import com.usageguard.ui.theme.UpdateRed
 import com.usageguard.ui.theme.tnum
+import com.usageguard.update.UpdateUiState
 
-/** 关于本应用独立页（顶部居中图标/名称/版本 + 隐私承诺 + 功能介绍入口 + 软件简介 + 开发者 + 更新日志入口）。 */
+/** 关于本应用独立页（居中图标/名称/版本 + 更新与项目入口 + 简介 + 隐私承诺 + 开发者信息）。 */
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,
     onOpenFeatures: () -> Unit,
     onOpenChangelog: () -> Unit,
+    updateState: UpdateUiState = UpdateUiState(),
+    onCheckUpdate: () -> Unit = {},
+    onAutoCheckChange: (Boolean) -> Unit = {},
+    onOpenProject: () -> Unit = {},
+    onOpenLicense: () -> Unit = {},
+    onOpenThirdParty: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val info = remember {
@@ -63,6 +72,12 @@ fun AboutScreen(
     }
     val versionName = info?.versionName ?: "?"
     val versionCode = info?.let { PackageInfoCompat.getLongVersionCode(it) } ?: 0L
+    val checkStatus = when {
+        updateState.checking -> "检查中…"
+        updateState.available != null -> "有新版本"
+        else -> "版本 $versionName"
+    }
+    val checkStatusColor = if (!updateState.checking && updateState.available != null) UpdateRed else TextFaint
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -82,49 +97,104 @@ fun AboutScreen(
             Spacer(Modifier.height(2.dp))
             Text("开发者：董胖不胖", fontSize = 12.sp, color = TextFaint)
         }
-        Spacer(Modifier.height(12.dp))
-        // 隐私承诺
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("隐私承诺", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "数据仅存本地 · 不上传 · 不联网 · 无广告",
-                    fontSize = 13.sp, color = TextSub, textAlign = TextAlign.Start
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        // 入口：功能介绍 / 更新日志
+        Spacer(Modifier.height(16.dp))
+
+        // 检查更新 / 自动检查更新
         Card(Modifier.fillMaxWidth()) {
             Column {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenFeatures)
+                        .clickable(enabled = !updateState.checking, onClick = onCheckUpdate)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("功能介绍", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+                    Text("检查更新", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+                    Text(checkStatus, fontSize = 12.sp, color = checkStatusColor)
+                    Spacer(Modifier.width(8.dp))
                     Chevron()
                 }
                 InsetDivider()
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenChangelog)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clickable { onAutoCheckChange(!updateState.autoCheck) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("更新日志", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                    Text("查看各版本更新内容", fontSize = 12.sp, color = TextFaint)
-                    Spacer(Modifier.width(8.dp))
-                    Chevron()
+                    Text("自动检查更新", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = updateState.autoCheck,
+                        onCheckedChange = onAutoCheckChange,
+                    )
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
+
+        // 功能与项目入口
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                AboutLinkRow("功能介绍", onClick = onOpenFeatures)
+                InsetDivider()
+                AboutLinkRow("更新日志", trailing = "查看各版本更新内容", onClick = onOpenChangelog)
+                InsetDivider()
+                AboutLinkRow("项目地址", trailing = "GitHub", onClick = onOpenProject)
+                InsetDivider()
+                AboutLinkRow("许可协议", trailing = "PolyForm Noncommercial 1.0.0", onClick = onOpenLicense)
+                InsetDivider()
+                AboutLinkRow("第三方许可", onClick = onOpenThirdParty)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // 软件简介
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("软件简介", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "用量管家是一款本地优先的使用统计、权限与隐私监控、应用管理和电池统计工具，所有监控数据都只保存在本机。",
+                    fontSize = 13.sp, color = TextSub
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+
+        // 隐私承诺
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("隐私承诺", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "本应用仅在检查更新和下载新版本时联网，联网仅用于软件更新；不会上传您的个人隐私，也不会上传手机中任何应用的信息（包括应用列表、使用记录、权限记录等）。所有监控数据只保存在本机。",
+                    fontSize = 13.sp, color = TextSub, textAlign = TextAlign.Start
+                )
+            }
+        }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AboutLinkRow(
+    label: String,
+    trailing: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+        if (!trailing.isNullOrBlank()) {
+            Text(trailing, fontSize = 12.sp, color = TextFaint)
+            Spacer(Modifier.width(8.dp))
+        }
+        Chevron()
     }
 }
 
@@ -177,7 +247,7 @@ fun FeaturesScreen(onBack: () -> Unit) {
                     title = "权限细分清单",
                     lines = listOf(
                         "常用权限：精确 / 粗略位置、后台位置、相机、麦克风、通讯录、照片和媒体、电话、短信、日历、附近设备、通知、身体传感器、剪贴板、已安装应用列表、媒体位置信息、NFC、生物识别、健康数据",
-                        "联网与后台：网络访问、后台数据与后台调用次数",
+                        "联网与后台：网络权限仅用于检查更新和下载新版本（不上传个人隐私或任何应用信息）、后台数据与后台调用次数",
                         "特殊权限：Root（SukiSU / KernelSU）、无线调试配对、Shizuku、通知使用权、使用情况访问权限",
                         "系统管理：应用安装 / 卸载、强制停止 / 停用 / 启用、电池优化",
                     )
@@ -215,7 +285,7 @@ fun ChangelogListScreen(
             Text("更新日志", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
         }
         Spacer(Modifier.height(6.dp))
-        Text("各版本主要更新内容（数据随应用离线保存）", fontSize = 12.sp, color = TextFaint)
+        Text("各版本主要更新内容（数据随应用内置保存）", fontSize = 12.sp, color = TextFaint)
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {
             LazyColumn {

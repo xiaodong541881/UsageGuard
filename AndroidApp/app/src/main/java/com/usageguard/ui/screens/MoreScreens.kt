@@ -385,7 +385,7 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
         ) {
             Spacer(Modifier.height(42.dp))
             Text("用量管家", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-            Text("数据只存本地 · 不上传（网络权限仅用于无线调试配对）", fontSize = 13.sp, color = TextSub)
+            Text("联网仅用于软件更新 · 不上传个人隐私及任何应用信息", fontSize = 13.sp, color = TextSub)
             Spacer(Modifier.height(22.dp))
             Text("选择监控方式", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Text("各方式都能读取权限调用记录；推荐无线调试，无需 Root", fontSize = 12.sp, color = TextSub)

@@ -144,6 +144,7 @@ import com.usageguard.ui.theme.PrimaryDark
 import com.usageguard.ui.theme.TextFaint
 import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
+import com.usageguard.ui.theme.UpdateRed
 import com.usageguard.ui.theme.ChargeColor
 import com.usageguard.ui.theme.tnum
 import com.usageguard.util.Range
@@ -1354,6 +1355,7 @@ fun SettingsScreen(
     onThemeMode: (String) -> Unit = {},
     hideRecent: Boolean = false,
     onHideRecent: (Boolean) -> Unit = {},
+    hasNewVersion: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val info by produceState<SyncInfo?>(null) { value = repo.syncInfo() }
@@ -1567,8 +1569,21 @@ fun SettingsScreen(
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "关于本应用",
-                    secondLine = "版本 v$versionName · 数据只存本地 · 不联网",
-                    onClick = onAbout
+                    secondLine = "版本 v$versionName · 联网仅用于软件更新",
+                    onClick = onAbout,
+                    trailing = {
+                        if (hasNewVersion) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .background(UpdateRed, CircleShape)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text("有新版本", fontSize = 12.sp, color = UpdateRed)
+                            }
+                        }
+                    },
                 )
             }
         }

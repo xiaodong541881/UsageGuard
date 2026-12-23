@@ -2,5 +2,7 @@
 <!-- 备份 APK 分享（FileProvider 路径白名单：仅应用自己的备份副本与缓存分享副本，不暴露其他目录）。 -->
 <paths>
     <external-files-path name="backups" path="backups/" />
+    <external-files-path name="updates" path="updates/" />
+    <files-path name="internal_updates" path="updates/" />
     <cache-path name="cache" path="cache/" />
 </paths>

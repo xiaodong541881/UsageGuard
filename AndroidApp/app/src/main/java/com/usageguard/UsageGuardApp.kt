@@ -34,6 +34,7 @@ class UsageGuardApp : Application(), AdbPairingHost {
     override fun onCreate() {
         super.onCreate()
         AppGraph.init(applicationContext)
+        com.usageguard.update.UpdateManager.initialize(applicationContext)
         // 全 App 唯一充电状态源：sticky 初始化 + 动态广播实时更新（插拔立即生效；页面 ON_RESUME 可 refresh 兜底）
         ChargingStatus.init(applicationContext)
 

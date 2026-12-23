@@ -2,6 +2,7 @@ package com.usageguard.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -15,6 +16,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -28,6 +31,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +66,9 @@ import com.usageguard.ui.screens.ChangelogDetailScreen
 import com.usageguard.ui.screens.ChangelogListScreen
 import com.usageguard.ui.screens.FeaturesScreen
 import com.usageguard.ui.screens.HomeScreen
+import com.usageguard.ui.screens.LicenseScreen
+import com.usageguard.ui.screens.ThirdPartyLicensesScreen
+import com.usageguard.ui.screens.ThirdPartyLicenseDetailScreen
 import com.usageguard.ui.screens.OnboardScreen
 import com.usageguard.ui.screens.PairingScreen
 import com.usageguard.ui.screens.PermManageScreen
@@ -87,10 +94,13 @@ import com.usageguard.ui.screens.WeeklyReportScreen
 import com.usageguard.ui.screens.UsageAppsScreen
 import com.usageguard.ui.screens.UsageCategoryDetailScreen
 import com.usageguard.ui.screens.UsageOverviewScreen
+import com.usageguard.notify.Notifier
+import com.usageguard.update.UpdateManager
 import com.usageguard.ui.theme.Bg
 import com.usageguard.ui.theme.Primary
 import com.usageguard.ui.theme.TextSub
 import com.usageguard.ui.theme.UsageGuardTheme
+import com.usageguard.ui.update.UpdateDialog
 import com.usageguard.util.Range
 
 class MainActivity : ComponentActivity() {
@@ -98,10 +108,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 生产环境使用真实数据仓库（Room + 系统记录解析）
         AppGraph.init(applicationContext)
+        UpdateManager.initialize(applicationContext)
         // AppGraph.init 已创建 MonitorManager 并接线事件落库；补一次探针广播注册与通道状态检查
         AppGraph.monitor?.init()
         // 常驻监控状态 + 异常提醒通知通道
-        com.usageguard.notify.Notifier.ensureChannels(applicationContext)
+        Notifier.ensureChannels(applicationContext)
+        handleUpdateIntent(intent)
         // 隐藏最近任务：根据偏好立即生效（设置页开关，防止最近任务截图暴露隐私）
         applyHideRecentTasks()
         setContent {
@@ -117,6 +129,30 @@ class MainActivity : ComponentActivity() {
             ) {
                 UsageGuardApp()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateManager.onAppForeground(applicationContext)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        UpdateManager.onAppBackground()
+    }
+
+    /** 通知“新版本已下载，点击安装”进入 App 时，清掉待安装提示并请求调起系统安装确认。 */
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.action == Notifier.ACTION_OPEN_UPDATE_INSTALL) {
+            UpdateManager.onInstallNotificationOpened(applicationContext)
+            intent.action = null
         }
     }
 
@@ -171,6 +207,13 @@ fun UsageGuardApp(
     val scope = rememberCoroutineScope()
     val range = rangeVm.range
     val usageMode = usageModeVm.mode
+    val updateState by UpdateManager.state.collectAsState()
+
+    LaunchedEffect(updateState.installRequestToken) {
+        if (updateState.installRequestToken > 0L) {
+            UpdateManager.launchInstaller(context)
+        }
+    }
 
     // 每次打开应用自动刷新数据；首次流程完成后也会触发（onboarded false→true）
     // 同时用首次流程选择的方式自动开始监控
@@ -225,7 +268,8 @@ fun UsageGuardApp(
         }
     }
 
-    Scaffold(
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
         containerColor = Bg,
         bottomBar = {
             if (onMainTab) {
@@ -304,6 +348,7 @@ fun UsageGuardApp(
                         navController.navigate("home") {
                             popUpTo("onboard") { inclusive = true }
                         }
+                        UpdateManager.onOnboarded(context)
                     })
                 }
             }
@@ -501,7 +546,8 @@ fun UsageGuardApp(
                     onHideRecent = { hide ->
                         prefs.edit().putBoolean("hide_recent_tasks", hide).apply()
                         (context as? Activity)?.recreate()
-                    }
+                    },
+                    hasNewVersion = updateState.available != null,
                 )
             }
             composable("pairing") {
@@ -637,10 +683,46 @@ fun UsageGuardApp(
                     onBack = { navController.popBackStack() },
                     onOpenFeatures = { navController.navigate("about/features") { launchSingleTop = true } },
                     onOpenChangelog = { navController.navigate("about/changelog") { launchSingleTop = true } },
+                    updateState = updateState,
+                    onCheckUpdate = { UpdateManager.manualCheck(context) },
+                    onAutoCheckChange = { enabled -> UpdateManager.setAutoCheck(context, enabled) },
+                    onOpenProject = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/xiaodong541881/UsageGuard"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onOpenLicense = { navController.navigate("about/license") { launchSingleTop = true } },
+                    onOpenThirdParty = { navController.navigate("about/third_party") { launchSingleTop = true } },
                 )
             }
             composable("about/features") {
                 FeaturesScreen(onBack = { navController.popBackStack() })
+            }
+            composable("about/license") {
+                LicenseScreen(onBack = { navController.popBackStack() })
+            }
+            composable("about/third_party") {
+                ThirdPartyLicensesScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenLicense = { id ->
+                        navController.navigate("about/third_party/${Uri.encode(id)}") { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(
+                "about/third_party/{id}",
+                arguments = listOf(navArgument("id") { type = NavType.StringType })
+            ) { entry ->
+                val id = entry.arguments?.getString("id") ?: ""
+                ThirdPartyLicenseDetailScreen(
+                    id = id,
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable("about/changelog") {
                 ChangelogListScreen(
@@ -658,6 +740,20 @@ fun UsageGuardApp(
                 ChangelogDetailScreen(
                     version = version,
                     onBack = { navController.popBackStack() },
+                )
+            }
+        }
+        }
+        if (updateState.showDialog) {
+            val available = updateState.available
+            if (available != null) {
+                UpdateDialog(
+                    update = available,
+                    download = updateState.download,
+                    onSnooze = { UpdateManager.snooze(context) },
+                    onDownload = { UpdateManager.downloadAndInstall(context) },
+                    onCancelDownload = { UpdateManager.cancelDownload(context) },
+                    onInstall = { UpdateManager.launchInstaller(context) },
                 )
             }
         }
