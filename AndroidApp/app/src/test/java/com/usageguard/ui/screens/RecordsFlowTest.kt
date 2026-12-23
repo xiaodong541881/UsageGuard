@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.usageguard.data.repo.EventLogRow
 import com.usageguard.data.repo.MockUsageRepository
+import com.usageguard.domain.hourBucketLabel
 import com.usageguard.domain.mergeEventGroups
 import com.usageguard.ui.theme.UsageGuardTheme
 import com.usageguard.util.Range
@@ -58,7 +59,13 @@ class RecordsFlowTest {
         composeRule.onAllNodesWithText("展开 ▾").onFirst().performScrollTo().performClick()
         // 微信 RECORD_AUDIO 3 条应合并为 1 张卡（组时间含 ×3），其余事件各成卡
         if (groups.any { it.op == "RECORD_AUDIO" && it.count >= 2 }) {
-            composeRule.onNodeWithText("×3", substring = true).performScrollTo().assertIsDisplayed()
+            // 按「今天」窗口内实际合并出的最大次数断言，避免整点后 90 秒内事件跨小时被拆组
+            val todayStart = Range.TODAY.start(Instant.now(), zone).toEpochMilli()
+            val todayRows = runBlocking { repo.eventLogRange(null, todayStart, Instant.now().toEpochMilli(), null, 0, 500) }
+            val expected = mergeEventGroups(todayRows, zone, Instant.now())
+                .filter { it.op == "RECORD_AUDIO" && it.count >= 2 }
+                .maxOf { it.count }
+            composeRule.onNodeWithText("×$expected", substring = true).performScrollTo().assertIsDisplayed()
         }
         composeRule.onAllNodesWithText("麦克风访问").onFirst().assertIsDisplayed()
     }
@@ -190,8 +197,14 @@ class RecordsFlowTest {
         // 时间线默认收在小时折叠行内（与记录页一致），先展开再断言
         composeRule.onAllNodesWithText("展开 ▾").onFirst().performScrollTo().performClick()
         composeRule.onAllNodesWithText("麦克风访问").onFirst().assertIsDisplayed()
-        // 通讯录访问（now-26h 的 READ_CONTACTS×2）在「昨天」桶内，需再展开第二个折叠行
-        composeRule.onAllNodesWithText("展开 ▾").onFirst().performScrollTo().performClick()
+        // 通讯录访问（now-26h 的 READ_CONTACTS×2）在「昨天」桶内；按该桶的实际标签展开，
+        // 避免整点前几分钟因其它事件跨小时多出一个折叠桶导致点错行
+        val contactsLabel = hourBucketLabel(
+            Instant.now().toEpochMilli() - 26 * 3_600_000L,
+            Instant.now(),
+            zone
+        )
+        composeRule.onNodeWithText(contactsLabel).performScrollTo().performClick()
         composeRule.onAllNodesWithText("通讯录访问").onFirst().performScrollTo().assertIsDisplayed()
     }
 

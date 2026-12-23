@@ -1509,14 +1509,8 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
                 SettingsSectionRow(
-                    label = "备份与导出",
-                    secondLine = "导出权限 / 网络记录为 CSV",
-                    onClick = onData
-                )
-                SettingsDivider()
-                SettingsSectionRow(
-                    label = "数据保留",
-                    secondLine = "自动清理旧记录",
+                    label = "数据管理",
+                    secondLine = "导出记录、应用备份、数据保留与清空",
                     onClick = onData
                 )
                 SettingsDivider()

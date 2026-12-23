@@ -15,6 +15,32 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.9.4",
+            date = "2026-12-24",
+            title = "v1.9.4 更新内容",
+            body = """
+## 新增功能
+
+无
+
+## 优化与改进
+
+- **设置页数据入口合并**：将「备份与导出」和「数据保留」合并为一个「数据管理」入口，导出、应用备份、保留时长与清空记录集中管理，查找更方便。
+
+## 修复的 Bug
+
+无
+
+## 体积变化
+
+约 9.06 MB，较 v1.9.3 基本持平。
+
+## 升级注意
+
+无
+""",
+        ),
+        ChangelogEntry(
             version = "v1.9.3",
             date = "2026-12-24",
             title = "v1.9.3 更新内容",

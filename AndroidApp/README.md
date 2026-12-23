@@ -2,7 +2,7 @@
 
 > 本地优先单机 Android 应用：无账号、无云服务，监控数据仅保存在本机数据库 `usage_guard.db`。
 > 联网仅用于检查更新和下载新版本（GitHub Releases）；不会上传您的个人隐私，也不会上传手机中任何应用的信息（包括应用列表、使用记录、权限记录等）。
-> 当前版本：v1.9.3（versionCode 17）。最低支持 Android 8.0（API 26），release 包仅 `arm64-v8a`。
+> 当前版本：v1.9.4（versionCode 18）。最低支持 Android 8.0（API 26），release 包仅 `arm64-v8a`。
 
 ## 主要功能
 
