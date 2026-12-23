@@ -6,7 +6,7 @@
 
 ## 下载安装
 
-- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.9.1 文件名：`UsageGuard-v1.9.1-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.1/UsageGuard-v1.9.1-release.apk)）
+- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.9.2 文件名：`UsageGuard-v1.9.2-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.2/UsageGuard-v1.9.2-release.apk)）
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备
 - 不需要 Google 移动服务（GMS）；除检查/下载更新外，其余功能不依赖联网
 - 安装后首次打开需要授予「使用情况访问」；通知统计、实时监控等功能按需再授权
@@ -66,7 +66,7 @@ Release 构建需要自行创建签名密钥并在 `AndroidApp/keystore.properti
 
 ## 第三方组件
 
-`AndroidApp/core/adb` 包含基于 Apache-2.0 协议的揪咪（Jiumi）采集核心移植代码，相关许可证文件保留在 `AndroidApp/core/adb/src/main/assets/licenses/` 中。Shizuku API、Conscrypt、BoringSSL、Android NDK、AndroidX、Jetpack Compose、Kotlin/kotlinx.coroutines、JSON 等依赖遵循各自的开源许可证；应用内「关于 → 第三方许可」可离线查看详情。
+应用仅在采集探针部分（`core:adb`、`core:probe`）基于 Apache-2.0 协议的 Jiumi 开源组件，其余界面、设置分组、首页布局和功能均为独立开发；相关许可证文件保留在 `AndroidApp/core/adb/src/main/assets/licenses/` 中。Shizuku API、Conscrypt、BoringSSL、Android NDK、AndroidX、Jetpack Compose、Kotlin/kotlinx.coroutines、JSON 等依赖遵循各自的开源许可证；应用内「关于 → 第三方许可」可离线查看详情。
 
 ## 版本日志
 
