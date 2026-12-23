@@ -50,10 +50,10 @@ val ThirdPartyLicenses: List<ThirdPartyLicenseItem> = listOf(
     ),
     ThirdPartyLicenseItem(
         id = "jiumi",
-        name = "揪咪采集核心",
+        name = "Jiumi Core",
         license = "Apache-2.0",
         assetPath = "licenses/apache-2.0.txt",
-        note = "本项目内置的 core:adb、core:probe 来自揪咪（com.ybblab.jiumi），按 Apache License 2.0 使用；相关 NOTICE 与第三方声明见本页与 BoringSSL、Android NDK 条目。",
+        note = "本项目在采集核心部分基于 Apache-2.0 开源组件 Jiumi Core 进行了适配与修改，相关版权归原作者所有，完整许可声明见下方。",
     ),
     ThirdPartyLicenseItem(
         id = "conscrypt",

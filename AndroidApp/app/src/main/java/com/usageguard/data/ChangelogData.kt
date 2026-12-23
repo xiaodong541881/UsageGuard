@@ -15,6 +15,32 @@ data class ChangelogEntry(
 object ChangelogData {
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            version = "v1.9.1",
+            date = "2026-12-24",
+            title = "v1.9.1 更新内容",
+            body = """
+## 新增功能
+
+无（本版为第三方许可列表文案统一，功能结构未变）
+
+## 优化与改进
+
+- **第三方许可列表名称与说明优化**：「关于 → 第三方许可」列表中的「揪咪采集核心」显示名改为 `Jiumi Core`，与 Shizuku、Conscrypt、BoringSSL 等条目风格统一；详情页标题同步为 `Jiumi Core`，说明改为更中性的开源组件适配表述，保留 Apache-2.0 许可全文与版权归属
+
+## 修复的 Bug
+
+无
+
+## 体积变化
+
+约 9.06 MB，与 v1.9.0（9,502,296 B，约 9.06 MB）基本持平。
+
+## 升级注意
+
+无
+""",
+        ),
+        ChangelogEntry(
             version = "v1.9.0",
             date = "2026-12-23",
             title = "v1.9.0 更新内容",

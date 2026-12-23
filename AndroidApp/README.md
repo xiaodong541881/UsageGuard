@@ -2,7 +2,7 @@
 
 > 本地优先单机 Android 应用：无账号、无云服务，监控数据仅保存在本机数据库 `usage_guard.db`。
 > 联网仅用于检查更新和下载新版本（GitHub Releases）；不会上传您的个人隐私，也不会上传手机中任何应用的信息（包括应用列表、使用记录、权限记录等）。
-> 当前版本：v1.9.0（versionCode 14）。最低支持 Android 8.0（API 26），release 包仅 `arm64-v8a`。
+> 当前版本：v1.9.1（versionCode 15）。最低支持 Android 8.0（API 26），release 包仅 `arm64-v8a`。
 
 ## 主要功能
 
@@ -51,4 +51,4 @@ gradle :app:assembleRelease --offline
 - 允许为非商业目的修改和分发，但需保留许可证与版权声明；
 - 禁止任何商业使用。
 
-第三方组件（Shizuku、揪咪采集核心、Conscrypt、BoringSSL、Android NDK、AndroidX、Jetpack Compose、Kotlin/kotlinx.coroutines、JSON）的许可文本见 `core/adb/src/main/assets/licenses/` 与 `app/src/main/assets/licenses/`；应用内「关于 → 第三方许可」可离线查看。
+第三方组件（Shizuku、Jiumi Core、Conscrypt、BoringSSL、Android NDK、AndroidX、Jetpack Compose、Kotlin/kotlinx.coroutines、JSON）的许可文本见 `core/adb/src/main/assets/licenses/` 与 `app/src/main/assets/licenses/`；应用内「关于 → 第三方许可」可离线查看。

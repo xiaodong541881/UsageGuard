@@ -1,7 +1,7 @@
 # 最新版本
 
-当前最新版本：**v1.9.0**（2026-12-23，应用内检查更新与自动检查/后台下载安装/关于页与许可页改版/Android 8.0 兼容/统一联网隐私文案）。
-APK：GitHub Release 附件 `UsageGuard-v1.9.0-release.apk`（https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.0/UsageGuard-v1.9.0-release.apk）
+当前最新版本：**v1.9.1**（2026-12-24，第三方许可列表名称与说明优化：`Jiumi Core` 英文名统一并改用中性开源组件适配说明）。
+APK：GitHub Release 附件 `UsageGuard-v1.9.1-release.apk`（https://github.com/xiaodong541881/UsageGuard/releases/download/v1.9.1/UsageGuard-v1.9.1-release.apk）
 
 > 许可说明：仓库源码采用 PolyForm Noncommercial License 1.0.0（非商业许可），禁止商业使用；商业授权请联系版权所有者。
 
@@ -9,7 +9,8 @@ APK：GitHub Release 附件 `UsageGuard-v1.9.0-release.apk`（https://github.com
 
 | 版本 | 日期 | 内容摘要 |
 |---|---|---|
-| **v1.9.0** | 2026-12-23 | 应用内检查更新/自动检查/新版本弹窗/下载安装 + 关于页与许可协议/第三方许可 + Android 8.0 兼容 + 联网仅用于更新的统一隐私文案（versionCode=14） |
+| **v1.9.1** | 2026-12-24 | 第三方许可列表显示名「揪咪采集核心」改为 `Jiumi Core`；详情页标题同步，说明改为中性开源组件适配表述（versionCode=15） |
+| v1.9.0 | 2026-12-23 | 应用内检查更新/自动检查/新版本弹窗/下载安装 + 关于页与许可协议/第三方许可 + Android 8.0 兼容 + 联网仅用于更新的统一隐私文案（versionCode=14） |
 | v1.8.1 | 2026-12-23 | 屏幕使用时长顶层前台会话算法 + 电池页屏幕活跃/耗电同口径 + 电池刷新节流 + 界面细节统一与稳定性修复（versionCode=13） |
 | v1.8.0 | 2026-12-23 | 应用档案页 + 电池 mAh 双口径 + 全局加载性能治理 + 图表规范统一 + 停用/启用即时刷新等（versionCode=12） |
 | v1.7.1 | 2026-12-22 | 修复逐应用耗电一直为空（su 直读系统 Estimated power use）+ 口径统一标注（versionCode=11） |
