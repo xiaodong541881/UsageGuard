@@ -61,6 +61,18 @@ class DaoTest {
     }
 
     @Test
+    fun `latest permission event timestamp is null when empty and max when present`() = runBlocking {
+        assertNull(dao.latestPermissionEventTs())
+        dao.insertPermissionEvents(
+            listOf(
+                PermissionEvent(pkg = "com.a", op = "CAMERA", timestamp = 1000L, foreground = true),
+                PermissionEvent(pkg = "com.b", op = "MIC", timestamp = 3000L, foreground = true),
+            )
+        )
+        assertEquals(3000L, dao.latestPermissionEventTs())
+    }
+
+    @Test
     fun `abnormal events ordered desc and replaced on conflict`() = runBlocking {
         dao.insertAbnormalEvents(
             listOf(

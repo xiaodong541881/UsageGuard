@@ -47,7 +47,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -247,6 +251,30 @@ fun UsageGuardApp(
             }
             dataTick++
             AppGraph.monitor?.autoStartIfNeeded()
+        }
+    }
+
+    // 页面常开时定时刷新：今日屏幕使用时长/小时柱状图/记录数必须随时间实时更新，
+// 不能只在冷启动时算一次。12s 一次，切后台立即停止。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var foreground by remember { mutableStateOf(true) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> foreground = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> foreground = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(onboarded, foreground) {
+        if (!onboarded || !foreground) return@LaunchedEffect
+        while (true) {
+            delay(12_000)
+            withContext(Dispatchers.IO) { runCatching { AppGraph.repository.refresh() } }
+            dataTick++
         }
     }
 

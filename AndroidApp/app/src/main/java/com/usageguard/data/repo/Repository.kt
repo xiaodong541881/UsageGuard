@@ -271,7 +271,7 @@ data class CounterDay(
 /** 区间内通知次数摘要（notification_daily 按包统计；仅日期/包名/次数，无内容）。 */
 data class NotificationCountRow(val pkg: String, val label: String, val count: Int)
 
-/** 应用使用限制配置（本批本地 SharedPreferences 存储；仅记录设定值，不执行拦截）。 */
+/** 应用使用限制配置（本地 SharedPreferences 存储；超限时由 UsageLimitReminder 发通知提醒，不强制拦截）。 */
 data class UsageLimitConfig(
     val enabled: Boolean = false,
     val dailyMs: Long? = null,
@@ -357,18 +357,22 @@ data class AppPowerUsageDisplay(
 
 /** 电池健康（power_supply 节点真实读取；节点不可得字段为 null，整体不可得时接口返回 null）。 */
 data class BatteryHealth(
-    /** 循环次数（cycle_count；无此节点 null）。 */
+    /** 循环次数（cycle_count；系统未提供 null）。 */
     val cycleCount: Long?,
-    /** 当前满充容量 mAh（charge_full，µAh→mAh）。 */
+    /** 系统学习到的当前满充容量 mAh（Last learned battery capacity）。 */
     val chargeFullMah: Long?,
-    /** 设计容量 mAh（charge_full_design）。 */
+    /** 设计/估算容量 mAh（Estimated battery capacity / Capacity）。 */
     val chargeFullDesignMah: Long?,
-    /** health 节点原文（Good / Dead / Unknown 等，UI 直接展示）。 */
+    /** 健康状态原文（Good / Overheat / Dead 等，UI 直接展示）。 */
     val healthText: String?,
-    /** 电池温度 ℃（temp 0.1℃ 节点换算）。 */
+    /** 电池温度 ℃。 */
     val tempC: Double?,
-    /** 电压 V（voltage_now µV 换算，保留 2 位）。 */
+    /** 当前电压 V（保留 2 位）。 */
     val voltageV: Double?,
+    /** 当前电荷量 mAh（Charge counter µAh → mAh；实时值）。 */
+    val chargeCounterMah: Long? = null,
+    /** 电池技术（Li-poly / Li-ion 等）。 */
+    val technology: String? = null,
 ) {
     /** 健康度百分比 0..100（charge_full / charge_full_design；缺任一 null）。 */
     val healthPercent: Int?
@@ -468,6 +472,8 @@ interface UsageRepository {
     suspend fun bgSensitiveCallsBetween(from: String, to: String, now: Instant = Instant.now()): Int
     /** 某天亮屏/息屏/解锁计数器汇总。 */
     suspend fun counterDay(date: String): CounterDay
+    /** 指定日期每小时解锁次数（24 格，来源系统 UsageStats 的解锁事件）。 */
+    suspend fun unlockByHourOf(date: String, now: Instant = Instant.now()): IntArray
     /** 区间内通知次数摘要（按包聚合；未授权时为空列表，UI 显示「未授权」入口而非 0）。 */
     suspend fun notificationCountsBetween(from: String, to: String, now: Instant = Instant.now()): List<NotificationCountRow>
     /** 读取应用使用限制配置（无配置返回默认关闭）。 */
@@ -1137,6 +1143,9 @@ open class MockUsageRepository : UsageRepository {
         }
     }
 
+    override suspend fun unlockByHourOf(date: String, now: Instant): IntArray =
+        hourArray(0 to 1, 2 to 2, 7 to 3, 8 to 2, 12 to 1, 18 to 1, 20 to 2, 22 to 1)
+
     override suspend fun notificationCountsBetween(from: String, to: String, now: Instant): List<NotificationCountRow> = listOf(
         NotificationCountRow("com.tencent.mm", "微信", 3),
         NotificationCountRow("com.ss.android.ugc.aweme", "抖音", 2),
@@ -1278,6 +1287,8 @@ open class MockUsageRepository : UsageRepository {
 object AppGraph {
     var repository: UsageRepository = MockUsageRepository()
     var monitor: MonitorManager? = null
+    /** 应用级只读系统查询入口（电池/档案等跨模块共用，通道顺序随监控方式动态选择）。 */
+    var systemQuery: com.usageguard.data.source.SystemQuery? = null
 
     /** 应用级协程作用域（阶段二：亮屏/息屏/解锁与通知计数等后台记录任务共用）。 */
     val scope = kotlinx.coroutines.CoroutineScope(
@@ -1295,6 +1306,9 @@ object AppGraph {
             monitor = manager
             manager.init()
         }
+        if (systemQuery == null) {
+            systemQuery = com.usageguard.data.source.SystemQuery(context.applicationContext)
+        }
         val m = monitor
         if (repository !is RealUsageRepository) {
             repository = RealUsageRepository(
@@ -1303,6 +1317,8 @@ object AppGraph {
                 abnormalEnabled = { m?.captureAbnormal ?: true },
                 exclusions = { m?.exclusions() ?: emptySet() },
                 advanced = { m?.isAdvancedMode ?: true },
+                captureAccess = { m?.captureAccess ?: true },
+                quietNow = { m?.inDndWindow() ?: false },
             )
         }
         // 事件落库接线（monitor 与 repository 都可能被重建，重复接线幂等）。

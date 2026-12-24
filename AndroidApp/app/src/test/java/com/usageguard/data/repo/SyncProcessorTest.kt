@@ -83,6 +83,44 @@ class SyncProcessorTest {
     }
 
     @Test
+    fun `exclusions and captureAccess block ingestion`() = runBlocking {
+        val blocked = """
+            Uid 10002:
+              PKG com.blocked.app:
+                OPSTR_FINE_LOCATION:
+                  access: 2024-05-06 10:00:00 (background)
+        """.trimIndent()
+        val excl = SyncProcessor(db.usageDao(), exclusions = { setOf("com.blocked.app") })
+        assertEquals(0, excl.processAppOpsDump(blocked, zone))
+        assertEquals(0L, db.usageDao().permissionEventCount())
+        assertEquals(0L, db.usageDao().abnormalEventCount())
+
+        val off = SyncProcessor(db.usageDao(), captureAccess = { false })
+        assertEquals(0, off.processAppOpsDump(dump, zone))
+        assertEquals(0L, db.usageDao().permissionEventCount())
+        assertEquals(0L, db.usageDao().abnormalEventCount())
+    }
+
+    @Test
+    fun `sync on a new day keeps previous day abnormal and snapshot`() = runBlocking {
+        assertEquals(3, processor.processAppOpsDump(dump, zone)) // 2024-05-06
+        val day2 = """
+            Uid 10002:
+              PKG com.other.app:
+                OPSTR_FINE_LOCATION:
+                  access: 2024-05-07 10:00:00 (background)
+        """.trimIndent()
+        assertEquals(1, processor.processAppOpsDump(day2, zone)) // 2024-05-07
+        val dao = db.usageDao()
+        // 旧版每 12s 清空整表会导致前一天的异常与快照丢失；现在应保留
+        assertEquals(4, dao.abnormalEventCount())
+        val snapshotCount = db.openHelper.writableDatabase
+            .query("SELECT COUNT(*) FROM risk_snapshot")
+            .use { it.moveToFirst(); it.getLong(0) }
+        assertEquals(2L, snapshotCount)
+    }
+
+    @Test
     fun `empty dump does nothing`() = runBlocking {
         assertEquals(0, processor.processAppOpsDump("  no data here\n", zone))
         assertEquals(0L, db.usageDao().permissionEventCount())

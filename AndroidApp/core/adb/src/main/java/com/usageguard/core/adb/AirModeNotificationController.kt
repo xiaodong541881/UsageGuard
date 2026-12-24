@@ -1,18 +1,15 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.adb
 
 import android.Manifest
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import androidx.annotation.StringRes
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -43,44 +40,44 @@ class AirModeNotificationController(
         const val NOTIFICATION_ID = 7301
         const val ACTION_SUBMIT_CODE = "com.usageguard.core.adb.SUBMIT_PAIRING_CODE"
         const val KEY_PAIRING_CODE = "pairing_code"
-        private const val KEY_PAIRING_SESSION = "com.usageguard.core.adb.pairing_session"
-        private const val KEY_PAIRING_BOOT = "com.usageguard.core.adb.pairing_boot"
+        private const val EXTRA_SESSION = "com.usageguard.core.adb.pairing_session"
+        private const val EXTRA_BOOT = "com.usageguard.core.adb.pairing_boot"
     }
 
-    @Volatile private var pairingNotificationActive = false
-    @Volatile private var inputSession: String? = null
-    @Volatile private var mayRestoreInputSession = true
+    @Volatile private var pairingActive = false
+    @Volatile private var replySession: String? = null
+    @Volatile private var canRestoreSession = true
 
-    private val notificationManager = NotificationManagerCompat.from(context)
-    private val localizedContext get() = ContextCompat.getContextForLanguage(context)
+    private val notifications = NotificationManagerCompat.from(context)
+    private val localized get() = ContextCompat.getContextForLanguage(context)
 
-    private fun ensureChannel() {
-        val channel = NotificationChannelCompat.Builder(
-            CHANNEL_ID,
-            NotificationManager.IMPORTANCE_HIGH
-        ).setName(localizedContext.getString(R.string.settings_air_notification_channel)).build()
-        notificationManager.createNotificationChannel(channel)
+    private fun createChannel() {
+        val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManager.IMPORTANCE_HIGH)
+            .setName(localized.getString(R.string.settings_air_notification_channel))
+            .build()
+        notifications.createNotificationChannel(channel)
     }
 
-    // Some notification UIs remove the actions as they deliver a reply.
+    // Some notification surfaces remove actions once a reply is delivered.
     internal fun currentPairingSession(): String? =
-        inputSession ?: if (mayRestoreInputSession) restoredInputSession() else null
+        replySession ?: if (canRestoreSession) restoredSession() else null
 
-    private fun clearInputSession() {
-        mayRestoreInputSession = false
-        inputSession = null
+    private fun clearReplySession() {
+        canRestoreSession = false
+        replySession = null
     }
 
-    /** Android can retain an input notification across app process recreation. */
-    private fun restoredInputSession(): String? = runCatching {
-        val notification = notificationManager.activeNotifications
+    /** Android may keep the reply notification alive across process recreation. */
+    private fun restoredSession(): String? = runCatching {
+        val notification = notifications.activeNotifications
             .firstOrNull { it.id == NOTIFICATION_ID && it.tag == null }?.notification
             ?: return@runCatching null
-        val boot = bootCount()
-        val notificationBoot = notification.extras.getInt(KEY_PAIRING_BOOT, -1)
+        val currentBoot = bootCount()
+        val savedBoot = notification.extras.getInt(EXTRA_BOOT, -1)
         if (notification.actions.isNullOrEmpty() ||
-            (boot >= 0 && notificationBoot >= 0 && notificationBoot != boot)) return@runCatching null
-        notification.extras.getString(KEY_PAIRING_SESSION)
+            (currentBoot >= 0 && savedBoot >= 0 && savedBoot != currentBoot)
+        ) return@runCatching null
+        notification.extras.getString(EXTRA_SESSION)
     }.getOrNull()
 
     private fun bootCount(): Int = runCatching {
@@ -88,36 +85,33 @@ class AirModeNotificationController(
     }.getOrDefault(-1)
 
     fun availability(): AirPairingNotificationAvailability {
-        if (runCatching { ensureChannel() }.isFailure) {
+        if (runCatching { createChannel() }.isFailure) {
             return AirPairingNotificationAvailability.POST_FAILED
         }
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return AirPairingNotificationAvailability.PERMISSION_REQUIRED
         }
-        if (!notificationManager.areNotificationsEnabled()) {
+        if (!notifications.areNotificationsEnabled()) {
             return AirPairingNotificationAvailability.APP_NOTIFICATIONS_DISABLED
         }
         val channel = context.getSystemService(NotificationManager::class.java)
             .getNotificationChannel(CHANNEL_ID)
-        if (channel == null) {
-            return AirPairingNotificationAvailability.POST_FAILED
-        }
+        if (channel == null) return AirPairingNotificationAvailability.POST_FAILED
         if (channel.importance == NotificationManager.IMPORTANCE_NONE) {
             return AirPairingNotificationAvailability.CHANNEL_DISABLED
         }
         return AirPairingNotificationAvailability.AVAILABLE
     }
 
-    private fun builder(@StringRes title: Int, @StringRes text: Int): NotificationCompat.Builder {
-        val localized = localizedContext
-        val body = localized.getString(text)
+    private fun baseBuilder(@StringRes title: Int, @StringRes text: Int): NotificationCompat.Builder {
+        val resources = localized
+        val body = resources.getString(text)
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(localized.getString(title))
+            .setContentTitle(resources.getString(title))
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -125,9 +119,15 @@ class AirModeNotificationController(
             .setOnlyAlertOnce(true)
     }
 
-    private fun showStatus(@StringRes title: Int, @StringRes text: Int, ongoing: Boolean, indeterminate: Boolean = false, timeoutMs: Long = 0L) {
-        ensureChannel()
-        val notification = builder(title, text)
+    private fun showStatus(
+        @StringRes title: Int,
+        @StringRes text: Int,
+        ongoing: Boolean,
+        indeterminate: Boolean = false,
+        timeoutMs: Long = 0L
+    ) {
+        createChannel()
+        val notification = baseBuilder(title, text)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
             .setProgress(0, 0, indeterminate)
@@ -140,36 +140,37 @@ class AirModeNotificationController(
         failure: AirPairingFailure? = null,
         alert: Boolean = true
     ): PairingNotificationPostResult {
-        val availability = availability()
-        if (availability != AirPairingNotificationAvailability.AVAILABLE) {
-            logPairingEvent(
-                "pairing notification blocked: availability=${availability.name.lowercase()}"
-            )
-            return PairingNotificationPostResult(false, availability)
+        val state = availability()
+        if (state != AirPairingNotificationAvailability.AVAILABLE) {
+            logPairingEvent("pairing notification blocked: availability=${state.name.lowercase()}")
+            return PairingNotificationPostResult(false, state)
         }
-        pairingNotificationActive = true
+        pairingActive = true
         val session = currentPairingSession() ?: UUID.randomUUID().toString()
         val text = failure?.messageRes() ?: R.string.settings_air_notification_text
-        val title = if (failure == null) R.string.settings_air_notification_title
-            else R.string.settings_air_notification_failed_title
-        val notification = builder(title, text)
+        val title = if (failure == null) {
+            R.string.settings_air_notification_title
+        } else {
+            R.string.settings_air_notification_failed_title
+        }
+        val notification = baseBuilder(title, text)
             .setSilent(!alert)
             .setOnlyAlertOnce(!alert)
             .setAutoCancel(false)
             .setOngoing(true)
             .setPriority(if (alert) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
             .addExtras(android.os.Bundle().apply {
-                putString(KEY_PAIRING_SESSION, session)
-                putInt(KEY_PAIRING_BOOT, bootCount())
+                putString(EXTRA_SESSION, session)
+                putInt(EXTRA_BOOT, bootCount())
             })
-            .addAction(pairingCodeAction(session))
+            .addAction(replyAction(session))
             .build()
 
-        // Keep an open reply attached when the search updates the existing notification.
+        // Updating the existing notification keeps an open reply attached.
         return post(if (alert) "pairing_request" else "pairing_input_ready", notification).fold(
             onSuccess = {
-                inputSession = session
-                mayRestoreInputSession = false
+                replySession = session
+                canRestoreSession = false
                 PairingNotificationPostResult(
                     posted = true,
                     availability = AirPairingNotificationAvailability.AVAILABLE
@@ -185,22 +186,28 @@ class AirModeNotificationController(
         )
     }
 
-    private fun pairingCodeAction(session: String): NotificationCompat.Action {
-        val remoteInput = RemoteInput.Builder(KEY_PAIRING_CODE)
-            .setLabel(localizedContext.getString(R.string.settings_air_notification_input_label))
+    private fun replyAction(session: String): NotificationCompat.Action {
+        val input = RemoteInput.Builder(KEY_PAIRING_CODE)
+            .setLabel(localized.getString(R.string.settings_air_notification_input_label))
             .build()
-        val submitIntent = Intent(context, AirModePairingReceiver::class.java).apply {
+        val intent = Intent(context, AirModePairingReceiver::class.java).apply {
             action = ACTION_SUBMIT_CODE
             data = Uri.parse("usageguard://adb-pairing/$session")
         }
-        val mutability = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-        val pendingIntent = PendingIntent.getBroadcast(
-            context, 0, submitIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or mutability
+        val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else 0
+        val pending = PendingIntent.getBroadcast(
+            context,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutable
         )
         return NotificationCompat.Action.Builder(
-            0, localizedContext.getString(R.string.settings_air_notification_action), pendingIntent
-        ).addRemoteInput(remoteInput).build()
+            0,
+            localized.getString(R.string.settings_air_notification_action),
+            pending
+        ).addRemoteInput(input).build()
     }
 
     private fun post(kind: String, notification: android.app.Notification): Result<Unit> =
@@ -209,25 +216,23 @@ class AirModeNotificationController(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
             ) throw SecurityException("Notification permission unavailable")
-            notificationManager.notify(NOTIFICATION_ID, notification)
+            notifications.notify(NOTIFICATION_ID, notification)
+        }.onSuccess {
+            logPairingEvent(
+                "pairing notification sent: kind=$kind notifications_enabled=${notifications.areNotificationsEnabled()}"
+            )
+        }.onFailure { error ->
+            logPairingEvent(
+                "pairing notification failed: kind=$kind ${error::class.java.simpleName}: " +
+                    error.message.orEmpty().take(160)
+            )
         }
-            .onSuccess {
-                logPairingEvent(
-                    "pairing notification sent: kind=$kind notifications_enabled=${notificationManager.areNotificationsEnabled()}"
-                )
-            }
-            .onFailure { error ->
-                logPairingEvent(
-                    "pairing notification failed: kind=$kind ${error::class.java.simpleName}: " +
-                        error.message.orEmpty().take(160)
-                )
-            }
 
     private fun logPairingEvent(event: String) = log.event(event)
 
     fun showPairingSubmitted(timeoutMs: Long) {
-        clearInputSession()
-        pairingNotificationActive = true
+        clearReplySession()
+        pairingActive = true
         showStatus(
             R.string.settings_air_notification_submitted_title,
             R.string.settings_air_notification_submitted_text,
@@ -238,8 +243,8 @@ class AirModeNotificationController(
     }
 
     fun showPairingWaitingForService(timeoutMs: Long) {
-        clearInputSession()
-        pairingNotificationActive = true
+        clearReplySession()
+        pairingActive = true
         showStatus(
             R.string.settings_air_notification_submitted_title,
             R.string.settings_air_notification_waiting_text,
@@ -250,7 +255,7 @@ class AirModeNotificationController(
     }
 
     fun showPairingConnecting() {
-        if (!pairingNotificationActive) return
+        if (!pairingActive) return
         showStatus(
             R.string.settings_air_notification_succeeded_title,
             R.string.settings_air_notification_connecting_text,
@@ -260,8 +265,8 @@ class AirModeNotificationController(
     }
 
     fun showPairingSucceeded() {
-        if (!pairingNotificationActive) return
-        pairingNotificationActive = false
+        if (!pairingActive) return
+        pairingActive = false
         showStatus(
             R.string.settings_air_notification_succeeded_title,
             R.string.settings_air_notification_succeeded_text,
@@ -275,10 +280,10 @@ class AirModeNotificationController(
     }
 
     fun showPairingFailure(failure: AirPairingFailure) {
-        pairingNotificationActive = false
-        clearInputSession()
-        ensureChannel()
-        val notification = builder(
+        pairingActive = false
+        clearReplySession()
+        createChannel()
+        val notification = baseBuilder(
             R.string.settings_air_notification_failed_title,
             failure.messageRes()
         ).setAutoCancel(true)
@@ -288,8 +293,8 @@ class AirModeNotificationController(
     }
 
     fun showConnectionFailure(failure: AirPairingFailure) {
-        if (!pairingNotificationActive) return
-        pairingNotificationActive = false
+        if (!pairingActive) return
+        pairingActive = false
         showStatus(
             R.string.settings_air_notification_connection_failed_title,
             failure.messageRes(),
@@ -298,28 +303,32 @@ class AirModeNotificationController(
     }
 
     fun showPairingRequired() {
-        pairingNotificationActive = false
-        clearInputSession()
-        ensureChannel()
-        // Pairing must start in UsageGuard before opening the system's code dialog.
-        val contentIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-            PendingIntent.getActivity(context, 1, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        pairingActive = false
+        clearReplySession()
+        createChannel()
+        // Pairing must be initiated in UsageGuard before opening the system pairing-code dialog.
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            PendingIntent.getActivity(
+                context,
+                1,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
-        val notification = builder(
+        val notification = baseBuilder(
             R.string.settings_air_notification_pairing_required_title,
             R.string.settings_air_notification_pairing_required_text
-        )
-            .setOnlyAlertOnce(false)
+        ).setOnlyAlertOnce(false)
             .setAutoCancel(true)
-            .setContentIntent(contentIntent)
+            .setContentIntent(launch)
             .build()
         post("pairing_required", notification)
     }
 
     fun cancel() {
-        clearInputSession()
-        pairingNotificationActive = false
-        notificationManager.cancel(NOTIFICATION_ID)
+        clearReplySession()
+        pairingActive = false
+        notifications.cancel(NOTIFICATION_ID)
         logPairingEvent("pairing notification canceled: id=$NOTIFICATION_ID")
     }
 }

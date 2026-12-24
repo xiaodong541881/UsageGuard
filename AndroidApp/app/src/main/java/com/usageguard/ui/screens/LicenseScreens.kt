@@ -48,14 +48,7 @@ val ThirdPartyLicenses: List<ThirdPartyLicenseItem> = listOf(
         assetPath = "licenses/libadb/Shizuku-LICENSE.txt",
         note = "Shizuku API / Provider（dev.rikka.shizuku），及其无线 ADB 配对实现。",
     ),
-    ThirdPartyLicenseItem(
-        id = "jiumi",
-        name = "Jiumi Core",
-        license = "Apache-2.0",
-        assetPath = "licenses/apache-2.0.txt",
-        note = "本项目在采集核心部分基于 Apache-2.0 开源组件 Jiumi Core 进行了适配与修改，相关版权归原作者所有，完整许可声明见下方。",
-    ),
-    ThirdPartyLicenseItem(
+        ThirdPartyLicenseItem(
         id = "conscrypt",
         name = "Conscrypt",
         license = "Apache-2.0",

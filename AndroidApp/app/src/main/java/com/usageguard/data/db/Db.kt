@@ -221,6 +221,9 @@ interface UsageDao {
     @Query("SELECT COUNT(*) FROM permission_event")
     suspend fun permissionEventCount(): Long
 
+    @Query("SELECT MAX(timestamp) FROM permission_event")
+    suspend fun latestPermissionEventTs(): Long?
+
     @Query("SELECT COUNT(*) FROM net_event")
     suspend fun netEventCount(): Long
 

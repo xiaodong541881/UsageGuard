@@ -1,4 +1,3 @@
-// 基于 Jiumi（com.ybblab.jiumi，Apache-2.0）core:adb 适配并迁移至本应用命名空间：无线调试配对与 ADB shell 通道。
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")

@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -164,7 +165,7 @@ private fun dateStrOf(ms: Long, zone: ZoneId): String =
 
 /** 来源标签（与画像页一致）：系统预装 / 商店安装 / 侧载安装；已卸载应用单独标注。 */
 private fun sourceLabelOf(p: AppProfileRow?): String = when {
-    p == null -> "未知"
+    p == null -> "本地安装（无商店来源）"
     p.preinstalled -> "系统预装"
     p.installer != null -> "商店安装"
     else -> "侧载安装"
@@ -247,9 +248,14 @@ fun AppDetailScreen(
         val z = ZoneId.systemDefault()
         val today = LocalDate.now(z)
         val todayStr = today.toString()
+        val days = repo.batteryAppDaysBetween(pkg, today.minusDays(6).toString(), todayStr, now)
+        val todayMah = repo.batteryAppsBetween(todayStr, now).firstOrNull { it.pkg == pkg }?.totalMah
+            ?: runCatching {
+                repo.appPowerUsageCard(now).rows.firstOrNull { it.pkg == pkg || pkg in it.groupPkgs }?.totalMah
+            }.getOrNull()
         value = AppDetailBattery(
-            batteryDays = repo.batteryAppDaysBetween(pkg, today.minusDays(6).toString(), todayStr, now),
-            batteryTodayMah = repo.batteryAppsBetween(todayStr, now).firstOrNull { it.pkg == pkg }?.totalMah,
+            batteryDays = days,
+            batteryTodayMah = todayMah,
         )
     }
     // 风险分快速路径：与 detail() 同口径，独立异步（徽章恒显，不等待 bundle/电池）
@@ -309,6 +315,9 @@ fun AppDetailScreen(
     var dailyStr by rememberSaveable { mutableStateOf("") }
     var workdayStr by rememberSaveable { mutableStateOf("") }
     var holidayStr by rememberSaveable { mutableStateOf("") }
+    // 保存/切换开关后立即以本地配置为准刷新卡片，并触发 tick 重读，避免沿用旧 bundle 丢设置
+    var limitOverride by remember(pkg) { mutableStateOf<UsageLimitConfig?>(null) }
+    val curLimit = limitOverride ?: bundle?.limit ?: UsageLimitConfig()
 
     // 应用管理刷新
 
@@ -324,7 +333,7 @@ fun AppDetailScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
             }
-            val label = AppLabel.readable(b?.d?.label ?: pkg, pkg)
+            val label = AppLabel.readable(b?.d?.label ?: heavy?.profile?.label ?: pkg, pkg)
             AppIcon(pkg = pkg, label = label, size = 40.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -393,7 +402,7 @@ fun AppDetailScreen(
             // 应用管理卡：进入详情页立即固定渲染（骨架/占位），异步数据回来原位填充；不迟到插入、不重叠、不跳动
             AppManageCard(
                 pkg = pkg,
-                label = AppLabel.readable(b?.d?.label ?: pkg, pkg),
+                label = AppLabel.readable(b?.d?.label ?: heavy?.profile?.label ?: pkg, pkg),
                 profile = heavy?.profile,
                 monitor = monitor,
                 advanced = advanced,
@@ -536,7 +545,7 @@ fun AppDetailScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         if (trendState.size == 24) {
-                            TimelineCurve(trendState.map { it.ms.toInt() }.toIntArray())
+                            TimelineCurve(trendState.map { it.ms.toInt() }.toIntArray(), emptyText = "该时间范围暂无使用数据")
                         } else {
                             TrendBars(trendState)
                         }
@@ -573,14 +582,19 @@ fun AppDetailScreen(
                     AppDetailAdvancedGuideCard()
                     Spacer(Modifier.height(12.dp))
                     UsageLimitCard(
-                        limit = bd.limit,
+                        limit = curLimit,
                         onToggle = { enabled ->
-                            scope.launch { repo.setUsageLimit(pkg, bd.limit.copy(enabled = enabled)) }
+                            val cfg = curLimit.copy(enabled = enabled)
+                            limitOverride = cfg
+                            scope.launch {
+                                repo.setUsageLimit(pkg, cfg)
+                                tick++
+                            }
                         },
                         onEdit = {
-                            dailyStr = bd.limit.dailyMs?.div(60_000L)?.toString() ?: ""
-                            workdayStr = bd.limit.workdayMs?.div(60_000L)?.toString() ?: ""
-                            holidayStr = bd.limit.holidayMs?.div(60_000L)?.toString() ?: ""
+                            dailyStr = curLimit.dailyMs?.div(60_000L)?.toString() ?: ""
+                            workdayStr = curLimit.workdayMs?.div(60_000L)?.toString() ?: ""
+                            holidayStr = curLimit.holidayMs?.div(60_000L)?.toString() ?: ""
                             showLimitDialog = true
                         }
                     )
@@ -593,15 +607,18 @@ fun AppDetailScreen(
                         Column(Modifier.padding(16.dp)) {
                             Text("权限调用明细", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
                             Spacer(Modifier.height(4.dp))
-                            d.permBreakdown.forEach { (perm, count) ->
+                            d.permBreakdown.forEach { pc ->
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(perm, fontSize = 15.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text("$count 次", style = tnum(TextStyle(fontSize = 14.sp, color = TextSub)))
+                                    Text(pc.permLabel, fontSize = 15.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(
+                                        "前台 ${pc.foreground} · 后台 ${pc.background}",
+                                        style = tnum(TextStyle(fontSize = 13.sp, color = TextSub))
+                                    )
                                 }
                             }
                         }
@@ -719,16 +736,19 @@ fun AppDetailScreen(
 
                 // 使用限制（沿用第二批：本地 SharedPreferences，不执行拦截）
                 UsageLimitCard(
-                    limit = bd.limit,
+                    limit = curLimit,
                     onToggle = { enabled ->
+                        val cfg = curLimit.copy(enabled = enabled)
+                        limitOverride = cfg
                         scope.launch {
-                            repo.setUsageLimit(pkg, bd.limit.copy(enabled = enabled))
+                            repo.setUsageLimit(pkg, cfg)
+                            tick++
                         }
                     },
                     onEdit = {
-                        dailyStr = bd.limit.dailyMs?.div(60_000L)?.toString() ?: ""
-                        workdayStr = bd.limit.workdayMs?.div(60_000L)?.toString() ?: ""
-                        holidayStr = bd.limit.holidayMs?.div(60_000L)?.toString() ?: ""
+                        dailyStr = curLimit.dailyMs?.div(60_000L)?.toString() ?: ""
+                        workdayStr = curLimit.workdayMs?.div(60_000L)?.toString() ?: ""
+                        holidayStr = curLimit.holidayMs?.div(60_000L)?.toString() ?: ""
                         showLimitDialog = true
                     }
                 )
@@ -749,7 +769,11 @@ fun AppDetailScreen(
                     SectionTitle("风险分趋势（近 12 周）")
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp)) {
-                            TimelineCurve(riskTrend.map { it.score }.toIntArray(), labels = riskTrend.map { it.label })
+                            TimelineCurve(
+                                riskTrend.map { it.score }.toIntArray(),
+                                labels = riskTrend.map { it.label },
+                                emptyText = "该时间范围暂无风险记录",
+                            )
                             Spacer(Modifier.height(8.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(riskTrend.first { it.score > 0 }.label, style = tnum(TextStyle(fontSize = 11.sp, color = TextFaint)))
@@ -808,7 +832,7 @@ fun AppDetailScreen(
             title = { Text("设置使用限制（分钟）") },
             text = {
                 Column {
-                    Text("空值保持不变；不执行拦截，仅记录设定值。", fontSize = 12.sp, color = TextFaint)
+                    Text("留空表示不设置该项；超过设定时长后会发送通知提醒，不会强制拦截应用。", fontSize = 12.sp, color = TextFaint)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = dailyStr, onValueChange = { dailyStr = it }, label = { Text("每日可用时长（分钟）") }, singleLine = true)
                     Spacer(Modifier.height(4.dp))
@@ -820,18 +844,18 @@ fun AppDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showLimitDialog = false
-                    val base = bundle?.limit
-                    if (base != null) {
-                        scope.launch {
-                            val cfg = UsageLimitConfig(
-                                enabled = base.enabled,
-                                dailyMs = dailyStr.toLongOrNull()?.times(60_000L) ?: base.dailyMs,
-                                workdayMs = workdayStr.toLongOrNull()?.times(60_000L) ?: base.workdayMs,
-                                holidayMs = holidayStr.toLongOrNull()?.times(60_000L) ?: base.holidayMs,
-                            )
-                            repo.setUsageLimit(pkg, cfg)
-                            Toast.makeText(context, "使用限制已保存", Toast.LENGTH_SHORT).show()
-                        }
+                    val base = limitOverride ?: bundle?.limit ?: UsageLimitConfig()
+                    val cfg = UsageLimitConfig(
+                        enabled = base.enabled,
+                        dailyMs = dailyStr.trim().toLongOrNull()?.takeIf { it > 0L }?.times(60_000L),
+                        workdayMs = workdayStr.trim().toLongOrNull()?.takeIf { it > 0L }?.times(60_000L),
+                        holidayMs = holidayStr.trim().toLongOrNull()?.takeIf { it > 0L }?.times(60_000L),
+                    )
+                    limitOverride = cfg
+                    scope.launch {
+                        repo.setUsageLimit(pkg, cfg)
+                        tick++
+                        Toast.makeText(context, "使用限制已保存", Toast.LENGTH_SHORT).show()
                     }
                 }) { Text("保存", color = Primary) }
             },
@@ -962,7 +986,7 @@ private fun UsageLimitCard(limit: UsageLimitConfig, onToggle: (Boolean) -> Unit,
                 Switch(checked = limit.enabled, onCheckedChange = onToggle)
             }
             Spacer(Modifier.height(4.dp))
-            Text("不执行拦截，仅记录设定值，提醒用途。", fontSize = 12.sp, color = TextFaint)
+            Text("超过设定时长后发送通知提醒（只提醒，不会强制拦截应用）；周末按节假日规则计算。", fontSize = 12.sp, color = TextFaint)
             Spacer(Modifier.height(8.dp))
             LimitRow("每日可用时长", limit.dailyMs?.let { fmtDuration(it) } ?: "未设置", onEdit)
             LimitRow("工作日可用时长", limit.workdayMs?.let { fmtDuration(it) } ?: "未设置", onEdit)
@@ -1002,10 +1026,15 @@ private fun AppManageCard(
 ) {
     Spacer(Modifier.height(12.dp))
     SectionTitle("应用管理")
+    val running by (monitor?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(MonitorManager.UiState()) }).collectAsState()
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(
-                if (advanced) "强行停止 / 停用 / 卸载操作（需监控运行中）" else "需开启高级采集",
+                when {
+                    !advanced -> "需开启高级采集"
+                    running.running -> "强行停止 / 停用 / 卸载操作（监控运行中）"
+                    else -> "强行停止 / 停用 / 卸载操作（需先开启监控）"
+                },
                 fontSize = 12.sp, color = TextFaint
             )
             Spacer(Modifier.height(8.dp))
@@ -1107,8 +1136,10 @@ private fun BatterySection(battery: AppDetailBattery?, zone: ZoneId, onOpenBatte
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             val days = battery?.batteryDays
-            if (days.isNullOrEmpty() && battery?.batteryTodayMah == null) {
-                EmptyState(text = "暂无电池数据（首次使用需重启应用后次日可见）")
+            if (battery == null) {
+                EmptyState(text = "正在读取系统电池统计数据…")
+            } else if (days.isNullOrEmpty() && battery.batteryTodayMah == null) {
+                EmptyState(text = "系统暂未返回该应用的耗电明细（需无线调试或 Root 通道可读 dumpsys batterystats）")
             } else {
                 if (!days.isNullOrEmpty()) {
                     val labels = days.map { it.dayId.substring(5) }
@@ -1123,7 +1154,7 @@ private fun BatterySection(battery: AppDetailBattery?, zone: ZoneId, onOpenBatte
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("当日估算（系统累计）", fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f))
-                    Text(battery?.batteryTodayMah?.let { "$it mAh" } ?: "未知", style = tnum(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMain)))
+                    Text(battery?.batteryTodayMah?.let { "$it mAh" } ?: "系统未提供", style = tnum(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMain)))
                 }
                 val avgMah = BatteryMath.averageOfLast(days?.map { it.totalMah?.toInt() } ?: emptyList())
                 if (avgMah != null) {

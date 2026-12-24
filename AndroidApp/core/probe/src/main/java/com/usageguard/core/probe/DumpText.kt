@@ -1,57 +1,45 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import java.util.Locale
 
-/**
- * What the AppOps dumps of every maker have in common, read leniently: the layout is AOSP's, but
- * makers add operations of their own (Xiaomi prints "MIUIOP(10036)"), releases add levels
- * ("Device:"), and a phone set to a language with other digits prints its times in them.
- */
+/** Lenient readers for the AppOps dump formats shared by AOSP and vendor builds. */
 internal object DumpText {
-    private val platformOp = Regex("^[A-Z][A-Z0-9_]*$")
-    private val makerOp = Regex("^([A-Za-z][A-Za-z0-9_]*)\\((\\d+)\\)$")
-    private val appUid = Regex("^u(\\d+)a(\\d+)$")
+    const val VENDOR_PREFIX = "vendor:"
 
-    /** [line] trimmed, with every decimal digit written as 0-9. */
+    private val PLATFORM_OP = Regex("^[A-Z][A-Z0-9_]*$")
+    private val VENDOR_OP = Regex("^([A-Za-z][A-Za-z0-9_]*)\\((\\d+)\\)$")
+    private val APP_UID = Regex("^u(\\d+)a(\\d+)$")
+
+    /** Trims the line and rewrites any non-ASCII decimal digits as 0-9. */
     fun normalize(line: String): String {
-        val trimmed = line.trim()
-        if (trimmed.all { it.code < 128 }) return trimmed
-        return buildString(trimmed.length) {
-            for (c in trimmed) append(if (Character.isDigit(c) && c !in '0'..'9') ('0' + Character.digit(c, 10)) else c)
+        val text = line.trim()
+        if (text.all { it.code < 128 }) return text
+        val out = StringBuilder(text.length)
+        for (ch in text) {
+            val digit = if (ch in '0'..'9') -1 else Character.digit(ch, 10)
+            out.append(if (digit in 0..9) ('0' + digit) else ch)
         }
+        return out.toString()
     }
 
-    /**
-     * The operation a header line names: "android:fine_location" for the platform's, "vendor:MIUIOP(10036)"
-     * for a maker's own (whose meaning is not published), null for anything that is not an operation
-     * header. A header may end in ":" and carry a mode, "COARSE_LOCATION (allow):".
-     */
+    /** Maps an operation header such as "COARSE_LOCATION (allow):" to its canonical operation name. */
     fun operation(header: String): String? {
-        val name = header.removeSuffix(":").substringBefore(" (").trim()
-        if (platformOp.matches(name)) return "android:" + name.lowercase(Locale.US)
-        if (makerOp.matches(name)) return VENDOR_PREFIX + name
+        val name = header.trim().removeSuffix(":").substringBefore(" (").trim()
+        if (PLATFORM_OP.matches(name)) return "android:" + name.lowercase(Locale.US)
+        if (VENDOR_OP.matches(name)) return VENDOR_PREFIX + name
         return null
     }
 
-    /**
-     * A process state as the report names them. AppOps prints pers, top, fgsvcl (older releases:
-     * a foreground service with location), fgsvc, fg, bg and cch.
-     */
-    fun state(name: String): String = when (name) {
-        "fgsvcl" -> "fgsvc"
-        else -> name
-    }
+    /** Normalizes the older foreground-service-with-location state name. */
+    fun state(name: String): String = if (name == "fgsvcl") "fgsvc" else name
 
-    /** "1000", "10084" or "u0a84" (user 0, app 84: uid 10084); isolated processes ("u0i5") and anything else are -1. */
+    /** Reads a numeric uid or a "u0a84" app-id form; anything else, including isolated ids, is -1. */
     fun uid(text: String): Int {
-        val t = text.removeSuffix(":").substringBefore(' ').trim()
-        t.toIntOrNull()?.let { return it }
-        val m = appUid.find(t) ?: return -1
-        return m.groupValues[1].toInt() * 100_000 + 10_000 + m.groupValues[2].toInt()
+        val token = text.trim().removeSuffix(":").substringBefore(' ').trim()
+        token.toIntOrNull()?.let { return it }
+        val match = APP_UID.matchEntire(token) ?: return -1
+        val user = match.groupValues[1].toIntOrNull() ?: return -1
+        val app = match.groupValues[2].toIntOrNull() ?: return -1
+        return user * 100_000 + 10_000 + app
     }
-
-    const val VENDOR_PREFIX = "vendor:"
 }

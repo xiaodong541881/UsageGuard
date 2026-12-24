@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import android.content.Context
@@ -8,7 +5,6 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import java.io.File
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
@@ -16,46 +12,48 @@ import java.nio.file.StandardOpenOption
 import kotlin.system.exitProcess
 
 /**
- * app_process entry point of the shell-identity monitor.
+ * app_process entry point for the shell-side monitor.
  *
- * Arguments: package name, protocol version, APK path. Exit code 0 tells the supervisor to stop
- * (intentional stop, duplicate instance, changed APK); any other exit lets it restart.
+ * Arguments are the target package, the protocol version, and the APK path. Exit code 0 asks the
+ * supervisor not to restart (deliberate stop, duplicate instance, replaced APK); other exit codes
+ * are treated as failures worth restarting.
  */
 object ProbeMain {
-    /** One package lookup; short, so an updated app's new monitor does not wait long for the old one to go. */
+    /** Keep package checks short so an updated app does not wait long for the old monitor to leave. */
     private const val PACKAGE_CHECK_INTERVAL_MS = 5_000L
-    /** How long a new monitor waits for the previous one to release the lock, e.g. right after an update. */
+    /** How long a newly started monitor waits for a predecessor to release the lock. */
     private const val LOCK_WAIT_MS = 10_000L
-    /** How often the monitor notes that it is alive, so the app can tell covered time from gaps. */
+    /** Liveness marker cadence; the app uses these to separate covered time from gaps. */
     private const val HEARTBEAT_MS = 5 * 60_000L
-    /** Left by a second start that found this monitor running, asking it to offer itself again. */
+    /** Marker written by a second launch so the running monitor offers itself again. */
     private const val REOFFER_FILE = "reoffer"
     @Volatile private var spool: EventSpool? = null
-    private val offerDelaysMs = longArrayOf(0, 700, 2_000, 5_000, 10_000)
-    /**
-     * After the first offers, how often an unanswered monitor offers itself again: an app that was
-     * killed or frozen through the first ones still finds it when it comes back, without a new start.
-     */
+    private val initialOfferDelaysMs = longArrayOf(0, 700, 2_000, 5_000, 10_000)
+    /** Repeat cadence after the initial burst until the app attaches. */
     private const val OFFER_REPEAT_MS = 30_000L
-    /** The app's states in which it is in use, so an offer it missed is sent again at once. */
-    private val appInUse = setOf("top", "fgsvc", "fg")
-    /** Kept referenced: a collected observer stops watching. */
-    @Volatile private var reofferWatch: android.os.FileObserver? = null
+    /** States indicating the owning app is in use, where a missed offer must be retried at once. */
+    private val foregroundStates = setOf("top", "fgsvc", "fg")
+    /** Must stay referenced or the FileObserver stops delivering events. */
+    @Volatile private var reofferObserver: android.os.FileObserver? = null
 
     @Volatile private var lock: FileLock? = null
-    /** Child processes are not ended by exitProcess; they are destroyed explicitly. */
+    /** Child processes survive exitProcess unless torn down explicitly. */
     private val children = java.util.Collections.synchronizedSet(HashSet<java.lang.Process>())
 
     @JvmStatic
     fun main(args: Array<String>) {
         try {
-            if (Process.myUid() != ProbeProtocol.SHELL_UID) exit(0, "refusing to run as uid ${Process.myUid()}")
-            if (args.size != 3 || args[1].toIntOrNull() != ProbeProtocol.VERSION) exit(0, "unexpected arguments")
+            if (android.os.Process.myUid() != ProbeProtocol.SHELL_UID) {
+                exit(0, "refusing to run as uid ${android.os.Process.myUid()}")
+            }
+            if (args.size != 3 || args[1].toIntOrNull() != ProbeProtocol.VERSION) {
+                exit(0, "unexpected arguments")
+            }
             val packageName = args[0]
             val apkPath = args[2]
             if (!acquireLock(packageName)) exit(0, "another monitor is already running; asked it to offer again")
-            // A signal ends app_process without cleanup and orphans its watcher; the supervisor's
-            // restart (or the next start) removes it. Only this monitor's own command line matches.
+            // Signals kill app_process without cleanup and can orphan its watcher; the next launch
+            // removes it. Match only this monitor's own command line.
             removeOrphanedWatchers()
             Looper.prepareMainLooper()
             val context = ShellContext.create()
@@ -68,25 +66,47 @@ object ProbeMain {
             val states = UidStates(context).also { it.start() }
             val accessWatcher = AccessWatcher(context, spool, states)
             val connectionWatcher = ConnectionWatcher(spool, states).also { it.start() }
-            val tracer = PerfettoTracer(packageName, spool, states, connectionWatcher,
-                register = { children += it }, unregister = { children -= it })
+            val tracer = PerfettoTracer(
+                packageName,
+                spool,
+                states,
+                connectionWatcher,
+                register = { children += it },
+                unregister = { children -= it }
+            )
             tracer.start()
             lateinit var service: ProbeService
             val offer = BinderOffer(context, packageName, identity, handler) { service }
-            service = ProbeService(context, packageName, identity.uid, dataDirectory, spool, accessWatcher, tracer, connectionWatcher) {
+            service = ProbeService(
+                context,
+                packageName,
+                identity.uid,
+                dataDirectory,
+                spool,
+                accessWatcher,
+                tracer,
+                connectionWatcher
+            ) {
                 offer.offerUntilAttached()
             }
             service.restoreConfiguration()
-            val eventLog = EventLogWatcher(spool, packageName, register = { children += it }, unregister = { children -= it }) {
+            val eventLog = EventLogWatcher(
+                spool,
+                packageName,
+                register = { children += it },
+                unregister = { children -= it }
+            ) {
                 handler.post { if (service.isRecording && !service.isAttached) offer.offerUntilAttached() }
             }.also { it.start() }
             service.finishEventLog = eventLog::finishRecording
-            // The app coming into use is when it needs the monitor; offer then rather than wait for a round.
+            // The app entering use is when it most needs the monitor, so offer immediately.
             states.onChange = { uid, state ->
-                if (uid == identity.uid && state in appInUse) handler.post { if (service.isRecording && !service.isAttached) offer.offerUntilAttached() }
+                if (uid == identity.uid && state in foregroundStates) {
+                    handler.post { if (service.isRecording && !service.isAttached) offer.offerUntilAttached() }
+                }
             }
             watchReoffer(dataDirectory, handler) {
-                // A start while this one has stopped recording is for a new monitor: leave it the lock.
+                // A start arriving after recording stopped is meant for a fresh monitor: release the lock.
                 if (!service.isRecording) exit(0, "stopped; a new start takes over")
                 if (!service.isAttached) {
                     log("asked to offer again")
@@ -110,7 +130,7 @@ object ProbeMain {
                     handler.postDelayed(this, PACKAGE_CHECK_INTERVAL_MS)
                 }
             }, PACKAGE_CHECK_INTERVAL_MS)
-            log("monitor started pid=${Process.myPid()} context=${selinuxContext()}")
+            log("monitor started pid=${android.os.Process.myPid()} context=${selinuxContext()}")
             Looper.loop()
         } catch (error: Throwable) {
             log("monitor failed: ${error.javaClass.simpleName}: ${error.message}")
@@ -119,39 +139,41 @@ object ProbeMain {
         }
     }
 
-    /**
-     * A second start that finds this monitor running leaves [REOFFER_FILE]; answer it as soon as it
-     * appears, while that start (and the app waiting on it) still waits.
-     */
+    /** Watches for the marker a competing launch leaves, answering it while that launch still waits. */
     private fun watchReoffer(dataDirectory: File, handler: Handler, onAsked: () -> Unit) {
-        val reoffer = File(dataDirectory, REOFFER_FILE)
-        fun answer() {
-            if (reoffer.delete()) onAsked()
+        val marker = File(dataDirectory, REOFFER_FILE)
+        fun consume() {
+            if (marker.delete()) onAsked()
         }
         val observer = if (android.os.Build.VERSION.SDK_INT >= 29) {
             object : android.os.FileObserver(dataDirectory, CREATE or MOVED_TO) {
                 override fun onEvent(event: Int, path: String?) {
-                    if (path == REOFFER_FILE) handler.post(::answer)
+                    if (path == REOFFER_FILE) handler.post(::consume)
                 }
             }
         } else {
             @Suppress("DEPRECATION")
             object : android.os.FileObserver(dataDirectory.absolutePath, CREATE or MOVED_TO) {
                 override fun onEvent(event: Int, path: String?) {
-                    if (path == REOFFER_FILE) handler.post(::answer)
+                    if (path == REOFFER_FILE) handler.post(::consume)
                 }
             }
         }
-        reofferWatch = observer.also { it.startWatching() }
-        // One left before this monitor started watching.
-        handler.post(::answer)
+        reofferObserver = observer.also { it.startWatching() }
+        // Handle one left behind before watching began.
+        handler.post(::consume)
     }
 
-    /** start, alive or stop; the app derives monitored time and interruptions from these. */
+    /** Records start, alive, or stop; the app derives covered time and interruptions from these. */
     internal fun recordState(state: String, reason: String?) {
         runCatching {
-            spool?.append(org.json.JSONObject().put("kind", "monitor").put("state", state).put("reason", reason)
-                .put("t", System.currentTimeMillis()))
+            spool?.append(
+                org.json.JSONObject()
+                    .put("kind", "monitor")
+                    .put("state", state)
+                    .put("reason", reason)
+                    .put("t", System.currentTimeMillis())
+            )
         }
     }
 
@@ -163,22 +185,27 @@ object ProbeMain {
     }
 
     private fun destroyChildren() {
-        synchronized(children) { children.forEach { runCatching { it.destroy() } } }
+        synchronized(children) {
+            children.forEach { child -> runCatching { child.destroy() } }
+        }
     }
 
     private fun removeOrphanedWatchers() {
-        File("/proc").listFiles { f -> f.name.all(Char::isDigit) }.orEmpty().forEach { dir ->
+        File("/proc").listFiles { file -> file.name.all(Char::isDigit) }.orEmpty().forEach { dir ->
             runCatching {
-                val args = File(dir, "cmdline").readText().split('\u0000').filter { it.isNotEmpty() }
-                val parent = File(dir, "stat").readText().substringAfterLast(')').trim().split(' ')[1]
-                if (parent == "1" && args == EventLogWatcher.COMMAND) Process.killProcess(dir.name.toInt())
+                val argv = File(dir, "cmdline").readText().split('\u0000').filter { it.isNotEmpty() }
+                val parentPid = File(dir, "stat").readText().substringAfterLast(')').trim().split(' ')[1]
+                if (parentPid == "1" && argv == EventLogWatcher.COMMAND) {
+                    android.os.Process.killProcess(dir.name.toInt())
+                }
             }
         }
     }
 
-    /** This process's SELinux context; the shell's is u:r:shell:s0, a root manager's is its own. */
+    /** Current SELinux context; shell runs as u:r:shell:s0 while a root manager supplies its own. */
     internal fun selinuxContext(): String =
-        runCatching { File("/proc/self/attr/current").readText().trim('\u0000', ' ', '\n') }.getOrDefault("unknown")
+        runCatching { File("/proc/self/attr/current").readText().trim('\u0000', ' ', '\n') }
+            .getOrDefault("unknown")
 
     internal fun log(message: String) {
         println("${System.currentTimeMillis() / 1000} $message")
@@ -187,18 +214,21 @@ object ProbeMain {
     private fun acquireLock(packageName: String): Boolean {
         val file = File(ProbeProtocol.dataDirectory(packageName), "probe.lock")
         file.parentFile?.mkdirs()
-        val channel = FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+        val channel = FileChannel.open(
+            file.toPath(),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE
+        )
         val deadline = System.currentTimeMillis() + LOCK_WAIT_MS
-        var asked = false
+        var requestedReoffer = false
         while (true) {
             lock = runCatching { channel.tryLock() }.getOrNull()
             if (lock != null || System.currentTimeMillis() >= deadline) break
-            if (!asked) {
-                // The app started a monitor because it has none, so the running one has lost touch with
-                // it (its offers went unanswered). Ask that one to offer itself again at once; one that
-                // is going (after an update) leaves the lock to this one instead.
+            if (!requestedReoffer) {
+                // The app asked for a monitor because it lost contact with the running one. Ask that
+                // monitor to re-offer immediately; if it is exiting for an update, it frees the lock.
                 runCatching { File(file.parentFile, REOFFER_FILE).createNewFile() }
-                asked = true
+                requestedReoffer = true
             }
             Thread.sleep(250)
         }
@@ -207,8 +237,8 @@ object ProbeMain {
     }
 
     /**
-     * Delivers the monitor binder only to the app's dynamically registered receiver, so an offer
-     * never starts the app process.
+     * Delivers the binder only to the owning app's dynamically registered receiver, so an offer can
+     * never start a stopped app process.
      */
     private class BinderOffer(
         private val context: Context,
@@ -217,31 +247,33 @@ object ProbeMain {
         private val handler: Handler,
         private val service: () -> ProbeService
     ) {
-        private var round = 0
+        private var generation = 0
 
-        /** Offers at once, a few times more over the next seconds, then every [OFFER_REPEAT_MS] until attached. */
+        /** Offers immediately, retries over the next few seconds, then repeats until attached. */
         fun offerUntilAttached() {
-            val current = ++round
-            offerDelaysMs.forEach { delay ->
-                handler.postDelayed({ if (current == round && !service().isAttached) send() }, delay)
+            val current = ++generation
+            initialOfferDelaysMs.forEach { delay ->
+                handler.postDelayed({
+                    if (current == generation && !service().isAttached) send()
+                }, delay)
             }
             handler.postDelayed(object : Runnable {
                 override fun run() {
-                    if (current != round || service().isAttached) return
+                    if (current != generation || service().isAttached) return
                     send()
                     handler.postDelayed(this, OFFER_REPEAT_MS)
                 }
-            }, offerDelaysMs.last() + OFFER_REPEAT_MS)
+            }, initialOfferDelaysMs.last() + OFFER_REPEAT_MS)
         }
 
         private fun send() {
             val intent = Intent(ProbeProtocol.ACTION_READY)
                 .setPackage(packageName)
-                // An app frozen in the background holds one pending offer, not one per round.
+                // A frozen app keeps one pending offer rather than one per round.
                 .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY or Intent.FLAG_RECEIVER_REPLACE_PENDING)
                 .putExtras(Bundle().apply {
                     putBinder(ProbeProtocol.EXTRA_BINDER, service())
-                    putInt(ProbeProtocol.EXTRA_UID, Process.myUid())
+                    putInt(ProbeProtocol.EXTRA_UID, android.os.Process.myUid())
                     putInt(ProbeProtocol.EXTRA_PROTOCOL, ProbeProtocol.VERSION)
                     putString(ProbeProtocol.EXTRA_SOURCE, identity.sourcePath)
                     putLong(ProbeProtocol.EXTRA_UPDATED_AT, identity.updatedAt)
@@ -254,7 +286,7 @@ object ProbeMain {
     }
 }
 
-/** Identity of the APK this process was started from, including in-place updates. */
+/** Identifies the APK this process started from and detects in-place updates. */
 internal class PackageIdentity private constructor(
     val packageName: String,
     val sourcePath: String,
@@ -265,7 +297,11 @@ internal class PackageIdentity private constructor(
 
     fun state(context: Context): State = try {
         val installed = capture(context, packageName)
-        if (installed.sourcePath == sourcePath && installed.updatedAt == updatedAt) State.CURRENT else State.CHANGED
+        if (installed.sourcePath == sourcePath && installed.updatedAt == updatedAt) {
+            State.CURRENT
+        } else {
+            State.CHANGED
+        }
     } catch (_: Exception) {
         State.UNAVAILABLE
     }

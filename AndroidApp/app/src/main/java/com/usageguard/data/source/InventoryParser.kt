@@ -16,8 +16,8 @@ object InventoryParser {
 
     /** `package:com.foo installer=com.xiaomi.market uid=10123` / `uid:10196`（installer=null 视为无；uid 分隔符兼容 = 与 :）。 */
     private val PM_LIST = Regex("""^package:([\w.\-]+)(?:\s+installer=(\S+))?(?:\s+uid[:=](\d+))?$""")
-    /** `package:com.foo/.MainActivity` */
-    private val LAUNCHER = Regex("""^package:([\w.\-]+)/""")
+    /** 真机输出两种形态都兼容：`com.foo/.MainActivity`（Android 14+ 实测）与 `package:com.foo/.MainActivity`。 */
+    private val LAUNCHER = Regex("""^(?:package:\s*)?([\w.\-]+)/""")
     /** 新版：`[overlay] com.foo (target=...)`；旧版：`com.foo (target=...)`。 */
     private val OVERLAY = Regex("""^\s*(?:\[overlay\]\s+)?([\w.\-]+)\s+\(target=(\S+)""")
     /** `  Package [com.foo] (hash):` */

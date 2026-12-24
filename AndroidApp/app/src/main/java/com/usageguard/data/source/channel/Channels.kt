@@ -32,7 +32,15 @@ private fun legacyInstallerPackageName(pm: PackageManager, pkg: String): String?
 
 fun installerPackageName(pm: PackageManager, pkg: String): String? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        runCatching { pm.getInstallSourceInfo(pkg).installingPackageName }.getOrNull()
+        runCatching {
+            val src = pm.getInstallSourceInfo(pkg)
+            val installing = src.installingPackageName
+            val initiating = src.initiatingPackageName
+            // 部分 ROM（如 MIUI/HyperOS）会对 ADB/本地侧载包把 installingPackageName
+            // 误报为 com.android.vending；发起安装者为 com.android.shell 时应按侧载处理。
+            if (installing == "com.android.vending" && initiating == "com.android.shell") null
+            else installing
+        }.getOrNull()
     } else {
         runCatching { legacyInstallerPackageName(pm, pkg) }.getOrNull()
     }
@@ -124,11 +132,21 @@ class ChannelFallback(
     private val channels: () -> List<ReadChannel>,
     private val pm: PmInventorySource? = null,
 ) {
-    /** 按顺序尝试通道；返回第一个非空输出。 */
-    suspend fun run(command: String): String? {
-        for (ch in channels()) {
+    /** 按顺序尝试通道；返回第一个非空输出。可指定单条命令超时与是否优先 Root（大输出 dump 走本地 root 更快）。 */
+    suspend fun run(
+        command: String,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        preferRoot: Boolean = false,
+    ): String? {
+        val list = channels().let { cs ->
+            if (preferRoot) {
+                val root = cs.filter { it.name == "root" }
+                root + cs.filter { it.name != "root" }
+            } else cs
+        }
+        for (ch in list) {
             if (!ch.available) continue
-            val out = runCatching { ch.run(command) }.getOrNull()
+            val out = runCatching { ch.run(command, timeoutMs) }.getOrNull()
             if (!out.isNullOrBlank()) return out
         }
         return null
@@ -138,9 +156,13 @@ class ChannelFallback(
      * 已安装（含已停用）包清单：三通道 shell 输出（pm list -U -i + dumpsys package packages
      *  + launcher + overlay 列表）→ 无通道或解析为空时回退 PM API。
      */
-    suspend fun snapshots(includeDisabled: Boolean = true): List<AppSnapshot> {
-        val pmList = run("pm list packages -U -i --user 0") ?: return pmFallback(includeDisabled)
-        val dump = run("dumpsys package packages") ?: return pmFallback(includeDisabled)
+    suspend fun snapshots(includeDisabled: Boolean = true): List<AppSnapshot> =
+        snapshotsFromChannels() ?: pmFallback(includeDisabled)
+
+    /** 仅通过 shell 通道读取的包清单；无可用通道或解析为空返回 null（不写入缓存）。 */
+    suspend fun snapshotsFromChannels(): List<AppSnapshot>? {
+        val pmList = run("pm list packages -U -i --user 0") ?: return null
+        val dump = run("dumpsys package packages") ?: return null
         val launcher = run(
             "cmd package query-activities --components --user 0 " +
                 "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER",
@@ -149,7 +171,7 @@ class ChannelFallback(
         val parsed = com.usageguard.data.source.InventoryParser.inventory(
             pmList, dump, launcher, overlay,
         )
-        return if (parsed.isEmpty()) pmFallback(includeDisabled) else parsed
+        return parsed.takeIf { it.isNotEmpty() }
     }
 
     private fun pmFallback(includeDisabled: Boolean): List<AppSnapshot> =

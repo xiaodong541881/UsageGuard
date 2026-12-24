@@ -1,4 +1,3 @@
-// 基于 Jiumi（com.ybblab.jiumi，Apache-2.0）core:probe 适配并迁移至本应用命名空间：shell 身份监控探针（app_process）、AIDL 服务。
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")

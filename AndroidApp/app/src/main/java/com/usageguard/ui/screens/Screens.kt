@@ -321,16 +321,16 @@ fun HomeScreen(
                         Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        MiniStat("应用", ov?.let { "${it.appCount} 个" } ?: "—", onClick = onOpenApps, modifier = Modifier.weight(1f))
+                        MiniStat("应用", ov?.let { "${it.appCount} 个" } ?: "加载中", onClick = onOpenApps, modifier = Modifier.weight(1f))
                         MiniStat(
                             "权限调用",
-                            if (!advanced) "未开启" else ov?.let { "${it.permissionCalls} 次" } ?: "—",
+                            if (!advanced) "未开启" else ov?.let { "${it.permissionCalls} 次" } ?: "加载中",
                             onClick = onOpenRecords,
                             modifier = Modifier.weight(1f)
                         )
                         MiniStat(
                             "风险应用",
-                            if (!advanced) "未开启" else ov?.let { "${it.riskAppCount} 个" } ?: "—",
+                            if (!advanced) "未开启" else ov?.let { "${it.riskAppCount} 个" } ?: "加载中",
                             onClick = onOpenApps,
                             modifier = Modifier.weight(1f)
                         )
@@ -362,7 +362,7 @@ fun HomeScreen(
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                ov?.let { fmtDuration(it.totalUsageMs) } ?: "—",
+                                ov?.let { fmtDuration(it.totalUsageMs) } ?: "正在读取…",
                                 style = tnum(MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)),
                                 color = TextMain
                             )
@@ -412,7 +412,7 @@ fun HomeScreen(
                             // 插头类型作为行内小标签紧随其后；充电/未充电主行位置字重一致、高度不抖动
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "电量 ${level?.let { "$it%" } ?: "未知"} · ${plugShort(bs?.charging)}",
+                                    "电量 ${level?.let { "$it%" } ?: "读取中…"} · ${plugShort(bs?.charging)}",
                                     style = tnum(MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)),
                                     color = TextMain,
                                     maxLines = 1,
@@ -442,7 +442,11 @@ fun HomeScreen(
                             Text(
                                 buildString {
                                     append("今日耗电 ")
-                                    append(cur?.let { "$it%" } ?: "未知")
+                                    when {
+                                        cur != null -> append("$cur%")
+                                        bs?.charging == true -> append("充电中，暂未产生放电")
+                                        else -> append("系统暂无完整放电区间")
+                                    }
                                     delta?.let {
                                         append(" · 较昨日全天 ")
                                         append(if (it > 0) "+$it" else if (it == 0) "持平" else "$it")
@@ -719,6 +723,8 @@ fun AppsScreen(
         val fromMs = range.start(now, java.time.ZoneId.systemDefault()).toEpochMilli()
         val installed = allPkgs.toSet()
         value = repo.eventPkgs(fromMs, now.toEpochMilli(), null)
+            // 只展示真实已安装过的包名；AppOps 事件里的 audioserver / cameraserver / system:0 等系统身份不是应用
+            .filter { AppLabel.isPackageName(it) }
             .filterNot { it in installed }
             .map { pkg ->
                 AppRow(
@@ -782,7 +788,14 @@ fun AppsScreen(
             onSelect = { idx -> status = listOf("ALL", "DISABLED", "UNINSTALLED")[idx] }
         )
         Spacer(Modifier.height(3.dp))
-        Text("已卸载按当前日期范围统计", fontSize = 10.sp, color = TextFaint)
+        Text(
+            when (status) {
+                "DISABLED" -> "已停用按系统当前状态统计"
+                "UNINSTALLED" -> "已卸载按当前日期范围统计"
+                else -> "来源按系统安装信息归类"
+            },
+            fontSize = 10.sp, color = TextFaint
+        )
         Spacer(Modifier.height(6.dp))
         // 5. 搜索框：圆角浅灰底（共享 SearchField，与全局一致）
         SearchField(query, { query = it }, "搜索应用名称 / 包名")
@@ -1046,7 +1059,7 @@ fun RecordsScreen(
             val fg = if (bgOnly) false else null
             val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
             val labels = repo.allApps(range, now).associate { it.pkg to it.label }
-            rows.groupBy { it.pkg }.map { (pkg, list) ->
+            rows.filter { AppLabel.isPackageName(it.pkg) }.groupBy { it.pkg }.map { (pkg, list) ->
                 val byOp = list.groupBy { it.op }
                 val byCat = list.groupBy { behaviorCategory(it.op ?: "其他") }
                 AppViewRow(
@@ -1196,7 +1209,7 @@ internal fun buildCategoryViewRows(rows: List<EventLogRow>): List<CatViewRow> {
     val active = grouped.map { (cat, list) ->
         CatViewRow(
             cat = cat,
-            apps = list.map { it.pkg }.distinct().size,
+            apps = list.map { it.pkg }.filter { AppLabel.isPackageName(it) }.distinct().size,
             total = list.size,
             bg = list.count { !it.foreground },
             lastTs = list.maxOf { it.ts },
@@ -1252,8 +1265,8 @@ internal fun LazyListScope.timelineFlowItems(
                 val expanded = expandedHour == label
                 HourSummaryRow(
                     label = label,
-                    count = gs.size,
-                    summary = gs.first().let { "${it.label} · ${it.detail}" },
+                    count = gs.sumOf { it.count },
+                    summary = gs.first().let { "首条：${it.label} · ${it.detail}" },
                     expanded = expanded,
                     onToggle = { onToggleHour(if (expanded) null else label) },
                 )
@@ -2091,8 +2104,9 @@ private fun HomeStatusBar(
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             if (running) {
+                val updatedAt = monState.lastSyncAt.takeIf { it > 0L } ?: sync?.lastSyncTs?.takeIf { it > 0L }
                 Text(
-                    "更新于 ${fmtDateTime(sync?.lastSyncTs ?: 0L)}",
+                    if (updatedAt != null) "更新于 ${fmtDateTime(updatedAt)}" else "等待采集数据",
                     style = tnum(TextStyle(fontSize = 11.sp)), color = HomeStatusRunningText,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
@@ -2116,9 +2130,10 @@ private fun HomeStatusBar(
                         Text("问题：${monState.problem}", fontSize = 14.sp, color = TextMain)
                         Spacer(Modifier.height(6.dp))
                     }
-                    Text("已采集：${monState.eventCount} 条事件", fontSize = 14.sp, color = TextMain)
+                    Text("累计已采集：${sync?.eventCount ?: 0} 条记录 · 本次运行 ${monState.eventCount} 条事件", fontSize = 14.sp, color = TextMain)
                     Spacer(Modifier.height(6.dp))
-                    Text("上次同步：${sync?.lastSyncTs?.let { fmtDateTime(it) } ?: "—"}", fontSize = 14.sp, color = TextMain)
+                    val lastSync = monState.lastSyncAt.takeIf { it > 0L } ?: sync?.lastSyncTs?.takeIf { it > 0L }
+                    Text("上次同步：${lastSync?.let { fmtDateTime(it) } ?: "尚未同步"}", fontSize = 14.sp, color = TextMain)
                 }
             },
             confirmButton = {
@@ -2177,7 +2192,7 @@ private fun MiniStat(
 private fun plugShort(charging: Boolean?): String = when (charging) {
     true -> "充电中"
     false -> "未充电"
-    else -> "未知"
+    else -> "读取中…"
 }
 
 private fun plugTypeName(plugType: Int?): String = when (plugType) {

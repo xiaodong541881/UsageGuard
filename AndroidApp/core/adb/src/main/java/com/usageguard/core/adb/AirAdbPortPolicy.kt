@@ -1,25 +1,24 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.adb
 
 object AirAdbPortPolicy {
-    private const val LEGACY_ADB_TCPIP_PORT = 5555
+    private const val ADB_TCPIP_PORT = 5555
 
-    // lastPort is a quick candidate while the same wireless debugging TLS service is still alive. After Wi-Fi drops or
-    // changes, Android may have closed that service, so it is only tried first; on failure the current port from Settings/mDNS is used.
+    /**
+     * Orders candidate wireless-debugging ports: the last working port first as a fast path, then
+     * the current port from Settings/mDNS. The legacy tcpip port and out-of-range values are skipped.
+     */
     fun connectPorts(lastPort: Int?, settingsPort: Int?): List<Int> = buildList {
-        addIfValid(lastPort)
-        addIfValid(settingsPort)
+        appendIfUsable(lastPort)
+        appendIfUsable(settingsPort)
     }.distinct()
 
-    private fun MutableList<Int>.addIfValid(port: Int?) {
-        if (port != null && port in 1..65535 && port != LEGACY_ADB_TCPIP_PORT) add(port)
+    private fun MutableList<Int>.appendIfUsable(port: Int?) {
+        if (port != null && port in 1..65535 && port != ADB_TCPIP_PORT) add(port)
     }
 }
 
 internal fun readAdbPortProperty(name: String): Int? = runCatching {
-    ProcessBuilder("/system/bin/getprop", name).start().inputStream.bufferedReader().use {
-        it.readText().trim().toIntOrNull()?.takeIf { port -> port in 1..65535 }
+    ProcessBuilder("/system/bin/getprop", name).start().inputStream.bufferedReader().use { reader ->
+        reader.readText().trim().toIntOrNull()?.takeIf { it in 1..65535 }
     }
 }.getOrNull()

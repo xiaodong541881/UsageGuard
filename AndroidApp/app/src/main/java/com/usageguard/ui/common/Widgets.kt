@@ -219,9 +219,9 @@ fun ChartBubbleContent(firstLine: String, secondLine: String) {
  *  第 2 步统一：纵轴刻度列 + 水平网格线；横轴左右留白一致，首尾标签不贴边、不裁切。
  *  labels 非空时横轴渲染其 5 个均匀采样标签（如周/月按天、近 12 周），否则渲染 0-23 时。 */
 @Composable
-fun TimelineCurve(values: IntArray, labels: List<String>? = null) {
+fun TimelineCurve(values: IntArray, labels: List<String>? = null, emptyText: String = "该时间范围暂无权限访问") {
     if (values.all { it == 0 }) {
-        Text("该时间范围暂无权限访问", fontSize = 13.sp, color = TextFaint)
+        Text(emptyText, fontSize = 13.sp, color = TextFaint)
         return
     }
     val tickMax = niceTickMax(values.maxOrNull() ?: 1)
@@ -254,8 +254,8 @@ fun TimelineCurve(values: IntArray, labels: List<String>? = null) {
                         val p1 = pt(i)
                         val p2 = pt(i + 1)
                         val p3 = if (i + 2 < n) pt(i + 2) else p2
-                        val cp1 = Offset(p1.x + (p2.x - p0.x) / 6f, p1.y + (p2.y - p0.y) / 6f)
-                        val cp2 = Offset(p2.x - (p3.x - p1.x) / 6f, p2.y - (p3.y - p1.y) / 6f)
+                        val cp1 = Offset(p1.x + (p2.x - p0.x) / 6f, (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, h))
+                        val cp2 = Offset(p2.x - (p3.x - p1.x) / 6f, (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, h))
                         linePath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y)
                         areaPath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y)
                     }

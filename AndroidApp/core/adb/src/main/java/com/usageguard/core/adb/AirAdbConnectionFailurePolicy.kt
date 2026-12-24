@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.adb
 
 import java.io.IOException
@@ -12,8 +9,8 @@ class AirAdbAuthorizationException(
 ) : IOException(message, cause)
 
 object AirAdbConnectionFailurePolicy {
-    // Android's Conscrypt can expose BoringSSL's reason token instead of JSSE's prose.
-    private val tlsAuthorizationAlert = Regex(
+    // Lower-level TLS stacks can surface BoringSSL alert tokens rather than JSSE prose.
+    private val certificateAlert = Regex(
         """\b(?:fatal alert:\s*|(?:sslv3|tlsv1|tlsv13)_alert_)""" +
             """(?:bad_certificate|certificate_(?:unknown|required|expired|revoked)|unknown_ca|access_denied)\b""" +
             """|\btlsv1_certificate_required\b""",
@@ -24,10 +21,11 @@ object AirAdbConnectionFailurePolicy {
         if (endpointFound) AirPairingFailure.ADB_ENDPOINT_UNREACHABLE else AirPairingFailure.ADB_ENDPOINT_NOT_FOUND
 
     fun requiresPairing(error: Throwable): Boolean =
-        generateSequence(error as Throwable?) { it.cause }
-            .any { it is AirAdbAuthorizationException }
+        causeChain(error).any { it is AirAdbAuthorizationException }
 
     fun isExplicitTlsAuthorizationRejection(error: SSLException): Boolean =
-        generateSequence(error as Throwable?) { it.cause }
-            .any { tlsAuthorizationAlert.containsMatchIn(it.message.orEmpty()) }
+        causeChain(error).any { certificateAlert.containsMatchIn(it.message.orEmpty()) }
+
+    private fun causeChain(error: Throwable): Sequence<Throwable> =
+        generateSequence(error) { current -> current.cause }
 }

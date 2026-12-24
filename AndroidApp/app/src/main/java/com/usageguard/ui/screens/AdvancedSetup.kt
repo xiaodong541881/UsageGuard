@@ -330,6 +330,13 @@ fun AdvancedSetupBody(
 
     var usageOk by remember { mutableStateOf(UsageStatsCollector(context).hasUsageAccess()) }
     var developerEnabled by remember { mutableStateOf(isDeveloperOptionsEnabled(context)) }
+    var notificationsGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
     var developerConfirmed by rememberSaveable { mutableStateOf(false) }
     var askedNotifications by rememberSaveable { mutableStateOf(false) }
     var manualCode by rememberSaveable { mutableStateOf("") }
@@ -342,6 +349,9 @@ fun AdvancedSetupBody(
             if (e == Lifecycle.Event.ON_RESUME) {
                 usageOk = UsageStatsCollector(context).hasUsageAccess()
                 developerEnabled = isDeveloperOptionsEnabled(context)
+                notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
                 monitor.refreshChecks()
             }
         }
@@ -350,11 +360,10 @@ fun AdvancedSetupBody(
     }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { askedNotifications = true }
-    val notificationsGranted =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+    ) { granted ->
+        askedNotifications = true
+        notificationsGranted = granted
+    }
 
     val trusted = trust == AirModePairingManager.PairingTrustState.PAIRED
     val connecting = pairingState == AirModePairingManager.PairingState.CONNECTING

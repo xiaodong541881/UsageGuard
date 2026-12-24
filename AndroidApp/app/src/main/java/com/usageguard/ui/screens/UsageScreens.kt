@@ -150,7 +150,7 @@ private fun fillDays(raw: List<DayVal>, start: LocalDate, end: LocalDate): List<
 }
 
 private fun compactDelta(cur: Int, prev: Int): String = when {
-    prev < 0 -> "—"
+    prev < 0 -> "无上期可比"
     cur > prev -> "+${cur - prev}"
     cur < prev -> "-${prev - cur}"
     else -> "持平"
@@ -301,6 +301,14 @@ fun UsageOverviewScreen(
         }
     }
     val notifAuthorized = remember { NotificationAccess.isAuthorized(context) }
+    // 按小时解锁分布：直接读取系统 UsageStats 的真实解锁事件
+    val unlockHours by produceState<IntArray?>(null, range, dateOffset, refreshKey, tick) {
+        if (range == Range.TODAY) {
+            val now = Instant.now()
+            val t = now.atZone(zone).toLocalDate()
+            value = repo.unlockByHourOf(t.plusDays(dateOffset.toLong()).toString(), now)
+        }
+    }
 
     val deltaPrefix = when (range) {
         Range.TODAY -> "较昨日"
@@ -492,6 +500,7 @@ fun UsageOverviewScreen(
                 counter = counter, prevCounter = prevCounter,
                 notifTotal = notifTotal, notifPrev = notifPrev,
                 notifAuthorized = notifAuthorized,
+                unlockHours = unlockHours,
                 zone = zone, onAuthorize = { NotificationAccess.openSettings(context) }
             )
         } else if (mode == UsageMode.BACKGROUND) {
@@ -515,9 +524,11 @@ private fun ScreenCountersCard(
     notifTotal: Long,
     notifPrev: Long,
     notifAuthorized: Boolean,
+    unlockHours: IntArray?,
     zone: ZoneId,
     onAuthorize: () -> Unit,
 ) {
+    var selectedUnlockHour by remember(anchorLabel) { mutableStateOf<Int?>(null) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text("次数统计（$anchorLabel）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
@@ -559,10 +570,21 @@ private fun ScreenCountersCard(
             Spacer(Modifier.height(12.dp))
             Text("按小时解锁分布", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Spacer(Modifier.height(4.dp))
-            Text(
-                "首批采集层仅记录解锁的每日汇总（首次解锁时间与次数），暂无按小时粒度数据，故此处不展示柱状图。",
-                fontSize = 12.sp, color = TextFaint
-            )
+            if (unlockHours != null) {
+                UsageBars(
+                    values = unlockHours,
+                    valueLabel = "解锁次数",
+                    valueOf = { "$it 次" },
+                    selectedHour = selectedUnlockHour,
+                    onSelect = { selectedUnlockHour = it },
+                )
+                Text(
+                    "按小时统计系统记录的真实解锁次数。",
+                    fontSize = 11.sp, color = TextFaint
+                )
+            } else {
+                Text("正在读取解锁记录…", fontSize = 12.sp, color = TextFaint)
+            }
         }
     }
 }
@@ -576,12 +598,11 @@ private fun BgSummaryCard(total: Int, prevTotal: Int, bgSensitive: Int, prevSens
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatTile("后台调用", total, compactDelta(total, prevTotal), modifier = Modifier.weight(1f))
                 StatTile("敏感调用", bgSensitive, compactDelta(bgSensitive, prevSensitive), modifier = Modifier.weight(1f))
-                StatTile("涉及应用", appCount, "—", modifier = Modifier.weight(1f))
+                StatTile("涉及应用", appCount, "应用数", modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                "口径说明：阶段二数据层仅采集后台调用次数（foreground=false 事件计数），后台时长（bgMs）暂无数据；" +
-                    "所有后台指标均为次数口径，不换算为时长。",
+                "后台使用按调用次数统计（应用处于后台时的权限访问次数），不折算为时长。",
                 fontSize = 12.sp, color = TextSub
             )
         }

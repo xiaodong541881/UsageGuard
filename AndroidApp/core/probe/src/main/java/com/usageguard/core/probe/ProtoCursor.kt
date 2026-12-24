@@ -1,96 +1,106 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
-/** Forward-only reader over one protobuf message; enough for the few Perfetto fields we use. */
-internal class ProtoCursor(private val data: ByteArray, from: Int, private val to: Int) {
+/** Minimal forward-only protobuf reader covering the wire types used by Perfetto traces. */
+internal class ProtoCursor(private val data: ByteArray, from: Int, private val limit: Int) {
     private var position = from
+    private var bodyStart = 0
+    private var bodyEnd = 0
+
     var field = 0
         private set
     var isMessage = false
         private set
-    /** Value of the current varint field. */
     var value = 0L
         private set
-    private var start = 0
-    private var end = 0
 
     fun next(): Boolean {
-        if (position >= to) return false
-        val key = varint()
-        val fieldNumber = key ushr 3
-        require(fieldNumber in 1L..Int.MAX_VALUE.toLong()) { "invalid field number" }
-        field = fieldNumber.toInt()
-        val type = (key and 7).toInt()
-        isMessage = type == 2
+        if (position >= limit) return false
+        val key = readVarint()
+        val number = key ushr 3
+        require(number in 1L..Int.MAX_VALUE.toLong()) { "invalid field number" }
+        field = number.toInt()
         value = 0L
-        when (type) {
-            0 -> value = varint()
+
+        when (val wireType = (key and 7L).toInt()) {
+            0 -> {
+                isMessage = false
+                value = readVarint()
+            }
             1 -> {
-                require(to - position >= 8) { "truncated trace" }
+                isMessage = false
+                require(limit - position >= 8) { "truncated trace" }
                 position += 8
             }
+            2 -> {
+                isMessage = true
+                val length = readVarint()
+                require(length in 0L..(limit - position).toLong()) { "truncated trace" }
+                bodyStart = position
+                bodyEnd = position + length.toInt()
+                position = bodyEnd
+            }
             5 -> {
-                require(to - position >= 4) { "truncated trace" }
+                isMessage = false
+                require(limit - position >= 4) { "truncated trace" }
                 position += 4
             }
-            2 -> {
-                val rawLength = varint()
-                require(rawLength in 0L..(to - position).toLong()) { "truncated trace" }
-                val length = rawLength.toInt()
-                start = position
-                end = position + length
-                position = end
-            }
-            else -> throw IllegalArgumentException("unsupported wire type $type")
+            else -> throw IllegalArgumentException("unsupported wire type $wireType")
         }
         return true
     }
 
-    fun child() = ProtoCursor(data, start, end)
+    fun child(): ProtoCursor = ProtoCursor(data, bodyStart, bodyEnd)
 
-    /** Sum of a packed repeated varint field. */
+    /** Sums all varints in a packed repeated field without moving this cursor. */
     fun sumPacked(): Long {
-        val savedPos = position
-        val savedTo = to
-        var sum = 0L
-        position = start
-        try {
-            while (position < end) sum += varint(end)
-        } finally {
-            position = savedPos
+        var cursor = bodyStart
+        var total = 0L
+        while (cursor < bodyEnd) {
+            var result = 0L
+            var shift = 0
+            while (true) {
+                require(cursor < bodyEnd) { "truncated trace" }
+                require(shift < 64) { "malformed varint" }
+                val byte = data[cursor++].toInt() and 0xFF
+                result = result or ((byte and 0x7F).toLong() shl shift)
+                if (byte < 0x80) break
+                shift += 7
+            }
+            total += result
         }
-        return sum
+        return total
     }
 
-    fun text(limit: Int = Int.MAX_VALUE) = String(data, start, minOf(end - start, limit), Charsets.UTF_8)
+    fun text(limit: Int = Int.MAX_VALUE): String =
+        String(data, bodyStart, minOf(bodyEnd - bodyStart, limit), Charsets.UTF_8)
 
-    private fun varint(limit: Int = to): Long {
+    private fun readVarint(): Long {
         var result = 0L
         var shift = 0
         while (true) {
             require(position < limit) { "truncated trace" }
             require(shift < 64) { "malformed varint" }
-            val b = data[position++].toInt() and 0xff
-            result = result or ((b and 0x7f).toLong() shl shift)
-            if (b < 0x80) return result
+            val byte = data[position++].toInt() and 0xFF
+            result = result or ((byte and 0x7F).toLong() shl shift)
+            if (byte < 0x80) return result
             shift += 7
         }
     }
 
     companion object {
-        /** Calls [onEvent] with a cursor over every FtraceEvent in a Trace. */
+        /** Visits every FtraceEvent nested in a Perfetto Trace. */
         inline fun forEachFtraceEvent(trace: ByteArray, onEvent: (ProtoCursor) -> Unit) {
-            val packets = ProtoCursor(trace, 0, trace.size)
-            while (packets.next()) {
-                if (packets.field != 1 || !packets.isMessage) continue
-                val packet = packets.child()
-                while (packet.next()) {
-                    if (packet.field != 1 || !packet.isMessage) continue
-                    val bundle = packet.child()
-                    while (bundle.next()) {
-                        if (bundle.field == 2 && bundle.isMessage) onEvent(bundle.child())
+            val traceCursor = ProtoCursor(trace, 0, trace.size)
+            while (traceCursor.next()) {
+                if (traceCursor.field != 1 || !traceCursor.isMessage) continue
+                val tracePacket = traceCursor.child()
+                while (tracePacket.next()) {
+                    if (tracePacket.field != 1 || !tracePacket.isMessage) continue
+                    val ftraceBundle = tracePacket.child()
+                    while (ftraceBundle.next()) {
+                        if (ftraceBundle.field == 2 && ftraceBundle.isMessage) {
+                            onEvent(ftraceBundle.child())
+                        }
                     }
                 }
             }

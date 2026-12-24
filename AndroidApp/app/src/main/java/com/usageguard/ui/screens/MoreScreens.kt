@@ -135,6 +135,7 @@ import com.usageguard.ui.theme.tnum
 import com.usageguard.util.Range
 import com.usageguard.core.adb.AirModePairingManager
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -394,7 +395,7 @@ fun PermissionsScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text("权限管理", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                Text("${state.size} 个应用授予了敏感权限", style = tnum(TextStyle(fontSize = 12.sp, color = TextFaint)))
+                Text("${state.size} 个应用持有敏感权限（含系统预授权，用户应用优先）", style = tnum(TextStyle(fontSize = 12.sp, color = TextFaint)))
             }
         }
         if (state.isEmpty()) {
@@ -453,30 +454,45 @@ fun PrivacyScreen(
     val scope = rememberCoroutineScope()
     val pm = context.packageManager
 
-    val now = remember { java.time.Instant.now() }
-    val records by produceState<List<PermissionRecordRow>>(emptyList(), repo) {
-        value = withContext(Dispatchers.IO) { repo.permissionRecords(Range.TODAY, now) }
-    }
-    val grants by produceState<List<PermGrantRow>>(emptyList(), repo) {
-        value = withContext(Dispatchers.IO) { repo.permissionGrants() }
-    }
+    var records by remember { mutableStateOf<List<PermissionRecordRow>>(emptyList()) }
+    var grants by remember { mutableStateOf<List<PermGrantRow>>(emptyList()) }
     var overview by remember(monitor) { mutableStateOf<Map<String, List<String>>?>(null) }
+    var overviewLoading by remember(monitor) { mutableStateOf(true) }
     var expanded by remember { mutableStateOf<String?>(null) }
     var expandedAll by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
+    val monitorRunning by (monitor?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(MonitorManager.UiState()) }).collectAsState()
 
     suspend fun reload() {
-        overview = withContext(Dispatchers.IO) { monitor?.appOpsOverview() }
+        overviewLoading = true
+        val ov = withContext(Dispatchers.IO) { monitor?.appOpsOverview() }
+        val nowTs = java.time.Instant.now()
+        val recs = withContext(Dispatchers.IO) { repo.permissionRecords(Range.TODAY, nowTs) }
+        val grs = withContext(Dispatchers.IO) { repo.permissionGrants() }
+        overview = ov
+        records = recs
+        grants = grs
+        overviewLoading = false
     }
 
-    LaunchedEffect(monitor) { reload() }
+    // 停留在本页时定时刷新：权限试用到期自动恢复、外部系统开关变化、今日调用次数增长都能及时反映。
+    LaunchedEffect(monitor) {
+        while (true) {
+            reload()
+            delay(15_000)
+        }
+    }
 
     val catStats = remember(records) {
-        categoryOpsShort.keys.associateWith { cat ->
+        val map = categoryOpsShort.keys.associateWith { cat ->
             val rows = records.filter { behaviorCategory(it.op) == cat }
             rows.size to rows.map { it.pkg }.distinct()
-        }
+        }.toMutableMap()
+        // 保持唤醒 / 本地网络 / 启动前台服务等无法归入受管权限类的记录计入「其他」，保证分类合计 == 总调用数
+        val other = records.filter { behaviorCategory(it.op) == "其他" }
+        map["其他"] = other.size to other.map { it.pkg }.distinct()
+        map
     }
 
     suspend fun setAppCategory(pkg: String, ops: List<String>, deny: Boolean) {
@@ -535,16 +551,25 @@ fun PrivacyScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val dotColor = when {
+                        !monitorRunning.running -> TextFaint
+                        overview != null -> Primary
+                        else -> Primary.copy(alpha = 0.45f)
+                    }
                     Box(
                         Modifier
                             .size(10.dp)
                             .clip(CircleShape)
-                            .background(if (overview != null) Primary else TextFaint)
+                            .background(dotColor)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        if (overview != null) "监控运行中 · 权限状态可管理"
-                        else "监控未运行 · 请先开启监控",
+                        when {
+                            !monitorRunning.running -> "监控未运行 · 请先开启监控"
+                            overviewLoading && overview == null -> "监控运行中 · 正在读取权限状态…"
+                            overview != null -> "监控运行中 · 权限状态可管理"
+                            else -> "监控运行中 · 权限状态读取失败，点按重试"
+                        },
                         fontSize = 13.sp, color = TextMain
                     )
                 }
@@ -568,6 +593,18 @@ fun PrivacyScreen(
                                 Text(cat, fontSize = 14.sp, color = TextMain, modifier = Modifier.weight(1f))
                                 Text("$count 次 · ${apps.size} 个应用", fontSize = 12.sp, color = TextSub)
                             }
+                        }
+                    }
+                    val (otherCount, otherApps) = catStats["其他"] ?: (0 to emptyList())
+                    if (otherCount > 0) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("其他", fontSize = 14.sp, color = TextMain, modifier = Modifier.weight(1f))
+                            Text("$otherCount 次 · ${otherApps.size} 个应用", fontSize = 12.sp, color = TextSub)
                         }
                     }
                 }
@@ -994,8 +1031,8 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
     }
     var backupsTick by remember { mutableStateOf(0) }
     val backups by produceState<List<BackupRow>>(emptyList(), backupsTick) { value = repo.backups() }
-    var confirmRestore by remember { mutableStateOf<String?>(null) }
-    var confirmDelete by remember { mutableStateOf<String?>(null) }
+    var confirmRestore by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -1085,7 +1122,7 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(
-                                    onClick = { if (advanced) confirmRestore = b.pkg },
+                                    onClick = { if (advanced) confirmRestore = b.pkg to b.label },
                                     enabled = advanced,
                                 ) {
                                     Text(
@@ -1094,7 +1131,7 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
                                         color = if (advanced) Primary else TextFaint
                                     )
                                 }
-                                TextButton(onClick = { confirmDelete = b.pkg }) { Text("删除", fontSize = 13.sp, color = TextSub) }
+                                TextButton(onClick = { confirmDelete = b.pkg to b.label }) { Text("删除", fontSize = 13.sp, color = TextSub) }
                             }
                         }
                     }
@@ -1163,11 +1200,11 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
             }
         )
     }
-    confirmRestore?.let { pkg ->
+    confirmRestore?.let { (pkg, label) ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmRestore = null },
             title = { Text("恢复应用？") },
-            text = { Text("将重新安装「$pkg」的备份 APK（需监控运行中，会替换当前版本）。") },
+            text = { Text("将重新安装「${com.usageguard.ui.common.AppLabel.readable(label, pkg)}」的备份 APK（需监控运行中，会替换当前版本）。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRestore = null
@@ -1182,11 +1219,11 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
             }
         )
     }
-    confirmDelete?.let { pkg ->
+    confirmDelete?.let { (pkg, label) ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("删除备份？") },
-            text = { Text("将删除「$pkg」的本地备份文件，此操作不可恢复。") },
+            text = { Text("将删除「${com.usageguard.ui.common.AppLabel.readable(label, pkg)}」的本地备份文件，此操作不可恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = null

@@ -643,7 +643,7 @@ class MonitorManager(
                 if (notifyPersistent) {
                     com.usageguard.notify.Notifier.postMonitorStatus(
                         appContext,
-                        "已采集 ${_state.value.eventCount} 条事件 · 最近同步 " +
+                        "本次已采集 ${_state.value.eventCount} 条事件 · 最近同步 " +
                             java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date()),
                     )
                 }
@@ -663,6 +663,13 @@ class MonitorManager(
             // 电池快照兜底：ACTION_BATTERY_CHANGED 动态接收器随进程存活采集；
             // 监控运行期间即使广播被系统抑制，也按节拍补记（60s 去重），保证 battery_snapshot 连续落库
             recordBatterySnapshotIfDue()
+            // 应用使用限制：后台监控期间也按节拍用系统真实使用时长判断是否超限并提醒
+            runCatching {
+                com.usageguard.data.repo.UsageLimitReminder.checkAndNotify(
+                    appContext,
+                    quietNow = { inDndWindow() },
+                )
+            }
             delay(30_000L)
         }
     }
@@ -738,18 +745,30 @@ class MonitorManager(
         }
 
     /** 设置/恢复某应用单个 AppOps（deny=true 设为 ignore，false 恢复 allow）。系统限制返回 false。 */
-    suspend fun appOpsSet(pkg: String, uid: Int, op: String, deny: Boolean): Boolean =
+    suspend fun appOpsSet(pkg: String, uid: Int, op: String, deny: Boolean, track: Boolean = true): Boolean =
         withContext(Dispatchers.IO) {
             // 优先 pm revoke/grant：走 PackageManager 运行时权限通道，可覆盖 MIUI 的 UID 级锁定
             //（appops set 对 UID 模式无效）。非运行时权限/无对应权限名时 pm 会失败 → 回退 appops。
             val perm = opRuntimePermission(op)
-            if (perm != null &&
+            val ok = if (perm != null &&
                 runShell("pm ${if (deny) "revoke" else "grant"} --user 0 $pkg $perm")
             ) {
-                return@withContext true
+                true
+            } else {
+                runShell("cmd appops set --user 0 $pkg $op ${if (deny) "ignore" else "allow"}")
             }
-            runShell("cmd appops set --user 0 $pkg $op ${if (deny) "ignore" else "allow"}")
+            // pm revoke 只改 UID 模式，cmd appops query-op 不会列出；记录应用内发起的禁用，
+            // 供隐私仪表盘真实统计；外部恢复后会在 appOpsOverview 校验时自动剔除。
+            if (ok && track) updateManualDeny(pkg, op, deny)
+            ok
         }
+
+    private fun updateManualDeny(pkg: String, op: String, deny: Boolean) {
+        val key = "$pkg|$op"
+        val cur = prefs.getStringSet(KEY_MANUAL_DENY, emptySet()).orEmpty().toMutableSet()
+        val changed = if (deny) cur.add(key) else cur.remove(key)
+        if (changed) prefs.edit().putStringSet(KEY_MANUAL_DENY, cur).apply()
+    }
 
     // ---- v1.3.0：权限试用模式（临时禁用，到期自动恢复）----
 
@@ -764,7 +783,7 @@ class MonitorManager(
         val uid = uidOf(pkg)
         var allOk = true
         for (op in ops) {
-            if (!appOpsSet(pkg, uid, op, true)) allOk = false
+            if (!appOpsSet(pkg, uid, op, true, track = false)) allOk = false
             entries.removeAll { it.startsWith("$pkg|$op|") }
             entries.add("$pkg|$op|$endTs")
         }
@@ -784,7 +803,7 @@ class MonitorManager(
             if (parts.size != 3) continue
             val endTs = parts[2].toLongOrNull() ?: continue
             if (endTs <= now) {
-                appOpsSet(parts[0], uidOf(parts[0]), parts[1], false)
+                appOpsSet(parts[0], uidOf(parts[0]), parts[1], false, track = false)
                 changed = true
             } else {
                 keep.add(e)
@@ -808,7 +827,7 @@ class MonitorManager(
         for (e in entries) {
             val p = e.split("|")
             if (p.size != 3) continue
-            if (p[0] == pkg) appOpsSet(pkg, uidOf(pkg), p[1], false) else keep.add(e)
+            if (p[0] == pkg) appOpsSet(pkg, uidOf(pkg), p[1], false, track = false) else keep.add(e)
         }
         prefs.edit().putStringSet(KEY_TRIAL, keep).apply()
     }
@@ -833,6 +852,38 @@ class MonitorManager(
                             }
                         }
                         if (list.isNotEmpty()) put(op, list)
+                    }
+                    // 试用禁用走 pm revoke，仅改 UID 模式，cmd appops query-op 不会列出；
+                    // 合入未过期的试用登记，避免隐私仪表盘低估“已禁用”数量。
+                    val now = System.currentTimeMillis()
+                    for (e in prefs.getStringSet(KEY_TRIAL, emptySet()).orEmpty()) {
+                        val parts = e.split("|")
+                        if (parts.size != 3) continue
+                        val endTs = parts[2].toLongOrNull() ?: continue
+                        if (endTs <= now || parts[1] !in ALL_OPS_SHORT) continue
+                        put(parts[1], ((get(parts[1]) ?: emptyList()) + parts[0]).distinct())
+                    }
+                    // 权限卡「禁用」同样走 pm revoke，仅改 UID 模式；合入应用内发起的禁用项，
+                    // 并用探针实际状态校验，外部已恢复/已卸载应用的记录自动剔除。
+                    val manual = prefs.getStringSet(KEY_MANUAL_DENY, emptySet()).orEmpty()
+                    if (manual.isNotEmpty()) {
+                        val kept = mutableSetOf<String>()
+                        val grouped = manual.mapNotNull { e ->
+                            val p = e.split("|")
+                            if (p.size == 2 && p[1] in ALL_OPS_SHORT) p[0] to p[1] else null
+                        }.groupBy({ it.first }, { it.second })
+                        for ((pkg, ops) in grouped) {
+                            val uid = uidOf(pkg)
+                            if (uid < 0) continue
+                            val modes = appOpsQuery(pkg, uid, ops)
+                            for (op in ops) {
+                                val mode = modes?.get(op)
+                                if (modes != null && mode !in setOf("ignore", "deny", "errored")) continue
+                                kept.add("$pkg|$op")
+                                put(op, ((get(op) ?: emptyList()) + pkg).distinct())
+                            }
+                        }
+                        if (kept != manual) prefs.edit().putStringSet(KEY_MANUAL_DENY, kept).apply()
                     }
                 }
             }.getOrNull()
@@ -898,6 +949,7 @@ class MonitorManager(
         const val KEY_DND_START = "dnd_start"
         const val KEY_DND_END = "dnd_end"
         const val KEY_TRIAL = "trials"
+        const val KEY_MANUAL_DENY = "manual_denied"
         const val DEFAULT_DND_START = "23:00"
         const val DEFAULT_DND_END = "07:00"
         // 原生启动器只接受 /data/local/tmp 下的纯目录名（is_safe_dirname 拒绝路径分隔符）

@@ -206,6 +206,11 @@ object AppLabel {
         "settings" to "系统设置",
     ).sortedByDescending { it.first.length }
 
+    /** 合法安卓包名（至少一段点分、首字符为字母）；用于过滤 AppOps 事件里的系统身份（audioserver / cameraserver / system:0 等）。 */
+    private val PACKAGE_NAME = Regex("""^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$""")
+
+    fun isPackageName(pkg: String): Boolean = PACKAGE_NAME.matches(pkg)
+
     /** 纯包名形态（全 ASCII 且含点，如 com.xxx.yyy）。 */
     private fun isPkgLike(s: String): Boolean =
         s.isNotEmpty() && s.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' } && s.contains('.')

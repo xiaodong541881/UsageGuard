@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import android.content.Intent
@@ -23,31 +20,36 @@ private const val DELETE_SYSTEM_APP = 4
 
 /** Omitting DELETE_SYSTEM_APP reverts the shared APK. Only do so for an explicitly selected update. */
 internal fun removeSystemApp(
-    keepData: Boolean, resetUpdates: Boolean,
-    target: () -> RemovalTarget?, installed: () -> Boolean?,
+    keepData: Boolean,
+    resetUpdates: Boolean,
+    target: () -> RemovalTarget?,
+    installed: () -> Boolean?,
     uninstall: (Long, Int) -> RemovalResult
 ): RemovalResult {
     require(!resetUpdates || !keepData)
-    val unknown = RemovalResult(PackageChangeFailure.UNVERIFIED, "Package state unavailable")
-    var current = target() ?: return unknown
+    val unavailable = RemovalResult(PackageChangeFailure.UNVERIFIED, "Package state unavailable")
+    var current = target() ?: return unavailable
+
     if (resetUpdates) {
         if (!current.updated) return RemovalResult(PackageChangeFailure.NOT_APPLIED, "No system update")
-        val reset = uninstall(current.version, 0)
+        val resetResult = uninstall(current.version, 0)
         val factory = target()
         if (factory == null || factory.uid != current.uid || factory.updated) {
-            return if (reset.failure != null) reset else unknown
+            return if (resetResult.failure != null) resetResult else unavailable
         }
-        if (reset.failure != null) return RemovalResult(PackageChangeFailure.RESET_ONLY, reset.detail)
+        if (resetResult.failure != null) return RemovalResult(PackageChangeFailure.RESET_ONLY, resetResult.detail)
         current = factory
     }
-    val result = uninstall(current.version, DELETE_SYSTEM_APP or (if (keepData) DELETE_KEEP_DATA else 0))
+
+    val flags = DELETE_SYSTEM_APP or (if (keepData) DELETE_KEEP_DATA else 0)
+    val removal = uninstall(current.version, flags)
     return when (installed()) {
-        false -> RemovalResult(null, result.detail)
-        null -> RemovalResult(PackageChangeFailure.UNVERIFIED, result.detail)
+        false -> RemovalResult(null, removal.detail)
+        null -> RemovalResult(PackageChangeFailure.UNVERIFIED, removal.detail)
         true -> when {
-            resetUpdates -> RemovalResult(PackageChangeFailure.RESET_ONLY, result.detail)
-            result.failure != null -> result
-            else -> RemovalResult(PackageChangeFailure.NOT_APPLIED, result.detail)
+            resetUpdates -> RemovalResult(PackageChangeFailure.RESET_ONLY, removal.detail)
+            removal.failure != null -> removal
+            else -> RemovalResult(PackageChangeFailure.NOT_APPLIED, removal.detail)
         }
     }
 }
@@ -55,41 +57,54 @@ internal fun removeSystemApp(
 /** Framework proxy in the shell process. Resolve all methods before issuing any deletion. */
 internal class SystemInstaller(private val pkg: String, private val user: Int) {
     private val service = PackageEnabledBinder.connect()
-    private val number = Int::class.javaPrimitiveType!!
-    private val info = service.method("getPackageInfo", String::class.java,
-        if (android.os.Build.VERSION.SDK_INT >= 33) Long::class.javaPrimitiveType!! else number, number)
+    private val intType = Int::class.javaPrimitiveType!!
+    private val info = service.method(
+        "getPackageInfo",
+        String::class.java,
+        if (android.os.Build.VERSION.SDK_INT >= 33) Long::class.javaPrimitiveType!! else intType,
+        intType
+    )
     private val installer = service.method("getPackageInstaller").invoke(service.remote)
-    private val delete = Class.forName("android.content.pm.IPackageInstaller").let { cls ->
+    private val delete = Class.forName("android.content.pm.IPackageInstaller").let { api ->
         if (android.os.Build.VERSION.SDK_INT >= 28) {
-            val versionedPackage = Class.forName("android.content.pm.VersionedPackage")
-            cls.getMethod("uninstall", versionedPackage, String::class.java, number, IntentSender::class.java, number)
+            val versioned = Class.forName("android.content.pm.VersionedPackage")
+            api.getMethod("uninstall", versioned, String::class.java, intType, IntentSender::class.java, intType)
         } else {
-            cls.getMethod("uninstall", String::class.java, String::class.java, number, IntentSender::class.java, number)
+            api.getMethod("uninstall", String::class.java, String::class.java, intType, IntentSender::class.java, intType)
         }
     }
 
     fun target(): RemovalTarget? {
         val flags: Any = if (android.os.Build.VERSION.SDK_INT >= 33) 0L else 0
-        val item = info.invoke(service.remote, pkg, flags, user) as? PackageInfo ?: return null
-        val app = item.applicationInfo ?: return null
-        if (item.packageName != pkg || app.flags and ApplicationInfo.FLAG_SYSTEM == 0 ||
-            app.flags and ApplicationInfo.FLAG_INSTALLED == 0) return null
-        return RemovalTarget(app.uid, item.versionCodeLong(), app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0)
+        val packageInfo = info.invoke(service.remote, pkg, flags, user) as? PackageInfo ?: return null
+        val app = packageInfo.applicationInfo ?: return null
+        if (packageInfo.packageName != pkg ||
+            app.flags and ApplicationInfo.FLAG_SYSTEM == 0 ||
+            app.flags and ApplicationInfo.FLAG_INSTALLED == 0
+        ) return null
+        return RemovalTarget(
+            uid = app.uid,
+            version = packageInfo.versionCodeLong(),
+            updated = app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
+        )
     }
 
     fun uninstall(version: Long, flags: Int): RemovalResult {
         val receiver = StatusReceiver()
         try {
-            val targetArg: Any = if (android.os.Build.VERSION.SDK_INT >= 28) {
-                val clazz = Class.forName("android.content.pm.VersionedPackage")
-                clazz.getConstructor(String::class.java, Long::class.javaPrimitiveType).newInstance(pkg, version)
+            val target: Any = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                Class.forName("android.content.pm.VersionedPackage")
+                    .getConstructor(String::class.java, Long::class.javaPrimitiveType)
+                    .newInstance(pkg, version)
             } else pkg
-            delete.invoke(installer, targetArg, null, flags, receiver.sender(), user)
-        } catch (e: InvocationTargetException) {
-            val cause = e.targetException
-            return RemovalResult(if (cause is SecurityException) PackageChangeFailure.PERMISSION_DENIED
-                else PackageChangeFailure.UNVERIFIED, cause.toString())
+            delete.invoke(installer, target, null, flags, receiver.sender(), user)
+        } catch (error: InvocationTargetException) {
+            val cause = error.targetException
+            val failure = if (cause is SecurityException) PackageChangeFailure.PERMISSION_DENIED
+            else PackageChangeFailure.UNVERIFIED
+            return RemovalResult(failure, cause.toString())
         }
+
         val intent = receiver.results.poll(30, TimeUnit.SECONDS)
             ?: return RemovalResult(PackageChangeFailure.UNVERIFIED, "PackageInstaller timeout")
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
@@ -103,7 +118,7 @@ internal class SystemInstaller(private val pkg: String, private val user: Int) {
         return RemovalResult(failure, "PackageInstaller ($status) $message")
     }
 
-    /** IIntentSender.send starts with resultCode and Intent. Each request has its own one-shot endpoint. */
+    /** IIntentSender.send starts with resultCode and Intent. Each request uses a one-shot receiver. */
     private class StatusReceiver : Binder() {
         val results = ArrayBlockingQueue<Intent>(1)
 

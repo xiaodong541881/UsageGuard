@@ -1,13 +1,10 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.adb
 
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
-import java.io.IOException
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -26,12 +23,12 @@ class AirAdbClient(
 ) : Closeable {
     private val socket = Socket()
     @Volatile private var tlsSocket: SSLSocket? = null
-    private lateinit var inputStream: DataInputStream
-    private lateinit var outputStream: DataOutputStream
-    private val nextLocalId = AtomicInteger(1)
+    private lateinit var input: DataInputStream
+    private lateinit var output: DataOutputStream
+    private val localIds = AtomicInteger(1)
     @Volatile private var connected = false
-    // Serialize streams on the shared socket so one command cannot consume another command's packets.
-    private val shellLock = Any()
+    // Serialize commands on the shared socket so replies cannot interleave.
+    private val streamLock = Any()
     internal var onConnectStage: (String) -> Unit = {}
     internal var probeSocketTimeoutMs: Int? = null
 
@@ -39,18 +36,16 @@ class AirAdbClient(
         if (connected) return
         onConnectStage("adb_tcp")
         val readTimeout = probeSocketTimeoutMs ?: if (legacyOnly) 1_500 else READ_TIMEOUT_MS
+        val connectTimeout = probeSocketTimeoutMs ?: if (legacyOnly) 750 else CONNECT_TIMEOUT_MS
         val tcpSocket = socket.also {
             it.tcpNoDelay = true
-            it.connect(InetSocketAddress(host, port), probeSocketTimeoutMs ?: if (legacyOnly) 750 else CONNECT_TIMEOUT_MS)
-            // Give the socket a read timeout. On a half-open connection (the peer's Wi-Fi dropped or it slept without sending RST),
-            // readFully without one blocks until the OS-level TCP timeout (minutes). That was the real cause of background work
-            // being "very slow and mostly failing" (a single screenshot or injection hung for 6 minutes until the wall timeout).
-            // With soTimeout set, any stuck read throws SocketTimeoutException within seconds; the caller then
-            // marks the shell down and reconnects, so the loop is never hung forever by one read.
+            it.connect(InetSocketAddress(host, port), connectTimeout)
+            // A half-open peer (Wi-Fi vanished or slept without RST) would otherwise block reads
+            // until the OS TCP timeout. Bound every read so callers can fail over and reconnect.
             it.soTimeout = readTimeout
         }
-        inputStream = DataInputStream(tcpSocket.inputStream)
-        outputStream = DataOutputStream(tcpSocket.outputStream)
+        input = DataInputStream(tcpSocket.inputStream)
+        output = DataOutputStream(tcpSocket.outputStream)
 
         onConnectStage("adb_protocol")
         writeMessage(A_CNXN, A_VERSION, A_MAXDATA, "host::features=shell_v2".adbPayload())
@@ -69,9 +64,9 @@ class AirAdbClient(
                 sslSocket.soTimeout = readTimeout
                 try {
                     sslSocket.startHandshake()
-                    inputStream = DataInputStream(sslSocket.inputStream)
-                    outputStream = DataOutputStream(sslSocket.outputStream)
-                    // TLS 1.3 can deliver a client-certificate rejection on the first read.
+                    input = DataInputStream(sslSocket.inputStream)
+                    output = DataOutputStream(sslSocket.outputStream)
+                    // TLS 1.3 may deliver a client-certificate rejection on the first read.
                     onConnectStage("adb_authorization")
                     message = readMessage()
                 } catch (error: SSLException) {
@@ -104,33 +99,30 @@ class AirAdbClient(
 
     fun restartUsb(): String = requestService("usb:").toString(Charsets.UTF_8)
 
-    private fun requestService(destination: String): ByteArray = synchronized(shellLock) {
+    private fun requestService(destination: String): ByteArray = synchronized(streamLock) {
         connect()
-        val localId = nextLocalId.getAndIncrement()
-        val output = ByteArrayOutputStream()
+        val localId = localIds.getAndIncrement()
+        val received = ByteArrayOutputStream()
         writeMessage(A_OPEN, localId, 0, destination.adbPayload())
         var accepted = false
-
         while (true) {
             val message = readMessage()
-            // In the ADB protocol every server → client packet carries arg1 = the client's local-id.
-            // A message for another stream is a leftover A_WRTE / A_CLSE from an earlier shell() still in the socket buffer
-            // (typically dumpsys output leaking into screencap+base64).
-            // Skip it: keep it out of the output, and send no ACK, since that stream on the server is long closed.
+            // Every server->client packet carries our local-id in arg1. Ignore leftovers from a
+            // previously closed stream so they neither enter output nor receive an ACK.
             if (message.arg1 != localId) continue
             when (message.command) {
                 A_OKAY -> accepted = true
                 A_WRTE -> {
-                    check(output.size() + message.payload.size <= MAX_SERVICE_RESPONSE_BYTES) {
+                    check(received.size() + message.payload.size <= MAX_SERVICE_RESPONSE_BYTES) {
                         "ADB service response exceeded limit"
                     }
-                    output.write(message.payload)
+                    received.write(message.payload)
                     writeMessage(A_OKAY, localId, message.arg0, null)
                 }
                 A_CLSE -> {
                     check(accepted) { "ADB service refused: ${destination.substringBefore(':')}" }
                     writeMessage(A_CLSE, localId, message.arg0, null)
-                    return output.toByteArray()
+                    return received.toByteArray()
                 }
                 else -> throw IllegalStateException("Unexpected ADB shell packet: command=${message.command}")
             }
@@ -145,12 +137,12 @@ class AirAdbClient(
         writeMessage(A_AUTH, ADB_AUTH_SIGNATURE, 0, adbKey.signToken(firstAuth.payload))
         var message = readMessage()
         if (message.command == A_AUTH && allowUserAuthorization) {
-            // A TLS-paired key may still need one explicit approval for the classic TCP transport.
+            // A TLS-paired key may still need explicit approval on the classic TCP transport.
             writeMessage(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, adbKey.publicKeyBytes)
             if (legacyOnly) socket.soTimeout = 25_000
             message = try {
                 readMessage()
-            } catch (error: java.io.IOException) {
+            } catch (error: IOException) {
                 if (!legacyOnly) throw error
                 throw AirAdbAuthorizationException("ADB authorization did not complete", error)
             }
@@ -162,23 +154,23 @@ class AirAdbClient(
     }
 
     private fun writeMessage(command: Int, arg0: Int, arg1: Int, payload: ByteArray?) {
-        val bytes = payload ?: ByteArray(0)
-        val header = ByteBuffer.allocate(ADB_HEADER_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
+        val body = payload ?: ByteArray(0)
+        val header = ByteBuffer.allocate(ADB_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(command)
             .putInt(arg0)
             .putInt(arg1)
-            .putInt(bytes.size)
-            .putInt(bytes.checksum())
+            .putInt(body.size)
+            .putInt(body.checksum())
             .putInt(command xor -1)
             .array()
-        outputStream.write(header)
-        if (bytes.isNotEmpty()) outputStream.write(bytes)
-        outputStream.flush()
+        output.write(header)
+        if (body.isNotEmpty()) output.write(body)
+        output.flush()
     }
 
     private fun readMessage(): AdbMessage {
-        val header = ByteArray(ADB_HEADER_LENGTH)
-        inputStream.readFully(header)
+        val header = ByteArray(ADB_HEADER_BYTES)
+        input.readFully(header)
         val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         val command = buffer.int
         val arg0 = buffer.int
@@ -186,23 +178,19 @@ class AirAdbClient(
         val payloadLength = buffer.int
         val checksum = buffer.int
         val magic = buffer.int
-        if (magic != (command xor -1)) {
-            throw IllegalStateException("Invalid ADB packet magic")
-        }
+        if (magic != (command xor -1)) throw IllegalStateException("Invalid ADB packet magic")
         if (payloadLength < 0 || payloadLength > A_MAXDATA) {
             throw IllegalStateException("Invalid ADB payload length: $payloadLength")
         }
         val payload = ByteArray(payloadLength)
-        if (payloadLength > 0) inputStream.readFully(payload)
-        if (payload.checksum() != checksum) {
-            throw IllegalStateException("Invalid ADB payload checksum")
-        }
+        if (payloadLength > 0) input.readFully(payload)
+        if (payload.checksum() != checksum) throw IllegalStateException("Invalid ADB payload checksum")
         return AdbMessage(command, arg0, arg1, payload)
     }
 
     internal fun abort() {
         connected = false
-        // Unblock any in-flight read or handshake before closing the TLS wrapper.
+        // Unblock any in-flight read or handshake before the TLS wrapper is closed.
         runCatching { socket.close() }
     }
 
@@ -229,28 +217,26 @@ class AirAdbClient(
         const val A_STLS = 0x534c5453
         const val A_VERSION = 0x01000000
         const val A_MAXDATA = 1024 * 1024
-        const val ADB_HEADER_LENGTH = 24
+        const val ADB_HEADER_BYTES = 24
         const val ADB_AUTH_TOKEN = 1
         const val ADB_AUTH_SIGNATURE = 2
         const val ADB_AUTH_RSAPUBLICKEY = 3
         const val CONNECT_TIMEOUT_MS = 5_000
-        // The hard cap on a single socket read. A normal screencap's first byte takes ~1-2s and a health check is near instant;
-        // 10s covers every legitimate read while bounding a half-dead connection to seconds instead of minutes.
-        // Hot paths such as screenshots and injection have tighter wrapper timeouts (8s/15s); this is the floor for every read path.
+        /** Floor for every read path; callers such as screenshots use tighter wrapper timeouts. */
         const val READ_TIMEOUT_MS = 10_000
         private const val MAX_SERVICE_RESPONSE_BYTES = 16 * 1024 * 1024
 
         fun String.adbPayload(): ByteArray = toByteArray(Charsets.UTF_8) + 0.toByte()
 
         fun ByteArray.checksum(): Int {
-            var sum = 0
-            forEach { sum += it.toInt() and 0xff }
-            return sum
+            var total = 0
+            forEach { total += it.toInt() and 0xff }
+            return total
         }
     }
 }
 
-/** Output and exit code from a completed ADB shell command. */
+/** Output and exit status of a completed ADB shell command. */
 data class AdbShellResult(val output: String, val exitCode: Int) {
     internal val uid: Int? get() = output.trim().toIntOrNull()?.takeIf { exitCode == 0 && it >= 0 }
     internal val isSupportedUid: Boolean get() = uid == ANDROID_SHELL_UID || uid == ANDROID_ROOT_UID

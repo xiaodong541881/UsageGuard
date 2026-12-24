@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.adb
 
 import android.content.Context
@@ -18,7 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 
-/** Connects to an already-open classic ADB listener on this phone. Never changes adbd. */
+/** Connects to an already listening classic ADB port on this device without modifying adbd. */
 class NetworkAdb(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -33,19 +30,19 @@ class NetworkAdb(
     }
 
     private val prefs = AdbPrefs.open(context, "usageguard_network_adb", "jiumi_network_adb")
-    private val _savedPort = MutableStateFlow(prefs.getInt("port", 0).takeIf { it in 1..65535 })
-    val savedPort = _savedPort.asStateFlow()
-    private val mutex = Mutex()
+    private val storedPort = MutableStateFlow(prefs.getInt("port", 0).takeIf { it in 1..65535 })
+    val savedPort = storedPort.asStateFlow()
+    private val serial = Mutex()
 
     fun rememberPort(port: Int) {
         require(port in 1..65535)
         prefs.edit().putInt("port", port).apply()
-        _savedPort.value = port
+        storedPort.value = port
     }
 
     /**
-     * Only an explicit action can submit the public key for a system prompt, and only to a
-     * particular port. Automatic attempts sign the challenge with the existing key quietly.
+     * Only an explicit request may submit the public key for a system prompt, and only to the
+     * chosen port. Automatic attempts sign challenges silently with the existing key.
      */
     suspend fun use(
         port: Int? = null,
@@ -54,22 +51,31 @@ class NetworkAdb(
     ): Result = withContext(Dispatchers.IO) {
         require(port == null || port in 1..65535)
         require(!allowAuthorization || port != null)
-        mutex.withLock {
+        serial.withLock {
             val key = try {
-                AirAdbKey.loadOrCreate(File(context.filesDir, "adb_key"), File(context.filesDir, "adb_key.pub"),
-                    replaceInvalidKey = true) { error ->
-                    log.event("network ADB rebuilding invalid local key: ${error.diagnostic}")
-                }
+                AirAdbKey.loadOrCreate(
+                    File(context.filesDir, "adb_key"),
+                    File(context.filesDir, "adb_key.pub"),
+                    replaceInvalidKey = true
+                ) { error -> log.event("network ADB rebuilding invalid local key: ${error.diagnostic}") }
             } catch (error: IOException) {
-                val diagnostic = (error as? InvalidAdbPrivateKeyException)?.diagnostic ?: error.javaClass.simpleName
-                log.event("network ADB key unavailable: $diagnostic")
+                val reason = (error as? InvalidAdbPrivateKeyException)?.diagnostic
+                    ?: error.javaClass.simpleName
+                log.event("network ADB key unavailable: $reason")
                 return@withLock Result.KeyUnavailable
             }
-            val tried = mutableSetOf<Int>()
-            var failure: Result = Result.Unavailable
-            fun tryPort(candidate: Int): Result? {
-                if (!tried.add(candidate)) return null
-                val client = AirAdbClient("127.0.0.1", candidate, key, allowAuthorization, legacyOnly = true)
+            val visited = mutableSetOf<Int>()
+            var bestFailure: Result = Result.Unavailable
+
+            fun probe(candidate: Int): Result? {
+                if (!visited.add(candidate)) return null
+                val client = AirAdbClient(
+                    "127.0.0.1",
+                    candidate,
+                    key,
+                    allowAuthorization,
+                    legacyOnly = true
+                )
                 client.use {
                     val identity = try {
                         it.connect()
@@ -91,38 +97,48 @@ class NetworkAdb(
                 }
             }
 
-            fun attempt(candidate: Int): Result.Ready? = when (val result = tryPort(candidate)) {
+            fun tryCandidate(candidate: Int): Result.Ready? = when (val result = probe(candidate)) {
                 is Result.Ready -> result
                 is Result.NeedsAuthorization, Result.WrongIdentity -> {
-                    if (failure == Result.Unavailable) failure = result
+                    if (bestFailure == Result.Unavailable) bestFailure = result
                     null
                 }
                 else -> null
             }
 
-            // Prefer the previously verified port, then the system's classic port or the default.
-            // Discovery is limited to the traditional ADB service and always connects to loopback.
-            val candidates = port?.let(::listOf)
-                ?: listOfNotNull(_savedPort.value, readAdbPortProperty("service.adb.tcp.port"),
-                    readAdbPortProperty("persist.adb.tcp.port"), 5555)
+            // Try the last verified port first, then system properties and the classic default.
+            // Discovery only covers the classic ADB service name and stays on loopback.
+            val candidates = port?.let(::listOf) ?: listOfNotNull(
+                storedPort.value,
+                readAdbPortProperty("service.adb.tcp.port"),
+                readAdbPortProperty("persist.adb.tcp.port"),
+                5555
+            )
             for (candidate in candidates) {
                 ensureActive()
-                attempt(candidate)?.let { return@withLock it }
+                tryCandidate(candidate)?.let { return@withLock it }
             }
-            if (port == null && failure !is Result.NeedsAuthorization) {
-                discoverPort()?.let { candidate -> attempt(candidate)?.let { return@withLock it } }
+            if (port == null && bestFailure !is Result.NeedsAuthorization) {
+                discoverPort()?.let { found ->
+                    tryCandidate(found)?.let { return@withLock it }
+                }
             }
-            failure
+            bestFailure
         }
     }
 
     private suspend fun discoverPort(): Int? {
-        val found = CompletableDeferred<Int>()
-        val discovery = AirMdnsDiscovery(context, scope, "_adb._tcp",
-            onResolved = { found.complete(it.first().port) }, loopbackOnly = true)
+        val resolved = CompletableDeferred<Int>()
+        val discovery = AirMdnsDiscovery(
+            context,
+            scope,
+            "_adb._tcp",
+            onResolved = { resolved.complete(it.first().port) },
+            loopbackOnly = true
+        )
         return try {
             discovery.start()
-            withTimeoutOrNull(2_500) { found.await() }
+            withTimeoutOrNull(2_500) { resolved.await() }
         } finally {
             discovery.stop()
         }

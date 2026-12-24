@@ -80,7 +80,10 @@ fun ExportScreen(
     val bundle by produceState<com.usageguard.data.repo.AppDetail?>(null, pkg, refreshKey) {
         value = repo.detail(pkg, Range.TODAY)
     }
-    val label = bundle?.label ?: pkg
+    val exportProfile by produceState<AppProfileRow?>(null, pkg) {
+        value = repo.appProfile(pkg)
+    }
+    val label = com.usageguard.ui.common.AppLabel.readable(bundle?.label ?: exportProfile?.label ?: pkg, pkg)
 
     fun doExport(kind: ExportKind) {
         exporting = "${kind.name}-${rangeSel}-${format}"
@@ -98,7 +101,7 @@ fun ExportScreen(
                 Range.MONTH -> today.withDayOfMonth(1).atStartOfDay(z).toInstant().toEpochMilli() to now.toEpochMilli()
                 Range.ALL -> 0L to now.toEpochMilli()
             }
-            val path = real?.exportCsv(kind, from, to, ExportFormat.valueOf(format))
+            val path = real?.exportCsv(kind, from, to, ExportFormat.valueOf(format), pkgFilter = pkg)
             exporting = null
             Toast.makeText(
                 context,
@@ -203,10 +206,10 @@ fun BackupAppScreen(
     val bundle by produceState<com.usageguard.data.repo.AppDetail?>(null, pkg, refreshKey) {
         value = repo.detail(pkg, Range.TODAY)
     }
-    val label = bundle?.label ?: pkg
     val profile by produceState<AppProfileRow?>(null, pkg, refreshKey) {
         value = repo.appProfile(pkg)
     }
+    val label = com.usageguard.ui.common.AppLabel.readable(bundle?.label ?: profile?.label ?: pkg, pkg)
     val defaultDir = remember(context) {
         context.getExternalFilesDir(null)?.let { java.io.File(it, "backups") }
     }
@@ -312,7 +315,7 @@ fun BackupAppScreen(
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, target)) }
                 .onFailure { Toast.makeText(context, "系统不支持打开该目录", Toast.LENGTH_SHORT).show() }
         } else {
-            Toast.makeText(context, "保存目录：${defaultDir?.absolutePath ?: "—"}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "保存目录：${defaultDir?.absolutePath ?: "尚未选择"}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -351,8 +354,8 @@ fun BackupAppScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    ProfileLine("版本", profile?.let { "${it.versionName ?: "—"} (${it.versionCode})" } ?: "—")
-                    ProfileLine("APK 大小", profile?.apkBytes?.let { fmtBytes(it) } ?: "—")
+                    ProfileLine("版本", profile?.let { "${it.versionName?.takeIf(String::isNotBlank) ?: "系统未提供版本名"} (${it.versionCode})" } ?: "读取中…")
+                    ProfileLine("APK 大小", profile?.apkBytes?.let { fmtBytes(it) } ?: "读取中…")
                     ProfileLine("安装来源", sourceLabelOf(profile))
                 }
             }
@@ -363,7 +366,7 @@ fun BackupAppScreen(
                     Text("保存位置", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        targetUri?.toString() ?: (defaultDir?.absolutePath ?: "—"),
+                        targetUri?.toString() ?: (defaultDir?.absolutePath ?: "尚未选择保存目录"),
                         fontSize = 12.sp, color = TextFaint,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth()
@@ -515,7 +518,7 @@ private fun ProfileLine(label: String, value: String) {
 }
 
 private fun sourceLabelOf(p: AppProfileRow?): String = when {
-    p == null -> "—"
+    p == null -> "正在读取应用信息…"
     p.preinstalled -> "系统预装"
     p.installer != null -> "商店安装"
     else -> "侧载安装"

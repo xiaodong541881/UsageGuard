@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.adb
 
 import android.net.nsd.NsdManager
@@ -11,7 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Android 14+ 的 NsdManager.ServiceInfoCallback 实现隔离在单独类中，避免 Android 8/9 类校验时加载不存在接口。 */
+/** Kept in a separate API-gated object so older releases never load ServiceInfoCallback. */
 internal data class AirNsdCallbackOutcome(val handled: Boolean, val service: NsdServiceInfo?)
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -25,11 +22,11 @@ internal object AirNsdResolverModern {
     ): AirNsdCallbackOutcome {
         if (!isCurrent()) return AirNsdCallbackOutcome(handled = true, service = null)
         val result = CompletableDeferred<NsdServiceInfo?>()
-        var registered = false
-        var registrationFailed = false
+        var registrationSent = false
+        var registrationRejected = false
         val callback = object : NsdManager.ServiceInfoCallback {
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                registrationFailed = true
+                registrationRejected = true
                 onDiagnostic("nsd_callback_reg_failed code=$errorCode")
                 result.complete(null)
             }
@@ -48,18 +45,18 @@ internal object AirNsdResolverModern {
         }
         return try {
             manager.registerServiceInfoCallback(service, { it.run() }, callback)
-            registered = true
+            registrationSent = true
             val resolved = withTimeoutOrNull(timeoutMs) { result.await() }
             if (!isCurrent()) return AirNsdCallbackOutcome(handled = true, service = null)
             if (resolved == null && !result.isCompleted) onDiagnostic("nsd_resolve_timeout")
-            AirNsdCallbackOutcome(handled = !registrationFailed, service = resolved)
+            AirNsdCallbackOutcome(handled = !registrationRejected, service = resolved)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
             onDiagnostic("nsd_callback_exception ${error.javaClass.simpleName}")
             AirNsdCallbackOutcome(handled = false, service = null)
         } finally {
-            if (registered) runCatching { manager.unregisterServiceInfoCallback(callback) }
+            if (registrationSent) runCatching { manager.unregisterServiceInfoCallback(callback) }
         }
     }
 }

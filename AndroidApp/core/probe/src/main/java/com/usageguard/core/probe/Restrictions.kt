@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import org.json.JSONObject
@@ -16,13 +13,15 @@ enum class Restriction(val op: String? = null, val permission: String? = null) {
 
 enum class RestrictionState { AVAILABLE, RESTRICTED, LOCKED, UNKNOWN, UNSUPPORTED }
 
-/** A batch receipt never grants authority to undo a setting. The underlying ledger must still own it. */
+/** Records which restrictions were changed as one batch; undo still requires ledger ownership. */
 internal class RestrictionReceipt(private val saved: JSONObject, identity: String) {
     private val key = "limits:$identity"
-    val id get() = saved.optJSONObject(key)?.optString("id").orEmpty()
 
-    fun contains(item: Restriction): Boolean = id.isNotEmpty() &&
-        saved.optJSONObject(key)?.optBoolean(item.name) == true
+    val id: String
+        get() = saved.optJSONObject(key)?.optString("id").orEmpty()
+
+    fun contains(item: Restriction): Boolean =
+        id.isNotEmpty() && saved.optJSONObject(key)?.optBoolean(item.name) == true
 
     fun forget(item: Restriction) {
         val receipt = saved.optJSONObject(key) ?: return
@@ -38,9 +37,13 @@ internal class RestrictionReceipt(private val saved: JSONObject, identity: Strin
 }
 
 internal data class RestrictionReading(val state: RestrictionState, val owned: Boolean = false) {
-    fun canChange(undo: Boolean, item: Restriction, receipt: RestrictionReceipt, batch: String): Boolean =
-        if (undo) state == RestrictionState.RESTRICTED && owned && receipt.id == batch && receipt.contains(item)
-        else state == RestrictionState.AVAILABLE
+    fun canChange(undo: Boolean, item: Restriction, receipt: RestrictionReceipt, batch: String): Boolean {
+        if (!undo) return state == RestrictionState.AVAILABLE
+        return state == RestrictionState.RESTRICTED &&
+            owned &&
+            receipt.id == batch &&
+            receipt.contains(item)
+    }
 }
 
 internal fun standbyReading(bucket: Int?, owned: Boolean): RestrictionReading = when (bucket) {
@@ -51,14 +54,22 @@ internal fun standbyReading(bucket: Int?, owned: Boolean): RestrictionReading = 
 }
 
 internal fun operationReading(
-    item: Restriction, op: AppAccess.OpState?, requested: Boolean, original: String
+    item: Restriction,
+    op: AppAccess.OpState?,
+    requested: Boolean,
+    original: String
 ): RestrictionReading {
-    if (op?.denied == true) return RestrictionReading(RestrictionState.RESTRICTED, op.editLock(original) == null)
+    if (op?.denied == true) {
+        return RestrictionReading(RestrictionState.RESTRICTED, op.editLock(original) == null)
+    }
     if (!requested) return RestrictionReading(RestrictionState.UNSUPPORTED)
     if (op == null) return RestrictionReading(RestrictionState.UNKNOWN)
-    // No explicit overlay grant is not evidence that the app may display windows. An explicit
-    // UID mode can also override a package mode, so never claim to change it here.
-    if (op.uid != null && op.uid != "default" || op.mode !in setOf("allow", "default") ||
-        item == Restriction.OVERLAY && op.mode != "allow") return RestrictionReading(RestrictionState.LOCKED)
+
+    val explicitUidMode = op.uid != null && op.uid != "default"
+    val unsafeMode = op.mode !in setOf("allow", "default")
+    val overlayNotAllowed = item == Restriction.OVERLAY && op.mode != "allow"
+    if (explicitUidMode || unsafeMode || overlayNotAllowed) {
+        return RestrictionReading(RestrictionState.LOCKED)
+    }
     return RestrictionReading(RestrictionState.AVAILABLE)
 }

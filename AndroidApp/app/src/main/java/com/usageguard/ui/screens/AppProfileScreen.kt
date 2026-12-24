@@ -182,13 +182,13 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
                 ArchiveRow("目标 SDK", "${a.targetSdk}", "最低 ${a.minSdk}")
                 ArchiveRow("安装时间", fmtArchTime(a.installedAt))
                 ArchiveRow("更新时间", fmtArchTime(a.updatedAt))
-                ArchiveRow("安装来源", a.sourceLabel ?: "未知", a.sourcePkg)
+                ArchiveRow("安装来源", a.sourceLabel ?: "本地安装（无商店来源）", a.sourcePkg)
                 ArchiveRow("安装包大小", fmtBytes(a.apkBytes))
                 val total = a.storageTotal
                 ArchiveRow(
                     "存储占用",
-                    if (total == null) "不可用" else fmtBytes(total),
-                    if (total == null) null else "应用 ${fmtBytes(a.storageApp ?: 0)} · 数据 ${fmtBytes(a.storageData ?: 0)} · 缓存 ${fmtBytes(a.storageCache ?: 0)}",
+                    if (total == null) "系统未授予存储统计权限" else fmtBytes(total),
+                    if (total == null) "安装包大小 ${fmtBytes(a.apkBytes)}" else "应用 ${fmtBytes(a.storageApp ?: 0)} · 数据 ${fmtBytes(a.storageData ?: 0)} · 缓存 ${fmtBytes(a.storageCache ?: 0)}",
                 )
                 ArchiveRow("明文 HTTP", if (a.usesCleartext) "允许" else "不允许")
             }
@@ -232,7 +232,7 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
                 Text("SHA-256", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    a.sha256 ?: "不可用",
+                    a.sha256 ?: "系统未提供签名信息",
                     fontSize = 12.sp,
                     color = TextSub,
                     lineHeight = 18.sp,
@@ -440,7 +440,7 @@ private fun ComponentGroup(title: String, items: List<ComponentRow>) {
 
 private fun fmtArchTime(t: Instant?): String = t?.let {
     DateTimeFormatter.ofPattern("M月d日 HH:mm").withZone(ZoneId.systemDefault()).format(it)
-} ?: "未知"
+} ?: "系统未记录"
 
 /** 1024 进制统一字节格式化（与详情页一致，避免同一应用出现两种体积）。 */
 private fun fmtBytes(b: Long): String = when {

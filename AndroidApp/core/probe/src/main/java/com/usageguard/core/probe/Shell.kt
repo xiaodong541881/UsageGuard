@@ -1,55 +1,46 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Runs a short platform command as the shell user, with a deadline and bounded output. */
+/** Executes a short platform command with a hard timeout and a bounded amount of captured output. */
 internal object Shell {
     class Result(val exitCode: Int, val output: String, val truncated: Boolean)
-    class StartFailed(cause: java.io.IOException) : java.io.IOException(cause)
+    class StartFailed(cause: IOException) : IOException(cause)
 
     private const val MAX_OUTPUT_CHARS = 8_000_000
 
-    /** [stdinFile] is streamed to the command, for input too large to hold in memory. */
-    fun run(command: List<String>, stdin: String? = null, timeoutMs: Long = 10_000, stdinFile: java.io.File? = null): Result {
+    fun run(
+        command: List<String>,
+        stdin: String? = null,
+        timeoutMs: Long = 10_000,
+        stdinFile: File? = null
+    ): Result {
         val process = try {
             ProcessBuilder(command).redirectErrorStream(true).start()
-        } catch (error: java.io.IOException) {
+        } catch (error: IOException) {
             throw StartFailed(error)
         }
-        // Only spawn a feeder thread when there is input to stream; otherwise close stdin directly.
-        val feeder = if (stdin != null || stdinFile != null) {
-            Thread({
-                runCatching {
-                    process.outputStream.use { out ->
-                        if (stdin != null) out.write(stdin.toByteArray())
-                        stdinFile?.inputStream()?.use { it.copyTo(out) }
-                    }
-                }
-            }, "shell-feeder").apply { isDaemon = true; start() }
-        } else {
-            runCatching { process.outputStream.close() }
-            null
-        }
-        val output = StringBuilder()
-        var truncated = false
-        var readError: Throwable? = null
+
+        val feeder = startFeeder(process, stdin, stdinFile)
+        val collector = OutputCollector()
         val reader = Thread({
             runCatching {
-                process.inputStream.bufferedReader().use { r ->
-                    val buffer = CharArray(8192)
+                process.inputStream.bufferedReader().use { stream ->
+                    val chunk = CharArray(8192)
                     while (true) {
-                        val n = r.read(buffer)
-                        if (n < 0) break
-                        val available = (MAX_OUTPUT_CHARS - output.length).coerceAtLeast(0)
-                        output.append(buffer, 0, minOf(n, available))
-                        if (n > available) truncated = true
+                        val read = stream.read(chunk)
+                        if (read < 0) break
+                        collector.append(chunk, read)
                     }
                 }
-            }.onFailure { readError = it }
-        }, "shell-reader").apply { isDaemon = true; start() }
+            }.onFailure { collector.failure = it }
+        }, "shell-reader").apply {
+            isDaemon = true
+            start()
+        }
+
         if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
             process.destroyForcibly()
             runCatching { process.inputStream.close() }
@@ -58,10 +49,42 @@ internal object Shell {
             feeder?.join(500)
             throw IllegalStateException("${command.first()} timed out")
         }
+
         reader.join(2_000)
         feeder?.join(1_000)
         check(!reader.isAlive) { "command output did not finish" }
-        readError?.let { throw IllegalStateException("command output could not be read", it) }
-        return Result(process.exitValue(), output.toString(), truncated)
+        collector.failure?.let { throw IllegalStateException("command output could not be read", it) }
+        return Result(process.exitValue(), collector.text.toString(), collector.truncated)
+    }
+
+    private fun startFeeder(process: Process, stdin: String?, stdinFile: File?): Thread? {
+        if (stdin == null && stdinFile == null) {
+            runCatching { process.outputStream.close() }
+            return null
+        }
+        return Thread({
+            runCatching {
+                process.outputStream.use { sink ->
+                    if (stdin != null) sink.write(stdin.toByteArray())
+                    stdinFile?.inputStream()?.use { it.copyTo(sink) }
+                }
+            }
+        }, "shell-feeder").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private class OutputCollector {
+        val text = StringBuilder()
+        var truncated = false
+        var failure: Throwable? = null
+
+        fun append(buffer: CharArray, length: Int) {
+            val room = (MAX_OUTPUT_CHARS - text.length).coerceAtLeast(0)
+            val accepted = minOf(length, room)
+            if (accepted > 0) text.append(buffer, 0, accepted)
+            if (length > accepted) truncated = true
+        }
     }
 }

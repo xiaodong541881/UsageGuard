@@ -17,13 +17,23 @@ object UsageSessionReader {
         val out = ArrayList<UsageEvent>()
         while (events.hasNextEvent()) {
             events.getNextEvent(e)
-            val pkg = e.packageName ?: continue
-            val type = when (e.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> UsageEventType.RESUMED
-                UsageEvents.Event.ACTIVITY_PAUSED -> UsageEventType.PAUSED
-                else -> null
-            } ?: continue
-            out += UsageEvent(e.timeStamp, pkg, type)
+            when (e.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    val pkg = e.packageName ?: continue
+                    out += UsageEvent(e.timeStamp, pkg, UsageEventType.RESUMED)
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED -> {
+                    val pkg = e.packageName ?: continue
+                    out += UsageEvent(e.timeStamp, pkg, UsageEventType.PAUSED)
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE,
+                UsageEvents.Event.KEYGUARD_SHOWN,
+                UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                    // 这些系统事件没有包名：保留为 SCREEN_OFF 以结束前台会话，避免熄屏后时长被持续累计
+                    out += UsageEvent(e.timeStamp, "", UsageEventType.SCREEN_OFF)
+                }
+                else -> Unit
+            }
         }
         return out
     }

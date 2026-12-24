@@ -54,6 +54,19 @@ class InventoryParserTest {
     }
 
     @Test
+    fun `parse launcher list android 14 plus format without package prefix`() {
+        // 真机 cmd package query-activities 输出：com.foo/.Activity（没有 package: 前缀、冒号后也没有空格）
+        val out = InventoryParser.parseLauncherList(
+            """
+            com.android.camera/.Camera
+            com.tencent.mm/.ui.LauncherUI
+            com.android.settings/com.android.settings.homepage.SettingsHomepageActivity
+            """.trimIndent()
+        )
+        assertEquals(setOf("com.android.camera", "com.tencent.mm", "com.android.settings"), out)
+    }
+
+    @Test
     fun `parse overlay list both formats`() {
         val newFormat = InventoryParser.parseOverlayList(
             """

@@ -97,6 +97,12 @@ fun EventDetailScreen(
 
     val g = group
     val context = LocalContext.current
+    // 屏幕状态：读取系统 UsageEvents 里真实屏幕交互/熄屏/锁屏事件推导（不硬编码）
+    var screenState by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(g?.firstTs, g?.lastTs) {
+        val first = g?.firstTs ?: return@LaunchedEffect
+        screenState = queryScreenState(context, first)
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -115,7 +121,7 @@ fun EventDetailScreen(
             Spacer(Modifier.height(12.dp))
             TimeCard(g, now, zone)
             Spacer(Modifier.height(12.dp))
-            CallerCard(g, pkg, info, context)
+            CallerCard(g, pkg, info, context, screenState)
             Spacer(Modifier.height(12.dp))
             BehaviorCard(g)
             Spacer(Modifier.height(12.dp))
@@ -199,14 +205,20 @@ private fun TimeCard(g: EventGroupRow, now: Instant, zone: ZoneId) {
 }
 
 @Composable
-private fun CallerCard(g: EventGroupRow, pkg: String, info: AppRuntimeInfo?, context: Context) {
+private fun CallerCard(g: EventGroupRow, pkg: String, info: AppRuntimeInfo?, context: Context, screenState: String?) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val pm = context.packageManager
+    val uidText = info?.uid?.toString() ?: when {
+        pkg.startsWith("system:") -> pkg.substringAfter("system:")
+        else -> runCatching { pm.getApplicationInfo(pkg, 0).uid.toString() }.getOrNull()
+    }
     val statusText = when {
-        info == null -> "未知"
+        info == null && pkg.startsWith("system:") -> "系统进程"
+        info == null -> "未安装或已卸载"
         info.suspended == true -> "已冻结"
         info.enabled == false -> "已停用"
         info.enabled == true -> "已启用"
-        else -> "未知"
+        else -> "系统未提供"
     }
     Card(colors = CardDefaults.cardColors(containerColor = Card), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
@@ -217,31 +229,57 @@ private fun CallerCard(g: EventGroupRow, pkg: String, info: AppRuntimeInfo?, con
                 Toast.makeText(context, "已复制包名", Toast.LENGTH_SHORT).show()
             })
             DividerLine()
-            DetailRow("UID", info?.uid?.toString() ?: "未知")
+            DetailRow("UID", uidText ?: "系统未提供")
             DividerLine()
             DetailRow("应用状态", statusText)
             DividerLine()
-            // 屏幕状态未按事件采集（仅每日计数），如实显示未知
-            DetailRow("屏幕状态", "未知")
+            DetailRow("屏幕状态", screenState ?: "当前正在查询…")
         }
     }
+}
+
+/** 在系统 UsageEvents 中查找事件时刻最近的屏幕状态事件。 */
+private fun queryScreenState(context: Context, ts: Long): String {
+    val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+        ?: return "系统不支持使用情况访问"
+    val events = runCatching { usm.queryEvents(maxOf(0L, ts - 24 * 3_600_000L), ts + 60_000L) }.getOrNull()
+        ?: return "系统未保留该时段屏幕记录"
+    val e = android.app.usage.UsageEvents.Event()
+    var state: String? = null
+    var lastTs = -1L
+    while (events.hasNextEvent()) {
+        events.getNextEvent(e)
+        val label = when (e.eventType) {
+            android.app.usage.UsageEvents.Event.SCREEN_INTERACTIVE -> "屏幕亮起"
+            android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE -> "已熄屏"
+            android.app.usage.UsageEvents.Event.KEYGUARD_SHOWN -> "锁屏中"
+            android.app.usage.UsageEvents.Event.KEYGUARD_HIDDEN -> "已解锁"
+            android.app.usage.UsageEvents.Event.DEVICE_SHUTDOWN -> "已关机"
+            else -> null
+        } ?: continue
+        if (e.timeStamp <= ts && e.timeStamp >= lastTs) {
+            lastTs = e.timeStamp
+            state = label
+        }
+    }
+    return state ?: "系统未保留该时段屏幕记录"
 }
 
 @Composable
 private fun BehaviorCard(g: EventGroupRow) {
     val action = when (g.type) {
-        "permission" -> g.op ?: "未知"
+        "permission" -> g.op ?: "系统未记录 AppOps 名称"
         "network" -> "网络连接"
         else -> "异常活动"
     }
     val category = when (g.type) {
-        "permission" -> g.op?.let { behaviorCategory(it) } ?: "未知"
+        "permission" -> g.op?.let { behaviorCategory(it) } ?: "系统未记录"
         "network" -> "网络连接"
         else -> "异常活动"
     }
     val opDetail = when (g.type) {
-        "permission" -> g.op?.lowercase() ?: "未知"
-        "network" -> g.op?.lowercase() ?: "未知"
+        "permission" -> g.op?.lowercase() ?: "系统未记录"
+        "network" -> g.op?.lowercase() ?: "系统未记录"
         else -> g.detail
     }
     Card(colors = CardDefaults.cardColors(containerColor = Card), modifier = Modifier.fillMaxWidth()) {

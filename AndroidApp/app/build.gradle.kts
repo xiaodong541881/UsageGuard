@@ -38,8 +38,8 @@ android {
         applicationId = "com.usageguard"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.11.1-beta.1"
+        versionCode = 23
+        versionName = "2.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // 探针与启动器只在 arm64 真机使用
@@ -125,7 +125,7 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // 采集核心模块（基于 Apache-2.0 开源组件 Jiumi Core 适配，已迁移至本应用命名空间）
+    // 自研采集与无线 ADB 模块
     implementation(project(":core:adb"))
     implementation(project(":core:probe"))
     implementation("org.conscrypt:conscrypt-android:2.10.0")

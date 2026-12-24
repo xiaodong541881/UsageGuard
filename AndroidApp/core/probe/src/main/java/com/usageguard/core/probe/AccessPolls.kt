@@ -1,112 +1,137 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 /**
- * Accesses read from successive AppOps snapshots when a watcher cannot observe other apps.
- * Each snapshot keeps, per app, operation and attribution tag, the time of the latest
- * access and refusal, so a newer time than the last snapshot's is at least one access at that time.
- * Several accesses between two snapshots show as their latest one: fewer, never invented.
+ * Reconstructs access events by comparing successive AppOps snapshots when no watcher can observe
+ * other apps directly. Each snapshot keeps the latest access, rejection and duration per app,
+ * operation and attribution tag. A newer timestamp means at least one access happened then; several
+ * accesses between snapshots collapse to the latest one, never fabricated.
  *
- * Accesses are told apart by whether the app made them itself ([SELF_FLAGS]) or a provider made
- * them for it ([PROXIED_FLAGS]), as the watchers' flags would. A started operation (camera,
- * microphone, continuous location) shows as a session like the watchers' active events: open while
- * AppOps marks it running, or, if it began and ended between two snapshots, from its start for its
- * recorded duration.
+ * Self and proxied accesses are separated by their flag groups. Running operations (camera,
+ * microphone, continuous location) become Active sessions, closed when AppOps stops marking them
+ * running or ended from their recorded duration when start and end fell between two snapshots.
  */
 internal class AccessPolls(
     private val since: Long,
     private val includeNoted: Boolean = true,
     private val includeActive: Boolean = true
 ) {
-    /** One snapshot entry; times are wall-clock milliseconds, 0 or less when there is none. */
+    /** One snapshot entry; timestamps are wall-clock milliseconds, <= 0 when absent. */
     data class Entry(
-        val op: String, val uid: Int, val pkg: String?, val attr: String?,
-        val self: Times, val proxied: Times, val running: Boolean
+        val op: String,
+        val uid: Int,
+        val pkg: String?,
+        val attr: String?,
+        val self: Times,
+        val proxied: Times,
+        val running: Boolean
     )
 
-    /** Latest access, refusal and duration (-1 when unknown) for one group of flags. */
+    /** Latest access, refusal and duration (-1 when unknown) for one flag group. */
     data class Times(val access: Long, val reject: Long, val duration: Long)
 
     sealed class Event {
         abstract val t: Long
-        data class Noted(val op: String, val uid: Int, val pkg: String?, val attr: String?,
-                         val flags: Int, val result: Int, override val t: Long) : Event()
-        data class Active(val op: String, val uid: Int, val pkg: String?, val attr: String?,
-                          val active: Boolean, override val t: Long) : Event()
+
+        data class Noted(
+            val op: String,
+            val uid: Int,
+            val pkg: String?,
+            val attr: String?,
+            val flags: Int,
+            val result: Int,
+            override val t: Long
+        ) : Event()
+
+        data class Active(
+            val op: String,
+            val uid: Int,
+            val pkg: String?,
+            val attr: String?,
+            val active: Boolean,
+            override val t: Long
+        ) : Event()
     }
 
     private data class Key(val op: String, val uid: Int, val pkg: String?, val attr: String?)
-
     private data class Running(val start: Long, val reported: Boolean)
 
     private val seen = HashMap<Pair<Key, Int>, Long>()
-    /** Operations AppOps marks running, with their start time and whether their start was reported. */
+
+    /** Operations currently marked running, with their start time and whether that start was emitted. */
     private val running = HashMap<Key, Running>()
 
-    /** What changed since the previous snapshot, in time order. */
+    /** Changes since the preceding snapshot, ordered by event time. */
     fun diff(entries: List<Entry>, now: Long): List<Event> {
-        val out = ArrayList<Event>()
-        val stillRunning = HashSet<Key>()
-        for (e in entries) {
-            val key = Key(e.op, e.uid, e.pkg, e.attr)
-            val start = e.self.access
-            val prev = running[key]
-            if (e.running) {
-                stillRunning += key
-                if (prev == null) {
-                    // One already running when monitoring began is not reported, as the watchers would not.
+        val events = ArrayList<Event>()
+        val observedRunning = HashSet<Key>()
+
+        for (entry in entries) {
+            val key = Key(entry.op, entry.uid, entry.pkg, entry.attr)
+            val start = entry.self.access
+            val previous = running[key]
+
+            if (entry.running) {
+                observedRunning += key
+                if (previous == null) {
+                    // A session already active when monitoring starts is not reported.
                     val reported = start > since
                     running[key] = Running(start, reported)
-                    if (reported) out += Event.Active(e.op, e.uid, e.pkg, e.attr, true, start)
-                } else if (start > prev.start) {
-                    // The earlier running session ended and a new one began between two snapshots.
-                    if (prev.reported) out += Event.Active(e.op, e.uid, e.pkg, e.attr, false, minOf(start, now))
+                    if (reported) events += Event.Active(entry.op, entry.uid, entry.pkg, entry.attr, true, start)
+                } else if (start > previous.start) {
+                    // The previous running session ended and another one began between snapshots.
+                    if (previous.reported) {
+                        events += Event.Active(entry.op, entry.uid, entry.pkg, entry.attr, false, minOf(start, now))
+                    }
                     val reported = start > since
                     running[key] = Running(start, reported)
-                    if (reported) out += Event.Active(e.op, e.uid, e.pkg, e.attr, true, start)
+                    if (reported) events += Event.Active(entry.op, entry.uid, entry.pkg, entry.attr, true, start)
                 }
-            } else if (prev != null) {
+            } else if (previous != null) {
                 running.remove(key)
-                if (prev.reported) {
-                    val end = if (start > prev.start) minOf(start, now)
-                    else if (e.self.duration >= 0 && start > 0) minOf(start + e.self.duration, now)
-                    else now
-                    out += Event.Active(e.op, e.uid, e.pkg, e.attr, false, end)
+                if (previous.reported) {
+                    val end = when {
+                        start > previous.start -> minOf(start, now)
+                        entry.self.duration >= 0 && start > 0 -> minOf(start + entry.self.duration, now)
+                        else -> now
+                    }
+                    events += Event.Active(entry.op, entry.uid, entry.pkg, entry.attr, false, end)
                 }
             }
-            if (newer(key, SELF_FLAGS, ACCESS, start) && !e.running) {
-                if (e.self.duration > 0) {
-                    out += Event.Active(e.op, e.uid, e.pkg, e.attr, true, start)
-                    out += Event.Active(e.op, e.uid, e.pkg, e.attr, false, start + e.self.duration)
+
+            if (newer(key, SELF_FLAGS, ACCESS, start) && !entry.running) {
+                if (entry.self.duration > 0) {
+                    events += Event.Active(entry.op, entry.uid, entry.pkg, entry.attr, true, start)
+                    events += Event.Active(entry.op, entry.uid, entry.pkg, entry.attr, false, start + entry.self.duration)
                 } else {
-                    out += Event.Noted(e.op, e.uid, e.pkg, e.attr, SELF_FLAGS, ALLOWED, start)
+                    events += Event.Noted(entry.op, entry.uid, entry.pkg, entry.attr, SELF_FLAGS, ALLOWED, start)
                 }
             }
-            if (newer(key, SELF_FLAGS, REJECT, e.self.reject)) {
-                out += Event.Noted(e.op, e.uid, e.pkg, e.attr, SELF_FLAGS, IGNORED, e.self.reject)
+            if (newer(key, SELF_FLAGS, REJECT, entry.self.reject)) {
+                events += Event.Noted(entry.op, entry.uid, entry.pkg, entry.attr, SELF_FLAGS, IGNORED, entry.self.reject)
             }
-            if (newer(key, PROXIED_FLAGS, ACCESS, e.proxied.access)) {
-                out += Event.Noted(e.op, e.uid, e.pkg, e.attr, PROXIED_FLAGS, ALLOWED, e.proxied.access)
+            if (newer(key, PROXIED_FLAGS, ACCESS, entry.proxied.access)) {
+                events += Event.Noted(entry.op, entry.uid, entry.pkg, entry.attr, PROXIED_FLAGS, ALLOWED, entry.proxied.access)
             }
-            if (newer(key, PROXIED_FLAGS, REJECT, e.proxied.reject)) {
-                out += Event.Noted(e.op, e.uid, e.pkg, e.attr, PROXIED_FLAGS, IGNORED, e.proxied.reject)
+            if (newer(key, PROXIED_FLAGS, REJECT, entry.proxied.reject)) {
+                events += Event.Noted(entry.op, entry.uid, entry.pkg, entry.attr, PROXIED_FLAGS, IGNORED, entry.proxied.reject)
             }
         }
-        // An app removed while its operation ran no longer appears; its session ends now.
-        val gone = running.keys - stillRunning
-        for (key in gone) {
-            if (running.remove(key)?.reported == true) out += Event.Active(key.op, key.uid, key.pkg, key.attr, false, now)
+
+        // A running app that vanished ended its session no later than now.
+        val disappeared = running.keys - observedRunning
+        for (key in disappeared) {
+            if (running.remove(key)?.reported == true) {
+                events += Event.Active(key.op, key.uid, key.pkg, key.attr, false, now)
+            }
         }
-        // Keep the listener that registered successfully as the source for its events.
-        if (!includeNoted) out.removeAll { it is Event.Noted }
-        if (!includeActive) out.removeAll { it is Event.Active }
-        out.sortBy { it.t }
-        return out
+
+        if (!includeNoted) events.removeAll { it is Event.Noted }
+        if (!includeActive) events.removeAll { it is Event.Active }
+        events.sortBy { it.t }
+        return events
     }
 
-    /** Whether [t] is later than both the start of monitoring and the last time seen for this entry. */
+    /** True when [t] is after both the monitoring start and the previous time seen for this series. */
     private fun newer(key: Key, flags: Int, kind: Int, t: Long): Boolean {
         if (t <= 0) return false
         val slot = key to (flags * 2 + kind)
@@ -122,7 +147,7 @@ internal class AccessPolls(
         const val PROXIED_FLAGS = 0x8 or 0x10
         private const val ACCESS = 0
         private const val REJECT = 1
-        /** AppOpsManager.MODE_ALLOWED and MODE_IGNORED, the results the watchers report. */
+        /** AppOpsManager.MODE_ALLOWED and MODE_IGNORED. */
         private const val ALLOWED = 0
         private const val IGNORED = 1
     }

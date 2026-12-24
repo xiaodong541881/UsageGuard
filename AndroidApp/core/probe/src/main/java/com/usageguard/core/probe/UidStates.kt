@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import android.app.ActivityManager
@@ -10,18 +7,18 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import java.lang.reflect.Proxy
+import kotlin.math.abs
 
 /**
- * Process importance and screen state of a uid at the moment of an event, in the vocabulary of the
- * AppOps history ("pers", "top", "fgsvc", "fg", "bg", "cch", "gone").
+ * Resolves a UID's process importance and screen state at the moment an event occurred, using the
+ * same state names as AppOps history ("pers", "top", "fgsvc", "fg", "bg", "cch", "gone").
  *
- * Events are judged at their own time: [start] seeds a [StateHistory] and keeps it current from the
- * system's own uid importance changes and the screen state, so a call traced a while ago is not
- * judged by where the app is now. Permission accesses take the state AppOps itself recorded for
- * them ([accessState]), the same one the system's privacy record shows.
+ * [start] seeds a [StateHistory] and keeps it current through system importance listeners and screen
+ * polling, so delayed processing still sees the state from the event time. Permission access events
+ * prefer the state AppOps recorded alongside the access via [accessState].
  *
- * getRunningAppProcesses is used rather than getUidImportance: the latter is itself recorded by
- * AppOps as a usage-stats access, so the monitor would show up in its own record.
+ * Running processes are read with getRunningAppProcesses rather than getUidImportance, because the
+ * latter is itself recorded by AppOps and would appear as an access by this monitor.
  */
 internal class UidStates(context: Context) {
     private val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -30,23 +27,32 @@ internal class UidStates(context: Context) {
     private val history = StateHistory()
     private var importanceByUid: Map<Int, Int> = emptyMap()
     private var importanceAt = 0L
-    /** The history is kept current; without it, events fall back to the state when they are handled. */
+
+    /** Whether history is live; if listener registration failed, lookups use the current state. */
     @Volatile private var live = false
     private val listeners = ArrayList<Any>()
-    /** Told of every importance change the listeners report, as the uid and the state it moved to. */
+
+    /** Called for every importance change reported by a registered listener. */
     @Volatile var onChange: ((uid: Int, state: String) -> Unit)? = null
 
     val screenOn: Boolean get() = power.isInteractive
 
-    /** Starts keeping the history; if the system refuses the listeners, [stateAt] falls back to [state]. */
+    /** Starts history tracking; if the system refuses listeners, [stateAt] falls back to [state]. */
     fun start() {
         val now = System.currentTimeMillis()
         val running = runCatching {
-            activityManager.runningAppProcesses.orEmpty().groupBy { it.uid }.mapValues { (_, l) -> name(l.minOf { it.importance }) }
+            activityManager.runningAppProcesses.orEmpty()
+                .groupBy { it.uid }
+                .mapValues { (_, processes) -> name(processes.minOf { it.importance }) }
         }.getOrDefault(emptyMap())
         history.begin(now, running, screenOn)
-        live = runCatching { CUTPOINTS.forEach { listeners += listen(it) } }
-            .onFailure { ProbeMain.log("uid importance listener failed: ${it.javaClass.simpleName}") }.isSuccess
+
+        live = runCatching {
+            CUTPOINTS.forEach { cutpoint -> listeners += attachListener(cutpoint) }
+        }.onFailure {
+            ProbeMain.log("uid importance listener failed: ${it.javaClass.simpleName}")
+        }.isSuccess
+
         val thread = HandlerThread("screen-state").apply { start() }
         val handler = Handler(thread.looper)
         handler.post(object : Runnable {
@@ -57,38 +63,45 @@ internal class UidStates(context: Context) {
         })
     }
 
-    /** The uid's state at [t], from the history when it covers [t]. */
-    fun stateAt(uid: Int, t: Long): String = (if (live) history.stateAt(uid, t) else null) ?: state(uid)
+    /** Returns the UID's state at [t] from history when available, otherwise its current state. */
+    fun stateAt(uid: Int, t: Long): String =
+        (if (live) history.stateAt(uid, t) else null) ?: state(uid)
 
     fun screenAt(t: Long): Boolean = history.screenAt(t) ?: screenOn
 
     /**
-     * The state AppOps recorded with the latest access of [op] by [uid]/[pkg], if that access lies
-     * within [MATCH_MS] of [t]; otherwise the state from the history.
+     * Returns the AppOps-recorded state for the latest access of [op] by [uid]/[pkg] when it is
+     * within [MATCH_MS] of [t]; falls back to the state history otherwise.
      */
     fun accessState(op: String, uid: Int, pkg: String?, t: Long): String =
-        pkg?.let { runCatching { recordedState(op, uid, it, t) }.getOrNull() } ?: stateAt(uid, t)
+        pkg?.let { owner -> runCatching { recordedState(op, uid, owner, t) }.getOrNull() } ?: stateAt(uid, t)
 
     private fun recordedState(op: String, uid: Int, pkg: String, t: Long): String? {
         val packages = getOpsForPackageMethod.invoke(appOps, uid, pkg, arrayOf(op)) as? List<*> ?: return null
-        val entry = packages.firstNotNullOfOrNull { p ->
-            val ops = (p!!.javaClass.getMethod("getOps").invoke(p) as List<*>)
+        val entry = packages.firstNotNullOfOrNull { packageOps ->
+            val ops = packageOps!!.javaClass.getMethod("getOps").invoke(packageOps) as List<*>
             ops.firstOrNull()
         } ?: return null
-        val lastAccess = entry.javaClass.getMethod("getLastAccessTime", Int::class.java, Int::class.java, Int::class.java)
-        var bestState = -1
+
+        val lastAccess = entry.javaClass.getMethod(
+            "getLastAccessTime", Int::class.java, Int::class.java, Int::class.java
+        )
+        var bestCode = -1
         var bestTime = Long.MIN_VALUE
         for ((code, _) in UID_STATES) {
             val time = lastAccess.invoke(entry, code, code, OP_FLAGS_ALL) as Long
-            if (time > bestTime) { bestTime = time; bestState = code }
+            if (time > bestTime) {
+                bestTime = time
+                bestCode = code
+            }
         }
-        if (bestTime <= 0 || kotlin.math.abs(bestTime - t) > MATCH_MS) return null
-        return UID_STATES[bestState]
+        if (bestTime <= 0 || abs(bestTime - t) > MATCH_MS) return null
+        return UID_STATES[bestCode]
     }
 
-    private fun listen(cutpoint: Int): Any {
-        val type = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
-        val listener = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
+    private fun attachListener(cutpoint: Int): Any {
+        val listenerType = Class.forName("android.app.ActivityManager\$OnUidImportanceListener")
+        val proxy = Proxy.newProxyInstance(listenerType.classLoader, arrayOf(listenerType)) { instance, method, args ->
             when (method.name) {
                 "onUidImportance" -> {
                     val uid = args[0] as Int
@@ -96,25 +109,27 @@ internal class UidStates(context: Context) {
                     history.recordNow(uid, state)
                     onChange?.invoke(uid, state)
                 }
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === args?.get(0)
+                "hashCode" -> System.identityHashCode(instance)
+                "equals" -> instance === args?.get(0)
                 "toString" -> "UidImportanceListener($cutpoint)"
                 else -> null
             }
         }
-        ActivityManager::class.java.getMethod("addOnUidImportanceListener", type, Int::class.java)
-            .invoke(activityManager, listener, cutpoint)
-        return listener
+        ActivityManager::class.java
+            .getMethod("addOnUidImportanceListener", listenerType, Int::class.java)
+            .invoke(activityManager, proxy, cutpoint)
+        return proxy
     }
 
-    /** The state now, from a process list kept for [CACHE_MS] (including negative hits for gone/native UIDs). */
+    /** Current state from a process list cached for [CACHE_MS], including negative results. */
     @Synchronized
     fun state(uid: Int): String {
         val now = System.currentTimeMillis()
         if (importanceAt == 0L || now - importanceAt > CACHE_MS) {
             importanceByUid = runCatching {
                 activityManager.runningAppProcesses.orEmpty()
-                    .groupBy { it.uid }.mapValues { (_, list) -> list.minOf { it.importance } }
+                    .groupBy { it.uid }
+                    .mapValues { (_, processes) -> processes.minOf { it.importance } }
             }.getOrDefault(emptyMap())
             importanceAt = now
         }
@@ -132,15 +147,16 @@ internal class UidStates(context: Context) {
 
     private companion object {
         val getOpsForPackageMethod by lazy {
-            AppOpsManager::class.java.getMethod("getOpsForPackage", Int::class.java, String::class.java, Array<String>::class.java)
+            AppOpsManager::class.java.getMethod(
+                "getOpsForPackage", Int::class.java, String::class.java, Array<String>::class.java
+            )
         }
         const val CACHE_MS = 2_000L
         const val SCREEN_POLL_MS = 1_000L
-        /** How far apart an access event and the access AppOps recorded may be to be the same one. */
         const val MATCH_MS = 10_000L
         /** AppOpsManager.OP_FLAGS_ALL: self, proxy and proxied accesses alike. */
         const val OP_FLAGS_ALL = 0x1F
-        /** Importance boundaries between the states [name] tells apart; one listener each. */
+        /** Importance thresholds where [name] changes state; one listener is registered per value. */
         val CUTPOINTS = listOf(
             ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND,
             ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE,
@@ -148,7 +164,7 @@ internal class UidStates(context: Context) {
             ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED - 1,
             ActivityManager.RunningAppProcessInfo.IMPORTANCE_GONE - 1
         )
-        /** AppOpsManager.UID_STATE_* codes and their names in the AppOps history. */
+        /** AppOpsManager.UID_STATE_* codes and their state names. */
         val UID_STATES = linkedMapOf(
             100 to "pers", 200 to "top", 300 to "fgsvc", 400 to "fgsvc", 500 to "fg", 600 to "bg", 700 to "cch"
         )

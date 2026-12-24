@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.usageguard.data.repo.AppPowerUsageDisplay
+import com.usageguard.data.repo.AppProfileRow
 import com.usageguard.data.repo.BatteryAppDayRow
 import com.usageguard.data.repo.BatteryAppRow
 import com.usageguard.data.repo.BatteryDayRow
@@ -177,11 +178,7 @@ fun BatteryHomeScreen(
         }
         value = runCatching { repo.appPowerUsageCard(Instant.now()) }.getOrNull()
     }
-    val health by produceState<BatteryHealth?>(null, refreshKey, dataTick, advanced) {
-        if (!advanced) {
-            value = null
-            return@produceState
-        }
+    val health by produceState<BatteryHealth?>(null, refreshKey, dataTick) {
         value = runCatching { repo.batteryHealth(Instant.now()) }.getOrNull()
     }
     var caliber by remember { mutableStateOf("full") }
@@ -204,7 +201,7 @@ fun BatteryHomeScreen(
         Spacer(Modifier.height(10.dp))
         BatteryLevelCard(state)
         Spacer(Modifier.height(12.dp))
-        if (advanced) {
+        if (advanced || health != null) {
             BatteryHealthCard(health)
         } else {
             BatteryGuideCard(title = "电池健康")
@@ -277,7 +274,7 @@ private fun BatteryLevelCard(state: BatteryStateRow?) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    state?.level?.let { "$it%" } ?: "未知",
+                    state?.level?.let { "$it%" } ?: "读取中…",
                     style = tnum(MaterialTheme.typography.headlineMedium),
                     fontWeight = FontWeight.Bold,
                     color = TextMain,
@@ -298,7 +295,12 @@ private fun BatteryLevelCard(state: BatteryStateRow?) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
-            val sub = "上次充满时间 ${state?.lastFullChargeAt?.let { fmtFullChargeTime(it) } ?: "未知"}"
+            val sub = "上次充满时间 " + when {
+                state == null -> "读取中…"
+                state.lastFullChargeAt != null -> fmtFullChargeTime(state.lastFullChargeAt)
+                state.charging == true && state.level == 100 -> "当前已充满（充电中）"
+                else -> "系统未记录完整充电时刻"
+            }
             Text(sub, style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint)
         }
     }
@@ -314,19 +316,24 @@ private fun BatteryHealthCard(health: BatteryHealth?) {
             Spacer(Modifier.height(4.dp))
             if (health == null) {
                 Text(
-                    "系统不支持读取电池健康（缺少监控通道或节点不可读）",
+                    "正在读取电池信息…",
                     style = MaterialTheme.typography.labelMedium, color = TextSub
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val hp = health.healthPercent
                     Text(
-                        health.healthPercent?.let { "$it%" } ?: "未知",
-                        style = tnum(MaterialTheme.typography.headlineMedium),
+                        hp?.let { "$it%" } ?: "系统未提供",
+                        style = if (hp != null) tnum(MaterialTheme.typography.headlineMedium)
+                        else MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = TextMain,
+                        color = if (hp != null) TextMain else TextSub,
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text("循环 ${health.cycleCount?.let { "${it} 次" } ?: "未知"}", style = tnum(MaterialTheme.typography.labelMedium), color = TextSub)
+                    Text(
+                        "循环次数 " + (health.cycleCount?.let { "$it 次" } ?: "系统未提供"),
+                        style = tnum(MaterialTheme.typography.labelMedium), color = TextSub,
+                    )
                     Spacer(Modifier.weight(1f))
                     Text(
                         healthTextOf(health.healthText),
@@ -335,15 +342,15 @@ private fun BatteryHealthCard(health: BatteryHealth?) {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                val temp = health.tempC?.let { "%.1f℃".format(it) } ?: "未知"
-                val volt = health.voltageV?.let { "%.2f V".format(it) } ?: "未知"
-                val caps = if (health.chargeFullMah != null && health.chargeFullDesignMah != null) {
-                    "设计容量 ${health.chargeFullDesignMah} mAh · 当前满充 ${health.chargeFullMah} mAh"
-                } else {
-                    "设计容量 ${health.chargeFullDesignMah?.let { "$it mAh" } ?: "未知"} · 当前满充 ${health.chargeFullMah?.let { "$it mAh" } ?: "未知"}"
+                val temp = health.tempC?.let { "%.1f℃".format(it) } ?: "系统未提供"
+                val volt = health.voltageV?.let { "%.2f V".format(it) } ?: "系统未提供"
+                val caps = buildString {
+                    append("设计容量 ${health.chargeFullDesignMah?.let { "$it mAh" } ?: "系统未提供"}")
+                    append(" · 当前满充 ${health.chargeFullMah?.let { "$it mAh" } ?: "系统未提供"}")
+                    health.chargeCounterMah?.let { append(" · 当前电量 $it mAh") }
                 }
                 Text(
-                    "温度 $temp · 电压 $volt",
+                    "温度 $temp · 电压 $volt" + (health.technology?.let { " · $it" } ?: ""),
                     style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint
                 )
                 Spacer(Modifier.height(2.dp))
@@ -361,8 +368,8 @@ private fun healthTextOf(raw: String?): String = when (raw?.lowercase()) {
     "cold" -> "过冷"
     "over voltage" -> "过压"
     "failure" -> "异常"
-    "unknown" -> "状态未知"
-    null -> "状态未知"
+    "unknown" -> "状态未提供"
+    null -> "状态未提供"
     else -> "状态：$raw"
 }
 
@@ -491,9 +498,9 @@ private fun AppActivityCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(2.dp))
-                        val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" } ?: "未知"
+                        val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" } ?: "系统未提供"
                         val fgText = row.fgMs?.let { "屏幕活跃 ${fmtDuration(it)}" }
-                            ?: "耗电 ${row.totalMah?.let { "$it mAh" } ?: "未知"}"
+                            ?: "耗电 ${row.totalMah?.let { "$it mAh" } ?: "未计量"}"
                         Text(
                             "$fgText · 后台 $bgText",
                             style = tnum(MaterialTheme.typography.labelSmall),
@@ -618,7 +625,7 @@ fun BatteryUsageScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "屏幕闲置时长 ${if (idle != null) fmtDuration(idle * 60_000L) else "未知"}（估算）",
+                        "屏幕闲置时长 ${if (idle != null) fmtDuration(idle * 60_000L) else "暂无法估算"}（估算）",
                         style = tnum(MaterialTheme.typography.bodyMedium),
                         color = TextSub,
                     )
@@ -706,20 +713,26 @@ fun BatteryAppsScreen(
     var calInfo by remember { mutableStateOf<PowerCaliberInfo?>(null) }
     // 源数据（IO 一次读取）：raw / base / 状态机标记 / UID→包名 / 标签
     var source by remember { mutableStateOf<PowerRawBase?>(null) }
+    var loaded by remember { mutableStateOf(false) }
     var gen by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(refreshKey, advanced) {
         if (!advanced) {
             source = null
             calInfo = null
+            loaded = true
             return@LaunchedEffect
         }
         gen++
         val g = gen
+        loaded = false
         caliber = runCatching { repo.powerCaliber() }.getOrDefault("full")
         calInfo = runCatching { repo.powerCaliberInfo(now) }.getOrNull()
         val s = runCatching { repo.powerRawBase(now) }.getOrNull()
-        if (g == gen) source = s // 过期读取结果丢弃（口径已变 / 离开重进）
+        if (g == gen) {
+            source = s // 过期读取结果丢弃（口径已变 / 离开重进）
+            loaded = true
+        }
     }
     // 显示数据由 caliber + source 派生：口径变或 raw/base 变立即重算（一次生效，不依赖异步回写）。
     // 与首页应用活动卡共用同一回退规则：口径为「上次充满」且刚充满仍插电时，回退展示「上次拔电」累计并标明口径。
@@ -779,11 +792,11 @@ fun BatteryAppsScreen(
             Spacer(Modifier.height(6.dp))
             val calLine = when {
                 fallbackFromFull ->
-                    "刚充满电，暂展示自上次拔电以来累计估算 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "未知"}"
+                    "刚充满电，暂展示自上次拔电以来累计估算 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "系统未记录"}"
                 effectiveCaliber == "unplug" ->
-                    "自上次拔电以来累计估算（系统统计，拔电后清零） · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "未知"}"
+                    "自上次拔电以来累计估算（系统统计，拔电后清零） · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "系统未记录"}"
                 else ->
-                    "自上次充满电以来累计估算 · 上次充满：${calInfo?.lastFullChargeAt?.let { fmtDateTime(it) } ?: "未知"}"
+                    "自上次充满电以来累计估算 · 上次充满：${calInfo?.lastFullChargeAt?.let { fmtDateTime(it) } ?: "系统未记录"}"
             }
             Text(
                 calLine,
@@ -803,10 +816,10 @@ fun BatteryAppsScreen(
             Spacer(Modifier.height(4.dp))
             val justFullPlugged = caliber == "full" && source?.armed == true && source?.plugged == true
             when {
-                source == null -> LoadingState(text = "加载中…")
+                !loaded -> LoadingState(text = "正在读取系统电池统计…")
                 apps.isEmpty() -> EmptyState(
                     if (justFullPlugged) "刚充满电，暂无自上次充满后的耗电；可切到「上次拔电」查看"
-                    else "暂无应用耗电明细（请确认已授予 Root 且 dumpsys batterystats 可用）"
+                    else "系统暂未返回逐应用耗电明细（请确认无线调试或 Root 通道已连接，且 dumpsys batterystats 可读）"
                 )
                 else -> {
                     val filtered = apps.filter { row ->
@@ -848,8 +861,9 @@ fun BatteryAppsScreen(
                                         val pctLabel = if (row.percentWholeDevice) "占整机" else "占已统计"
                                         val percent = row.totalPercent?.let { " · $pctLabel $it%" } ?: ""
                                         Text("总耗电 $mah$percent", style = tnum(MaterialTheme.typography.labelSmall), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        val fgText = row.fgMs?.let { "屏幕活跃 ${fmtDuration(it)}" } ?: "屏幕活跃 未知"
-                                        val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" } ?: "未知"
+                                        val fgText = row.fgMs?.let { "屏幕活跃 ${fmtDuration(it)}" } ?: "屏幕活跃 系统未提供"
+                                        val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" }
+                                            ?: if (effectiveCaliber != "unplug") "后台明细需切到「自上次拔电」" else "系统未提供"
                                         Text(
                                             "$fgText · 后台 $bgText",
                                             style = tnum(MaterialTheme.typography.labelSmall),
@@ -894,6 +908,10 @@ fun BatteryAppDetailScreen(
         value = runCatching { repo.appPowerUsageCard(now) }.getOrNull()
     }
     val row = display?.rows?.firstOrNull { it.pkg == pkg || pkg in it.groupPkgs }
+    val batteryProfile by produceState<AppProfileRow?>(null, refreshKey, pkg) {
+        value = repo.appProfile(pkg)
+    }
+    val titleLabel = com.usageguard.ui.common.AppLabel.readable(row?.label ?: batteryProfile?.label ?: pkg, pkg)
     val days by produceState<List<BatteryAppDayRow>?>(null, refreshKey, advanced) {
         if (!advanced) {
             value = null
@@ -921,7 +939,7 @@ fun BatteryAppDetailScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
     ) {
-        UsageHeader(onBack = onBack, title = row?.label ?: pkg, subtitle = pkg)
+        UsageHeader(onBack = onBack, title = titleLabel, subtitle = pkg)
         Column {
             if (!advanced) {
                 Spacer(Modifier.height(12.dp))
@@ -931,11 +949,11 @@ fun BatteryAppDetailScreen(
             }
             val calLine = when {
                 fallbackFromFull ->
-                    "刚充满电，暂展示自上次拔电以来累计 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "未知"}"
+                    "刚充满电，暂展示自上次拔电以来累计 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "系统未记录"}"
                 effectiveCaliber == "unplug" ->
-                    "$calLabel 以来 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "未知"}"
+                    "$calLabel 以来 · 上次拔电：${calInfo?.lastUnplugAt?.let { fmtDateTime(it) } ?: "系统未记录"}"
                 else ->
-                    "$calLabel 以来 · 上次充满：${calInfo?.lastFullChargeAt?.let { fmtDateTime(it) } ?: "未知"}"
+                    "$calLabel 以来 · 上次充满：${calInfo?.lastFullChargeAt?.let { fmtDateTime(it) } ?: "系统未记录"}"
             }
             Text(
                 calLine,
@@ -946,7 +964,7 @@ fun BatteryAppDetailScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppIcon(pkg, row?.label ?: pkg, size = 44.dp)
+                        AppIcon(pkg, titleLabel, size = 44.dp)
                         Spacer(Modifier.width(12.dp))
                         Column {
                             val pctLabel = if (row?.percentWholeDevice == false) "占已统计" else "占整机"
@@ -956,7 +974,7 @@ fun BatteryAppDetailScreen(
                                 color = TextMain,
                             )
                             Text(
-                                "$pctLabel ${row?.totalPercent?.let { "$it%" } ?: "—"}",
+                                "$pctLabel ${row?.totalPercent?.let { "$it%" } ?: "系统未计量"}",
                                 style = tnum(MaterialTheme.typography.bodyMedium),
                                 color = TextSub,
                             )
@@ -991,8 +1009,9 @@ fun BatteryAppDetailScreen(
                     Text("近 7 天该应用耗电", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                     Spacer(Modifier.height(4.dp))
                     val list = days
-                    if (list == null || list.isEmpty() || list.none { it.totalMah != null }) {
-                        EmptyState("暂无数据（首次使用需重启应用后次日可见）")
+                    if (display == null) EmptyState("正在读取系统电池统计数据…")
+                    else if (list == null || list.isEmpty() || list.none { it.totalMah != null }) {
+                        EmptyState("暂无历史日数据（系统只保留当前周期累计，逐应用日统计从今日开始采集，后续日期会逐步补齐）")
                     } else {
                         val dLabels = list.map { if (it.dayId == today) "今天" else it.dayId.takeLast(5) }
                         val dValues = list.map { it.totalMah?.toInt() }
@@ -1014,12 +1033,15 @@ fun BatteryAppDetailScreen(
                     Text("活动", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "屏幕活跃时长 ${row?.fgMs?.let { fmtDuration(it) } ?: "未知"}",
+                        "屏幕活跃时长 " + (row?.fgMs?.let { fmtDuration(it) }
+                            ?: if (display == null) "读取中…" else "系统未记录该窗口内的前台活动"),
                         style = tnum(MaterialTheme.typography.bodyMedium),
                         color = TextMain,
                     )
                     Spacer(Modifier.height(2.dp))
-                    val bgText = row?.bgMs?.let { "${fmtDuration(it)}（$calLabel）" } ?: "未知"
+                    val bgText = row?.bgMs?.let { "${fmtDuration(it)}（$calLabel）" }
+                        ?: if (effectiveCaliber != "unplug") "需切到「自上次拔电」口径查看"
+                        else if (display == null) "读取中…" else "系统未提供后台时长"
                     Text("后台时长 $bgText", style = tnum(MaterialTheme.typography.bodyMedium), color = TextSub)
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -1036,11 +1058,11 @@ fun BatteryAppDetailScreen(
                     Spacer(Modifier.height(4.dp))
                     DetailRow("总耗电 mAh", row?.totalMah?.let { "$it mAh" } ?: "未计量")
                     DetailRow("$calLabel mAh", row?.sysTotalMah?.let { "$it mAh" } ?: "未计量")
-                    DetailRow(if (row?.percentWholeDevice == false) "占已统计" else "占整机", row?.sysTotalPercent?.let { "$it%" } ?: "—")
-                    // 系统未提供 WakeLock 数据（如 full 跨周期或系统不输出）时收起，避免永远显示两行「未知」
+                    DetailRow(if (row?.percentWholeDevice == false) "占已统计" else "占整机", row?.sysTotalPercent?.let { "$it%" } ?: "系统未计量")
+                    // 系统未提供 WakeLock 数据（如 full 跨周期或系统不输出）时收起，避免永远显示两行占位
                     if (row?.wakeLockCount != null || row?.wakeLockMs != null) {
-                        DetailRow("WakeLock 次数", row?.wakeLockCount?.toString() ?: "未知")
-                        DetailRow("WakeLock 时长", row?.wakeLockMs?.let { fmtDuration(it) } ?: "未知（$calLabel）")
+                        DetailRow("WakeLock 次数", row?.wakeLockCount?.toString() ?: "系统未提供")
+                        DetailRow("WakeLock 时长", row?.wakeLockMs?.let { fmtDuration(it) } ?: "系统未提供")
                     }
                 }
             }
@@ -1222,7 +1244,7 @@ private fun plugText(charging: Boolean?, plugType: Int?): String = when {
         else -> ""
     }
     charging == false -> "未充电"
-    else -> "未知"
+    else -> "状态读取中…"
 }
 
 private fun fmtDateTime(ts: Long, now: Long = System.currentTimeMillis()): String {

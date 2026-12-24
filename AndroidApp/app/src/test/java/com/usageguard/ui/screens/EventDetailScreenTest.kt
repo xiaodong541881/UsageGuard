@@ -60,8 +60,8 @@ class EventDetailScreenTest {
         composeRule.onAllNodesWithText("com.tencent.mm").assertCountEquals(2)
         composeRule.onNodeWithText("10123").assertExists()
         composeRule.onNodeWithText("已启用").assertExists()
-        // 屏幕状态未按事件采集 → 如实「未知」
-        composeRule.onAllNodesWithText("未知").onFirst().assertExists()
+        // 屏幕状态按系统 UsageEvents 真实推导；测试环境无系统事件时如实显示「系统未保留该时段屏幕记录」
+        composeRule.onAllNodesWithText("系统未", substring = true).onFirst().assertExists()
     }
 
     @Test

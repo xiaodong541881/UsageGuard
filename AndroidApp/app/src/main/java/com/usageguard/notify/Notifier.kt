@@ -22,6 +22,7 @@ object Notifier {
     const val ID_MONITOR = 7301
     const val ID_ALERT = 7302
     const val ID_UPDATE = 7303
+    const val ID_USAGE_LIMIT = 7400
     const val ACTION_STOP = "com.usageguard.action.STOP_MONITOR"
     const val ACTION_OPEN_UPDATE_INSTALL = "com.usageguard.action.OPEN_UPDATE_INSTALL"
 
@@ -94,6 +95,32 @@ object Notifier {
         runCatching {
             NotificationManagerCompat.from(context).notify(
                 (ID_ALERT + (pkgLabel.hashCode() % 90)).coerceAtLeast(ID_ALERT),
+                n,
+            )
+        }
+    }
+
+    /** 应用使用时长超过设定上限的提醒（只提醒，不强制拦截应用）。 */
+    @SuppressLint("MissingPermission")
+    fun postUsageLimitAlert(context: Context, pkgLabel: String, detail: String) {
+        if (!canNotify(context)) return
+        val open = PendingIntent.getActivity(
+            context, 5,
+            context.packageManager.getLaunchIntentForPackage(context.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("使用时长超限：$pkgLabel")
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(
+                ID_USAGE_LIMIT + (kotlin.math.abs(pkgLabel.hashCode()) % 90),
                 n,
             )
         }

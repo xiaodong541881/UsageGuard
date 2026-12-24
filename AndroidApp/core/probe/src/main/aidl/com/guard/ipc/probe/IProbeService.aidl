@@ -1,103 +1,118 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.guard.ipc.probe;
 
 import android.os.ParcelFileDescriptor;
 
-/** Shell-identity monitor. Every method except protocolVersion accepts only the owning app. */
+/**
+ * Shell-side collection service. Apart from protocolVersion(), every entry point is reserved for
+ * the single app that owns this monitor instance.
+ */
 interface IProbeService {
+    /** Version of this local IPC contract. */
     int protocolVersion();
-    /** The monitor re-offers itself after this token dies and the app process starts again. */
+
+    /** Lets a newly started app process re-establish ownership after the previous token died. */
     void attach(IBinder token);
-    /** JSON {"ops":[...],"calls":{...},"network":{...},"spool":{"limitMb":n}}. Kept across monitor restarts. */
-    void configure(String config);
+
     /**
-     * JSON {"epoch":n,"events":[...],"last":seq,"first":seq,"more":bool}. A cursor
-     * acknowledges events only in the same spool epoch.
+     * Applies a JSON configuration: {"ops":[...],"calls":{...},"network":{...},"spool":{"limitMb":n}}.
+     * The monitor keeps it across process restarts.
+     */
+    void configure(String config);
+
+    /**
+     * Reads spooled events as JSON {"epoch":n,"events":[...],"last":seq,"first":seq,"more":bool}.
+     * A cursor may acknowledge events only inside the same spool epoch.
      */
     String readEvents(long epoch, long afterSeq, int max);
+
     /**
-     * The system's per-access record (the one behind its privacy dashboard; a few kinds of data, kept
-     * about a week), at or after fromTime. Offset zero reads a snapshot; the returned next index
-     * continues that same snapshot when more is true. JSON {"events":[...],"next":n,"more":bool}.
+     * Reads the system's per-access records at or after fromTime as JSON
+     * {"events":[...],"next":n,"more":bool}. Offset zero starts a fresh snapshot; a non-zero next
+     * continues the same snapshot when more is true.
      */
     String readDiscreteHistory(long fromTime, int offset, int max);
+
     /**
-     * The system's long-term access counts for the operations being watched: its time slots that ended
-     * after sinceTime, newest first, skipping the first skip and returning at most max. JSON array of
-     * {"from","to","ops":[{"uid","pkg","op","fg","bg","fgRejected","bgRejected","durationMs"}]}.
+     * Reads long-term access counts for configured operations as a newest-first JSON array of
+     * {"from","to","ops":[{"uid","pkg","op","fg","bg","fgRejected","bgRejected","durationMs"}]},
+     * covering time slots that ended after sinceTime, skipping skip entries and returning at most max.
      */
     String readHistoricalOps(long sinceTime, int skip, int max);
-    /** The monitor's own resource use. Returns JSON. */
+
+    /** Reports the monitor's own resource usage as JSON. */
     String footprint();
+
     /**
-     * For a problem report: JSON {"uid","pid","context" (its SELinux context),"uptimeMs","log" (the end
-     * of its own log: collectors started or refused, exits)}. Holds no recorded events.
+     * Returns problem-report details as JSON {"uid","pid","context","uptimeMs","log"}: SELinux
+     * context, uptime, and the tail of the monitor log (collector starts, refusals, exits). No
+     * recorded events are included.
      */
     String diagnostics();
-    /** Stops the collectors, writes their remaining events, and returns true if trace records were lost. */
+
+    /** Stops collection, writes remaining events, and reports whether trace records were lost. */
     boolean finishRecording();
+
     void shutdown();
+
     /**
-     * Only remove accepts resetUpdates (device-wide rollback before per-user removal, requires keepData=false).
-     * RESET_ONLY indicates a verified rollback with the app still installed. VENDOR_BLOCKED requires explicit evidence.
-     * Changes a package for the calling user: action "disable", "enable", "suspend", "unsuspend", "uninstall"
-     * (removes it and its data for this user; other users keep theirs), "remove" (a preinstalled app, for this user only), "restore"
-     * (brings a removed preinstalled app back) or "reinstall" (installs the APKs the app backed up
-     * under its external files, backups/<packageName>/). Returns JSON {"ok":bool,"output":text}.
-     * "failure", when known, is "PERMISSION_DENIED", "NOT_APPLIED" (the observed state differs from
-     * the requested state), or "UNVERIFIED" (the state could not be read after the command).
-     * "running", when available after a verified disable or removal, reports the observed process state.
-     * For disable and enable, "path" lists the attempted shell command and, when used, framework Binder.
+     * Changes one package for the calling user. Actions: disable, enable, suspend, unsuspend,
+     * uninstall (removes app and data for this user), remove (preinstalled app for this user),
+     * restore, or reinstall (from backups/<packageName>/ under the app's external files).
+     * Only remove accepts resetUpdates (rollback first, requires keepData=false).
+     * Returns JSON {"ok":bool,"output":text}; optional "failure" is PERMISSION_DENIED,
+     * NOT_APPLIED, UNVERIFIED, RESET_ONLY, POLICY_BLOCKED or VENDOR_BLOCKED as applicable, and
+     * "running" may report the observed process state after a disable or removal.
      */
     String managePackage(String action, String packageName, long backedUpVersion, boolean keepData, boolean resetUpdates);
-    /** Installation identity and base/split sizes of a third-party app owned by the calling user. */
+
+    /** Returns installation identity, base and split APK sizes for a third-party app owned by the caller. */
     String packageApks(String packageName, int uid);
-    /** A read-only stream for one APK from the same installation. No paths supplied by the caller. */
+
+    /** Opens a read-only stream for one APK of the same installation; paths come only from package identity. */
     ParcelFileDescriptor openPackageApk(String packageName, int uid, int index, String token);
+
     /**
-     * Every package for the calling user as the shell sees it, which some phones hide from apps.
-     * JSON with packages, packagesComplete, and modules when the APEX list could be read.
-     * Each package has its name, UID, installation and suspension state, and available metadata.
+     * Lists every package for the calling user as shell sees it, including ones hidden from apps,
+     * as JSON with packages, packagesComplete, and modules (when APEX could be read).
      */
     String listPackages();
-    /**
-     * The apps the system has bound as its location providers, from its location dump. JSON array of
-     * {"name":provider,"uid":n,"pkg":name}.
-     */
+
+    /** Returns JSON array [{"name":provider,"uid":n,"pkg":name}] from the system location dump. */
     String locationProviders();
+
     /**
-     * Reads or changes a single installed app's access. Returns verified state and operation results.
-     * [expert] lets through changes that reach past the one app; the result names each in "warn".
-     * Permission changes, including "denyAll" and "restoreAll", require the exact comma-separated names shown to the user.
+     * Reads or changes one installed app's access. [expert] permits changes affecting more than the
+     * named app and reports each in "warn". Permission changes, including denyAll and restoreAll,
+     * require the exact comma-separated permission names shown to the user.
      */
     String appAccess(String packageName, int uid, String action, String permission, boolean expert);
-    /** JSON array of the app's recorded network restrictions for the calling user. */
+
+    /** Returns the app's recorded network restrictions for the calling user as a JSON array. */
     String ownedNetworkRules();
+
     /**
-     * A package's state for the calling user, read back after a change made outside the monitor (as
-     * root). JSON {"installed":bool,"enabled":n,"suspended":bool}, plus "running" when asked for and
-     * known; {} when the state could not be read.
+     * Reads one package's state for the calling user after an external change, as JSON
+     * {"installed":bool,"enabled":n,"suspended":bool}, optionally with "running"; {} if unreadable.
      */
     String packageState(String packageName, boolean checkRunning);
+
     /**
-     * Changes made through appAccess that are still in effect, each read back: JSON array of
-     * {"pkg","uid","installedAt","permissions"?:[names],"ops"?:[ops],"bucket"?:true,"battery"?:true}.
+     * Lists changes made through appAccess that remain in effect, each read back, as JSON array of
+     * {"pkg","uid","installedAt","permissions"?:[name],"ops"?:[op],"bucket"?:true,"battery"?:true}.
      */
     String ownedChanges();
+
     /**
-     * Which apps hold special access for the calling user. ops is a comma-separated list of app ops.
-     * JSON {"ops":{op:[pkg set to allow]},"opsOff":{op:[pkg set to ignore or deny]},"batteryUser":[pkg],"batterySystem":[pkg],"accessibility":[pkg],"listeners":[pkg],
-     * "fixed":{pkg:[permission fixed by the system or a policy]},"role":{pkg:[permission granted with a role]}};
-     * a list that could not be read is left out.
+     * Reports special access held by apps for the calling user. ops is a comma-separated list of
+     * app ops. Returns JSON with ops, opsOff, batteryUser, batterySystem, accessibility, listeners,
+     * fixed, and role; unreadable lists are omitted.
      */
     String capabilities(String ops);
+
     /**
-     * Requested and granted permissions of the named packages (comma-separated) for the calling user,
-     * as the monitor sees them: for apps some phones hide from the app itself. Only the permissions named
-     * in [permissions] (comma-separated) are listed. JSON {pkg:{"uid","flags","requested":[name],"granted":[name]}};
-     * a package that could not be read is left out.
+     * Reads requested and granted permissions for comma-separated packages for the calling user,
+     * limited to comma-separated [permissions], as JSON
+     * {pkg:{"uid","flags","requested":[name],"granted":[name]}}; unreadable packages are omitted.
      */
     String packagePermissions(String packages, String permissions);
 }

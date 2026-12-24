@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -44,6 +45,7 @@ import com.usageguard.domain.RiskLevel
 import com.usageguard.monitor.ALL_OPS_SHORT
 import com.usageguard.monitor.MonitorManager
 import com.usageguard.monitor.categoryOpsShort
+import com.usageguard.monitor.opRuntimePermission
 import com.usageguard.monitor.opShortLabel
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.EmptyState
@@ -54,6 +56,7 @@ import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
 import com.usageguard.ui.theme.riskColor
 import com.usageguard.ui.theme.tnum
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 权限管理独立页：一键禁用 / 恢复敏感权限（按行为类别） + 试用 15 分钟。 */
@@ -65,15 +68,47 @@ fun PermManageScreen(
     monitor: MonitorManager? = null,
     refreshKey: Long = 0,
 ) {
-    var mgmtTick by remember { mutableStateOf(0) }
+    var mgmtTick by remember { mutableStateOf(0L) }
     var showTrial by remember { mutableStateOf(false) }
     var trialBusy by remember { mutableStateOf(false) }
+    // 只临时禁用当前已允许的权限，避免试用到期后把从未授权的权限一并放开
     val trialContext = LocalContext.current
+    val probeMonitor = monitor
+    val trialOps by produceState<List<String>>(emptyList(), pkg, probeMonitor, mgmtTick) {
+        val uid = runCatching { trialContext.packageManager.getPackageUid(pkg, 0) }.getOrNull()
+        if (probeMonitor == null || uid == null) return@produceState
+        val requested = requestedManagedOps(trialContext, pkg)
+        val modes = probeMonitor.appOpsQuery(pkg, uid, requested) ?: return@produceState
+        value = requested.filter { modes[it]?.let { m -> m !in DENIED_MODES && m != "default" } == true }
+    }
     val scope = rememberCoroutineScope()
+    // 停留本页时每秒刷新试用剩余时间；-1 表示该应用当前没有试用中的临时禁用。
+    var trialLeftSec by remember(pkg, probeMonitor) { mutableStateOf(-1L) }
+    LaunchedEffect(pkg, probeMonitor) {
+        while (true) {
+            val end = probeMonitor?.activeTrials()?.get(pkg)
+            trialLeftSec = if (end == null) -1L else ((end - System.currentTimeMillis()) / 1000).coerceAtLeast(0L)
+            delay(1_000)
+        }
+    }
+    // 停留在本页时定时刷新：试用到期自动恢复后，卡片与底部试用状态无需退出重进即可更新。
+    LaunchedEffect(pkg, probeMonitor) {
+        while (true) {
+            delay(5_000)
+            mgmtTick++
+        }
+    }
+    // 只管理该应用实际声明申请的权限对应 AppOps：部分 ROM 会给未申请的运行时权限
+    // 写入 UID 级 ignore（默认拒绝），若不按声明过滤会误报为“部分禁用/已禁用”。
+    val relevantOps = remember(pkg) { requestedManagedOps(trialContext, pkg) }
     val bundle by androidx.compose.runtime.produceState<com.usageguard.data.repo.AppDetail?>(null, pkg, refreshKey) {
         value = repo.detail(pkg, com.usageguard.util.Range.TODAY)
     }
-    val label = bundle?.label ?: pkg
+    // 没有今日记录的应用 detail 为 null，标题需要回退到应用档案里的真实应用名。
+    val profile by androidx.compose.runtime.produceState<com.usageguard.data.repo.AppProfileRow?>(null, pkg) {
+        value = repo.appProfile(pkg)
+    }
+    val label = com.usageguard.ui.common.AppLabel.readable(bundle?.label ?: profile?.label ?: pkg, pkg)
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -96,7 +131,7 @@ fun PermManageScreen(
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Text("权限管理", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.height(6.dp))
-            Text("按行为类别一键禁用或恢复敏感权限；试用 15 分钟到期自动恢复。", fontSize = 12.sp, color = TextFaint)
+            Text("按行为类别一键禁用或允许敏感权限；试用 15 分钟到期自动恢复。", fontSize = 12.sp, color = TextFaint)
             Spacer(Modifier.height(12.dp))
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
@@ -106,16 +141,58 @@ fun PermManageScreen(
                             runCatching { trialContext.packageManager.getPackageUid(pkg, 0) }.getOrNull()
                         },
                         monitor = monitor,
+                        refreshKey = mgmtTick,
+                        onChanged = { mgmtTick++ },
                     )
                 }
             }
             Spacer(Modifier.height(12.dp))
             OutlinedButton(
                 onClick = { showTrial = true },
-                enabled = monitor != null && !trialBusy,
+                enabled = monitor != null && !trialBusy && trialOps.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (trialBusy) "正在临时禁用…" else "试用 15 分钟（临时禁用敏感权限）", fontSize = 13.sp)
+                Text(
+                    when {
+                        trialBusy -> "正在临时禁用…"
+                        monitor == null -> "试用 15 分钟（临时禁用敏感权限）"
+                        trialLeftSec >= 0 -> "试用进行中 · 到期自动恢复"
+                        trialOps.isEmpty() -> "暂无可临时禁用的已允许权限"
+                        else -> "试用 15 分钟（临时禁用 ${trialOps.size} 项已允许权限）"
+                    },
+                    fontSize = 13.sp,
+                )
+            }
+            if (trialLeftSec >= 0) {
+                Spacer(Modifier.height(10.dp))
+                Card(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("权限试用中", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Primary)
+                            Text(
+                                if (trialLeftSec > 0) {
+                                    val m = trialLeftSec / 60
+                                    val s = trialLeftSec % 60
+                                    "剩余 %d:%02d 后自动恢复为允许".format(m, s)
+                                } else "试用已到期，正在自动恢复为允许…",
+                                fontSize = 12.sp, color = TextSub
+                            )
+                        }
+                        if (trialLeftSec > 0) {
+                            TextButton(onClick = {
+                                val m = monitor ?: return@TextButton
+                                scope.launch {
+                                    m.trialRestore(pkg)
+                                    mgmtTick++
+                                    Toast.makeText(trialContext, "已立即恢复临时禁用的权限", Toast.LENGTH_SHORT).show()
+                                }
+                            }) { Text("立即恢复", color = Primary) }
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -124,18 +201,20 @@ fun PermManageScreen(
         AlertDialog(
             onDismissRequest = { showTrial = false },
             title = { Text("临时禁用敏感权限？") },
-            text = { Text("将临时禁用该应用的全部敏感权限，到期后自动恢复为允许。") },
+            text = { Text("将临时禁用该应用当前已允许的 ${trialOps.size} 项敏感权限，到期后自动恢复为允许；原本未授权的权限不会变动。") },
             confirmButton = {
                 TextButton(onClick = {
                     showTrial = false
                     val m = monitor ?: return@TextButton
+                    if (trialOps.isEmpty()) return@TextButton
                     trialBusy = true
                     scope.launch {
-                        val ok = m.trialDeny(pkg, ALL_OPS_SHORT, 15)
+                        val ok = m.trialDeny(pkg, trialOps, 15)
                         trialBusy = false
+                        mgmtTick++
                         Toast.makeText(
                             trialContext,
-                            if (ok) "已临时禁用 15 分钟，到期自动恢复" else "部分权限受系统限制，其余已临时禁用 15 分钟",
+                            if (ok) "已临时禁用 ${trialOps.size} 项权限 15 分钟，到期自动恢复" else "部分权限受系统限制，其余已临时禁用 15 分钟",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -150,23 +229,47 @@ fun PermManageScreen(
 
 private val DENIED_MODES = setOf("ignore", "deny", "errored")
 
+/** AppOps 短名对应的声明权限（运行时权限 + 特殊 AppOps 权限）；无对应权限返回 null。 */
+private fun opBackingPermission(op: String): String? = opRuntimePermission(op) ?: when (op) {
+    "GET_USAGE_STATS" -> "android.permission.PACKAGE_USAGE_STATS"
+    else -> null
+}
+
+/** 该应用实际声明申请的受管 AppOps（按 categoryOpsShort 顺序，去重）。 */
+private fun requestedManagedOps(context: android.content.Context, pkg: String): List<String> {
+    val requested = runCatching {
+        context.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.toSet()
+    }.getOrNull() ?: emptySet()
+    if (requested.isEmpty()) return emptyList()
+    return categoryOpsShort.values.flatten().distinct().filter { op ->
+        val perm = opBackingPermission(op)
+        perm != null && perm in requested
+    }
+}
+
 /** 按行为类别的权限状态卡（原详情页组件迁入）：查询 → 类别状态 → 展开明细 → 禁用/恢复。 */
 @Composable
-fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?) {
+fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?, refreshKey: Long = 0, onChanged: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val relevantOps = remember(pkg) { requestedManagedOps(context, pkg) }
+    val relevantCategories = remember(relevantOps) {
+        categoryOpsShort.mapValues { (_, ops) -> ops.filter { it in relevantOps } }
+            .filterValues { it.isNotEmpty() }
+    }
     var states by remember(pkg, monitor, uid) { mutableStateOf<Map<String, String>?>(null) }
     var loading by remember { mutableStateOf<String?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() {
         states = if (monitor == null || uid == null) null
-        else monitor.appOpsQuery(pkg, uid, ALL_OPS_SHORT)
+        else monitor.appOpsQuery(pkg, uid, relevantOps)
     }
 
     suspend fun apply(cat: String, deny: Boolean) {
         val m = monitor ?: return
-        val ops = categoryOpsShort.getValue(cat)
+        val ops = relevantCategories[cat] ?: return
         var failed = false
         for (op in ops) {
             val cur = states?.get(op) ?: continue
@@ -175,6 +278,7 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?) {
             if (!m.appOpsSet(pkg, uid!!, op, deny)) failed = true
         }
         load()
+        onChanged()
         if (failed) {
             Toast.makeText(context, "部分权限受系统限制，无法修改", Toast.LENGTH_SHORT).show()
         }
@@ -189,20 +293,22 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?) {
             Toast.makeText(context, "该权限受系统限制，无法修改", Toast.LENGTH_SHORT).show()
         }
         load()
+        onChanged()
     }
 
-    LaunchedEffect(pkg, monitor, uid) { load() }
+    LaunchedEffect(pkg, monitor, uid, refreshKey) { load() }
 
     when {
         monitor == null || uid == null -> EmptyState(text = "请先开启监控后管理权限")
+        relevantOps.isEmpty() -> EmptyState(text = "该应用未申请可管理的敏感权限")
         states == null -> LoadingState(text = "正在查询权限状态…")
         else -> Column {
-            categoryOpsShort.forEach { (cat, ops) ->
+            relevantCategories.forEach { (cat, ops) ->
                 val deniedCount = ops.count { (states!![it] ?: "default") in DENIED_MODES }
                 val statusText = when {
                     deniedCount == 0 -> "已允许"
-                    deniedCount == ops.size -> "已禁用"
-                    else -> "部分禁用"
+                    deniedCount == ops.size -> "未允许"
+                    else -> "部分允许"
                 }
                 val statusColor = when {
                     deniedCount == 0 -> TextSub
@@ -236,7 +342,7 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?) {
                                 }
                             }
                         ) {
-                            Text(if (deniedCount == 0) "禁用" else "恢复", fontSize = 13.sp)
+                            Text(if (deniedCount == 0) "禁用" else "允许", fontSize = 13.sp)
                         }
                     }
                 }
@@ -251,9 +357,9 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?) {
                         ) {
                             Text(opShortLabel(op), fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f))
                             Text(
-                                if (opDenied) "已禁用" else "允许",
+                                if (opDenied) "未允许" else "已允许",
                                 fontSize = 12.sp,
-                                color = if (opDenied) riskColor(RiskLevel.DANGEROUS) else TextFaint
+                                color = if (opDenied) TextSub else TextFaint
                             )
                             TextButton(
                                 onClick = {
@@ -264,7 +370,7 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?) {
                                     }
                                 }
                             ) {
-                                Text(if (opDenied) "恢复" else "禁用", fontSize = 12.sp)
+                                Text(if (opDenied) "允许" else "禁用", fontSize = 12.sp)
                             }
                         }
                     }

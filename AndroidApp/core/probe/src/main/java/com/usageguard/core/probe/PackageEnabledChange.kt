@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import android.os.Build
@@ -12,29 +9,42 @@ internal enum class PackageCommandOutcome { FINISHED, UNAVAILABLE, DENIED, UNKNO
 
 internal data class PackageCommand(val outcome: PackageCommandOutcome, val output: String)
 
-internal data class EnabledChange(val failure: PackageChangeFailure?, val path: String, val output: String, val attempts: String)
+internal data class EnabledChange(
+    val failure: PackageChangeFailure?,
+    val path: String,
+    val output: String,
+    val attempts: String
+)
 
-/** The pre-change state and the readback are for the same installed package and Android user. */
+/** Runs the shell command, verifies the state for the same user, and retries once via binder if safe. */
 internal fun changeEnabledSetting(
     target: Int,
     read: () -> Int?,
     command: () -> PackageCommand,
     binder: () -> PackageCommand
 ): EnabledChange {
-    val before = read()
+    val initial = read()
     val first = command()
-    val after = read()
-    val failure = enabledFailure(first, after, target)
-    val primary = "pm=${first.outcome}/${failure?.name ?: "VERIFIED"}"
-    val canRetry = (first.outcome == PackageCommandOutcome.UNAVAILABLE && (before == null || after == before)) ||
-        (first.outcome == PackageCommandOutcome.FINISHED && before != null && after == before)
-    if (failure == null || !canRetry || after == null) return EnabledChange(failure, "pm", first.output, primary)
+    val observed = read()
+    val firstFailure = enabledFailure(first, observed, target)
+    val summary = "pm=${first.outcome}/${firstFailure?.name ?: "VERIFIED"}"
+    val unchanged = observed == initial
+    val retryWithBinder =
+        (first.outcome == PackageCommandOutcome.UNAVAILABLE && (initial == null || unchanged)) ||
+            (first.outcome == PackageCommandOutcome.FINISHED && initial != null && unchanged)
+    if (firstFailure == null || !retryWithBinder || observed == null) {
+        return EnabledChange(firstFailure, "pm", first.output, summary)
+    }
 
     val second = binder()
-    val verified = if (second.outcome == PackageCommandOutcome.UNAVAILABLE) after else read()
-    val finalFailure = enabledFailure(second, verified, target)
-    return EnabledChange(finalFailure, "pm,binder", "pm: ${first.output}\nbinder: ${second.output}",
-        "$primary binder=${second.outcome}/${finalFailure?.name ?: "VERIFIED"}")
+    val finalState = if (second.outcome == PackageCommandOutcome.UNAVAILABLE) observed else read()
+    val finalFailure = enabledFailure(second, finalState, target)
+    return EnabledChange(
+        failure = finalFailure,
+        path = "pm,binder",
+        output = "pm: ${first.output}\nbinder: ${second.output}",
+        attempts = "$summary binder=${second.outcome}/${finalFailure?.name ?: "VERIFIED"}"
+    )
 }
 
 private fun enabledFailure(command: PackageCommand, state: Int?, target: Int): PackageChangeFailure? = when {
@@ -47,73 +57,79 @@ private fun enabledFailure(command: PackageCommand, state: Int?, target: Int): P
 /** A package name filter also matches longer names. Only the exact active user entry counts. */
 internal fun EnabledChange.confirmDisabled(pkg: String, disabledPackages: () -> String?): EnabledChange {
     if (failure != null) return this
-    val listed = disabledPackages()?.lineSequence()?.any { it.trim() == "package:$pkg" } == true
-    return if (listed) this else copy(failure = PackageChangeFailure.UNVERIFIED,
-        attempts = "$attempts disabledList=UNVERIFIED")
+    val exactEntry = disabledPackages()?.lineSequence()?.any { it.trim() == "package:$pkg" } == true
+    if (exactEntry) return this
+    return copy(
+        failure = PackageChangeFailure.UNVERIFIED,
+        attempts = "$attempts disabledList=UNVERIFIED"
+    )
 }
 
-/** Uses the framework proxy for this OS version. The caller already runs as Android shell. */
+/** Talks to the package service through the framework proxy for this OS version. */
 internal object PackageEnabledBinder {
     class Service(val remote: Any, val type: Class<*>) {
         fun method(name: String, vararg parameters: Class<*>): Method = type.getMethod(name, *parameters)
     }
 
     fun connect(): Service {
-        val serviceManager = Class.forName("android.os.ServiceManager")
-        val binder = serviceManager.getMethod("getService", String::class.java).invoke(null, "package") as IBinder
+        val binder = Class.forName("android.os.ServiceManager")
+            .getMethod("getService", String::class.java)
+            .invoke(null, "package") as IBinder
         check(binder.isBinderAlive) { "Package service is unavailable" }
         val stub = Class.forName("android.content.pm.IPackageManager\$Stub")
-        val remote = checkNotNull(stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder))
-        return Service(remote, Class.forName("android.content.pm.IPackageManager"))
+        val proxy = checkNotNull(stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder))
+        return Service(proxy, Class.forName("android.content.pm.IPackageManager"))
     }
 
     fun read(pkg: String, user: Int): Int? = runCatching {
         val service = connect()
-        val name = String::class.java
-        val number = Int::class.javaPrimitiveType!!
-        val installed = try {
-            service.method("getApplicationInfo", name, Long::class.javaPrimitiveType!!, number)
+        val nameType = String::class.java
+        val intType = Int::class.javaPrimitiveType!!
+        val appInfo = try {
+            service.method("getApplicationInfo", nameType, Long::class.javaPrimitiveType!!, intType)
                 .invoke(service.remote, pkg, 0L, user)
         } catch (_: NoSuchMethodException) {
-            service.method("getApplicationInfo", name, number, number).invoke(service.remote, pkg, 0, user)
+            service.method("getApplicationInfo", nameType, intType, intType)
+                .invoke(service.remote, pkg, 0, user)
         }
-        if (installed != null) service.method("getApplicationEnabledSetting", name, number)
-            .invoke(service.remote, pkg, user) as Int else null
+        if (appInfo == null) null
+        else service.method("getApplicationEnabledSetting", nameType, intType)
+            .invoke(service.remote, pkg, user) as Int
     }.getOrNull()
 
-    private class Request(val service: Service, val method: Method, val args: Array<Any>)
+    private class Invocation(val service: Service, val method: Method, val arguments: Array<Any>)
 
     fun write(pkg: String, user: Int, target: Int): PackageCommand {
-        val number = Int::class.javaPrimitiveType!!
-        val name = String::class.java
-        val request = try {
+        val intType = Int::class.javaPrimitiveType!!
+        val nameType = String::class.java
+        val call = try {
             val service = connect()
-            // pm already called setApplicationEnabledSetting. On Android 13+ send one package
-            // through the list API instead. The String constructor targets the entire application.
+            // `pm` already attempted the simple call. On Android 13+ use the list API instead;
+            // the String constructor applies to the whole application.
             if (Build.VERSION.SDK_INT >= 33) {
                 val type = Class.forName("android.content.pm.PackageManager\$ComponentEnabledSetting")
-                val setting = type.getConstructor(name, number, number).newInstance(pkg, target, 0)
-                val method = service.method("setComponentEnabledSettings", List::class.java, number, name)
-                Request(service, method, arrayOf(listOf(setting), user, "com.android.shell"))
+                val setting = type.getConstructor(nameType, intType, intType).newInstance(pkg, target, 0)
+                val method = service.method("setComponentEnabledSettings", List::class.java, intType, nameType)
+                Invocation(service, method, arrayOf(listOf(setting), user, "com.android.shell"))
             } else {
-                val method = service.method("setApplicationEnabledSetting", name, number, number, number, name)
-                Request(service, method, arrayOf(pkg, target, 0, user, "com.android.shell"))
+                val method = service.method("setApplicationEnabledSetting", nameType, intType, intType, intType, nameType)
+                Invocation(service, method, arrayOf(pkg, target, 0, user, "com.android.shell"))
             }
         } catch (error: Exception) {
-            return commandFailure(error, PackageCommandOutcome.UNAVAILABLE)
+            return failedCommand(error, PackageCommandOutcome.UNAVAILABLE)
         }
         return try {
-            request.method.invoke(request.service.remote, *request.args)
+            call.method.invoke(call.service.remote, *call.arguments)
             PackageCommand(PackageCommandOutcome.FINISHED, "Package manager returned")
         } catch (error: InvocationTargetException) {
-            commandFailure(error.targetException, PackageCommandOutcome.UNKNOWN)
+            failedCommand(error.targetException, PackageCommandOutcome.UNKNOWN)
         } catch (error: Exception) {
-            commandFailure(error, PackageCommandOutcome.UNAVAILABLE)
+            failedCommand(error, PackageCommandOutcome.UNAVAILABLE)
         }
     }
 
-    private fun commandFailure(error: Throwable, outcome: PackageCommandOutcome) = PackageCommand(
-        if (error is SecurityException) PackageCommandOutcome.DENIED else outcome,
-        error.toString()
-    )
+    private fun failedCommand(error: Throwable, fallback: PackageCommandOutcome): PackageCommand {
+        val outcome = if (error is SecurityException) PackageCommandOutcome.DENIED else fallback
+        return PackageCommand(outcome, error.toString())
+    }
 }

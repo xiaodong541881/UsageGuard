@@ -41,7 +41,7 @@ class BatteryHomeScreenTest {
         compose.onNodeWithText("78%").assertIsDisplayed()
         compose.onAllNodesWithText("充电中（交流）", substring = true).onFirst().assertIsDisplayed()
         compose.onNodeWithText("每日耗电").assertIsDisplayed()
-        compose.onNodeWithText("上次充满时间 未知", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("上次充满时间 系统未记录完整充电时刻", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -60,7 +60,7 @@ class BatteryHomeScreenTest {
     fun rendersBatteryHealthCardFromMock() {
         setContent()
         compose.onNodeWithText("91%").assertIsDisplayed()
-        compose.onNodeWithText("循环 42 次").assertIsDisplayed()
+        compose.onNodeWithText("循环次数 42 次").assertIsDisplayed()
         compose.onNodeWithText("状态良好").assertIsDisplayed()
         compose.onNodeWithText("温度 31.5℃ · 电压 4.12 V").assertIsDisplayed()
         compose.onNodeWithText("设计容量 4500 mAh · 当前满充 4120 mAh").assertIsDisplayed()

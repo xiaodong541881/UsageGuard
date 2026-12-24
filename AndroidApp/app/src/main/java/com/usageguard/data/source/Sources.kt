@@ -7,6 +7,7 @@ import com.usageguard.data.db.AppDailyUsage
 import com.usageguard.domain.UsageEvent
 import com.usageguard.domain.UsageEventType
 import com.usageguard.domain.foregroundSessions
+import com.usageguard.monitor.opShortLabel
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -131,7 +132,14 @@ object AppOpsParser {
             "READ_WIFI_INFO" -> "Wi-Fi 信息"
             "LOCATION_UPDATE" -> "定位更新"
             "REQUEST_INSTALL_PACKAGES" -> "安装未知应用"
-            else -> short
+            "VENDOR:MIUIOP" -> "系统扩展操作"
+            else -> if (short.startsWith("VENDOR:")) {
+                "系统扩展操作（$short）"
+            } else {
+                // 其余 AppOps（保持唤醒 / 访问本地网络 / 启动前台服务 / 通知监听等）复用统一中文标签表，避免导出与页面露出原始英文 OP 名
+                val label = opShortLabel(short)
+                if (label != "其他权限") label else short
+            }
         }
     }
 }

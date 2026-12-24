@@ -1,14 +1,10 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import org.json.JSONObject
 
 /**
- * Follows process starts in the system event log, including what started each process
- * (activity, service, broadcast, provider...). The read blocks inside logcat, so it costs
- * nothing while nothing happens.
+ * Tails the system event log for process starts, including the reason and launching component.
+ * Reading blocks inside logcat, so the thread stays idle until an event arrives.
  */
 internal class EventLogWatcher(
     private val spool: EventSpool,
@@ -18,55 +14,65 @@ internal class EventLogWatcher(
     private val onOwnStart: () -> Unit
 ) : Thread("event-log-watch") {
     init { isDaemon = true }
-    @Volatile private var finishing = false
-    @Volatile private var child: Process? = null
+
+    @Volatile private var stopping = false
+    @Volatile private var activeProcess: Process? = null
 
     // "1794279187.669  639  677 I am_proc_start: [0,3599,10150,com.example,service,{com.example/.Sync}]"
-    private val procStart = Regex("^\\s*(\\d+)\\.(\\d{3})\\s.*am_proc_start: \\[(\\d+),(\\d+),(\\d+),([^,]+),([^,]*),(.*)]\\s*$")
+    private val procStartLine = Regex("^\\s*(\\d+)\\.(\\d{3})\\s.*am_proc_start: \\[(\\d+),(\\d+),(\\d+),([^,]+),([^,]*),(.*)]\\s*$")
 
     override fun run() {
-        while (!finishing) {
-            runCatching {
-                val process = ProcessBuilder(COMMAND).redirectErrorStream(true).start()
-                child = process
-                register(process)
+        while (!stopping) {
+            try {
+                val logcat = ProcessBuilder(COMMAND).redirectErrorStream(true).start()
+                activeProcess = logcat
+                register(logcat)
                 try {
-                    if (!finishing) process.inputStream.bufferedReader().useLines { lines -> lines.forEach(::handle) }
+                    if (!stopping) {
+                        logcat.inputStream.bufferedReader().useLines { lines -> lines.forEach(::consume) }
+                    }
                 } finally {
-                    child = null
-                    unregister(process)
-                    process.destroy()
+                    activeProcess = null
+                    unregister(logcat)
+                    logcat.destroy()
                 }
-            }.onFailure { if (!finishing) ProbeMain.log("event log watch failed: ${it.javaClass.simpleName}") }
-            if (!finishing) try {
-                sleep(30_000)
-            } catch (_: InterruptedException) {
-                return
+            } catch (error: Throwable) {
+                if (!stopping) ProbeMain.log("event log watch failed: ${error.javaClass.simpleName}")
+            }
+            if (!stopping) {
+                try {
+                    sleep(30_000)
+                } catch (_: InterruptedException) {
+                    return
+                }
             }
         }
     }
 
     fun finishRecording() {
-        finishing = true
-        child?.destroy()
+        stopping = true
+        activeProcess?.destroy()
         interrupt()
         join(5_000L)
         check(!isAlive) { "Event log could not be drained" }
     }
 
-    private fun handle(line: String) {
-        val m = procStart.find(line) ?: return
-        val processName = m.groupValues[6]
+    private fun consume(line: String) {
+        val groups = procStartLine.find(line)?.groupValues ?: return
+        val processName = groups[6]
         if (processName == ownPackage) onOwnStart()
-        runCatching {
-            spool.append(JSONObject()
+        try {
+            val event = JSONObject()
                 .put("kind", "proc_start")
-                .put("t", m.groupValues[1].toLong() * 1000 + m.groupValues[2].toLong())
-                .put("pid", m.groupValues[4].toInt())
-                .put("uid", m.groupValues[5].toInt())
+                .put("t", groups[1].toLong() * 1000 + groups[2].toLong())
+                .put("pid", groups[4].toInt())
+                .put("uid", groups[5].toInt())
                 .put("process", processName)
-                .put("reason", m.groupValues[7])
-                .put("component", m.groupValues[8].trim('{', '}')))
+                .put("reason", groups[7])
+                .put("component", groups[8].trim('{', '}'))
+            spool.append(event)
+        } catch (_: Throwable) {
+            // A malformed or unwritable event must not stop the log tail.
         }
     }
 

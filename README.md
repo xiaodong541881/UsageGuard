@@ -6,8 +6,8 @@
 
 ## 下载安装
 
-- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.11.0 文件名：`UsageGuard-v1.11.0-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.11.0/UsageGuard-v1.11.0-release.apk)）
-- **测试版 APK**：[v1.11.1-beta.1 预发布](https://github.com/xiaodong541881/UsageGuard/releases/tag/v1.11.1-beta.1)（文件名：`UsageGuard-v1.11.1-beta.1-release.apk`；测试版需手动下载安装，不会通过应用内自动检查推送）
+- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v2.0.0 文件名：`UsageGuard-v2.0.0-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v2.0.0/UsageGuard-v2.0.0-release.apk)）
+- **建议更新**：v2.0.0 为自研底层架构升级，采集与连接更稳定，并修复多项稳定性与数据准确性问题，强烈建议所有用户更新到此版本
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备
 - 不需要 Google 移动服务（GMS）；除检查/下载更新外，其余功能不依赖联网
 - 安装后首次打开可在「基础模式 / 高级模式」中选择：基础模式只需授予「使用情况访问」，无需 Root 即可记录屏幕使用时长、应用列表与电量统计；高级模式按需再开启高级采集

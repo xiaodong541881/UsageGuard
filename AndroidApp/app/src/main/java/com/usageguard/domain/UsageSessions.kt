@@ -1,7 +1,7 @@
 package com.usageguard.domain
 
 /** 前台使用事件类型（与 Android UsageEvents 解耦，纯逻辑可单测）。 */
-enum class UsageEventType { RESUMED, PAUSED }
+enum class UsageEventType { RESUMED, PAUSED, SCREEN_OFF }
 
 /** 一条前台活动事件。 */
 data class UsageEvent(val ts: Long, val pkg: String, val type: UsageEventType)
@@ -43,6 +43,8 @@ fun foregroundSessions(events: List<UsageEvent>, endMs: Long): List<ForegroundSe
             UsageEventType.PAUSED -> {
                 if (topPkg == ev.pkg) close(ev.ts)
             }
+            // 熄屏/锁屏/关机：系统不会为当前前台应用补发 PAUSED，必须主动结束当前会话
+            UsageEventType.SCREEN_OFF -> close(ev.ts)
         }
     }
     if (topPkg != null) close(endMs)

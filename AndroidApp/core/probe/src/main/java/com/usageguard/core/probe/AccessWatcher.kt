@@ -1,6 +1,3 @@
-// SPDX-FileCopyrightText: 2026 ybblab
-// SPDX-License-Identifier: Apache-2.0
-
 package com.usageguard.core.probe
 
 import android.app.AppOpsManager
@@ -9,282 +6,371 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.HandlerThread
 import org.json.JSONObject
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Receives the access events AppOps already reports to watchers. Repeated identical accesses
- * within [WINDOW_MS] are folded into one record with a count, so a chatty caller costs one line
- * a minute. Nothing here changes how the system or the caller behaves.
- *
- * When a listener cannot observe other apps, its events come from reading AppOps every
- * [POLL_MS] instead ([AccessPolls]). Android 11's shell lacks WATCH_APPOPS and needs both reads.
+ * Turns the notifications AppOps already delivers into spool entries. Identical accesses arriving
+ * within a short window collapse into one counted record. If the process may not watch other apps'
+ * operations, the same streams are rebuilt by sampling AppOps periodically instead.
  */
-internal class AccessWatcher(context: Context, private val spool: EventSpool, private val states: UidStates) {
-    private val thread = HandlerThread("access-watch").apply { start() }
-    private val handler = Handler(thread.looper)
-    private val executor = Executor { handler.post(it) }
-    private val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-    private val buckets = LinkedHashMap<NotedKey, ObservationBucket>()
-    private var listeners: List<Any> = emptyList()
-    private var finishing = false
-    private val watchesOthers =
-        context.checkSelfPermission(WATCH_APPOPS) == PackageManager.PERMISSION_GRANTED
-    private var polledOps: Array<String> = emptyArray()
-    private var polls: AccessPolls? = null
-    private var projectionOp: String? = null
-    private var projection = ProjectionPoll()
-    private val getPackagesForOpsMethod by lazy {
+internal class AccessWatcher(
+    context: Context,
+    private val spool: EventSpool,
+    private val states: UidStates
+) {
+    private val worker = HandlerThread("access-watch").apply { start() }
+    private val handler = Handler(worker.looper)
+    private val handlerExecutor = Executor { command -> handler.post(command) }
+    private val manager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+    private val pending = LinkedHashMap<NotedKey, ObservationBucket>()
+    private var activeListeners: List<Any> = emptyList()
+    private var closed = false
+    private val canWatchOthers =
+        context.checkSelfPermission(PERMISSION_WATCH_APPOPS) == PackageManager.PERMISSION_GRANTED
+    private var sampledOps: Array<String> = emptyArray()
+    private var sampler: AccessPolls? = null
+    private var projectionToWatch: String? = null
+    private var projectionReader = ProjectionPoll()
+
+    private val packagesForOps by lazy {
         AppOpsManager::class.java.getMethod("getPackagesForOps", Array<String>::class.java)
     }
-    private val strOpToOpMethod by lazy {
+    private val nameToCode by lazy {
         AppOpsManager::class.java.getMethod("strOpToOp", String::class.java)
     }
-    private val opToPublicNameMethod by lazy {
+    private val codeToName by lazy {
         AppOpsManager::class.java.getMethod("opToPublicName", Int::class.javaPrimitiveType)
     }
-    private var packageOpsMethods: Triple<java.lang.reflect.Method, java.lang.reflect.Method, java.lang.reflect.Method>? = null
-    private var opEntryMethods: Pair<java.lang.reflect.Method, java.lang.reflect.Method>? = null
-    private var attributedMethods: Array<java.lang.reflect.Method>? = null
+    private var packageAccessors: Triple<Method, Method, Method>? = null
+    private var opEntryAccessors: Pair<Method, Method>? = null
+    private var attributedAccessors: Array<Method>? = null
 
-    private val pollProjection = object : Runnable {
+    private val projectionTask = object : Runnable {
         override fun run() {
-            val op = projectionOp ?: return
+            val operation = projectionToWatch ?: return
             runCatching {
-                val result = Shell.run(listOf("dumpsys", "-t", "1", "media_projection"), timeoutMs = 2_000)
-                if (result.exitCode == 0 && !result.truncated) {
-                    val now = System.currentTimeMillis()
-                    projection.update(result.output).forEach { (owner, started) ->
-                        active(op, owner.uid, owner.pkg, null, started, now, kind = "projection")
+                val dump = Shell.run(listOf("dumpsys", "-t", "1", "media_projection"), timeoutMs = 2_000)
+                if (dump.exitCode == 0 && !dump.truncated) {
+                    val at = System.currentTimeMillis()
+                    projectionReader.update(dump.output).forEach { (owner, startedAt) ->
+                        emitActive(operation, owner.uid, owner.pkg, null, startedAt, at, kind = "projection")
                     }
                 }
             }.onFailure { ProbeMain.log("projection poll failed: ${it.javaClass.simpleName}") }
-            // A projection may start and stop soon after wake, before another idle poll would run.
-            handler.postDelayed(this, POLL_MS)
+            handler.postDelayed(this, POLL_PERIOD_MS)
         }
     }
-    private val poll = object : Runnable {
+
+    private val samplingTask = object : Runnable {
         override fun run() {
-            val current = polls ?: return
-            runCatching { readSnapshot() }
-                .onSuccess { entries -> current.diff(entries, System.currentTimeMillis()).forEach(::polled) }
+            val current = sampler ?: return
+            runCatching { snapshot() }
+                .onSuccess { entries ->
+                    current.diff(entries, System.currentTimeMillis()).forEach(::emitPolled)
+                }
                 .onFailure { ProbeMain.log("AppOps poll failed: ${it.javaClass.simpleName}: ${it.message}") }
-            handler.postDelayed(this, POLL_MS)
+            handler.postDelayed(this, POLL_PERIOD_MS)
         }
     }
 
     private data class NotedKey(
-        val op: String, val uid: Int, val pkg: String?, val attribution: String?, val flags: Int?, val result: Int
+        val op: String,
+        val uid: Int,
+        val pkg: String?,
+        val attribution: String?,
+        val flags: Int?,
+        val result: Int
     )
 
-    /** Replaces the watched operations; unknown names on this Android version are skipped. */
+    /** Replaces the watched operation set; names unsupported on this release are dropped. */
     fun watch(ops: List<String>) = handler.post {
-        if (finishing) return@post
-        stop()
-        val supported = ops.filter { op -> runCatching { opCode(op) >= 0 }.getOrDefault(false) }
-        if (supported.isEmpty()) return@post
-        val noted = if (watchesOthers) runCatching { watchNoted(supported) }
-            .onFailure { ProbeMain.log("noted watch failed: ${it.cause?.javaClass?.simpleName ?: it.javaClass.simpleName}") }
-            .getOrNull() else null
-        val active = if (watchesOthers) runCatching { watchActive(supported) }
-            .onFailure { ProbeMain.log("active watch failed: ${it.cause?.javaClass?.simpleName ?: it.javaClass.simpleName}") }
-            .getOrNull() else null
-        listeners = listOfNotNull(noted, active)
-        if (noted == null || active == null) {
-            polledOps = supported.toTypedArray()
-            polls = AccessPolls(System.currentTimeMillis(), includeNoted = noted == null, includeActive = active == null)
-            handler.post(poll)
+        if (closed) return@post
+        detach()
+        val usable = ops.filter { name ->
+            runCatching { resolveCode(name) >= 0 }.getOrDefault(false)
         }
-        ProbeMain.log("AppOps ${supported.size} operations: noted=${if (noted == null) "poll" else "watch"}, " +
-            "active=${if (active == null) "poll" else "watch"}")
+        if (usable.isEmpty()) return@post
+        val notedWatcher = if (canWatchOthers) {
+            runCatching { attachNoted(usable) }
+                .onFailure { ProbeMain.log("noted watch failed: ${rootName(it)}") }
+                .getOrNull()
+        } else null
+        val activeWatcher = if (canWatchOthers) {
+            runCatching { attachActive(usable) }
+                .onFailure { ProbeMain.log("active watch failed: ${rootName(it)}") }
+                .getOrNull()
+        } else null
+        activeListeners = listOfNotNull(notedWatcher, activeWatcher)
+        if (notedWatcher == null || activeWatcher == null) {
+            sampledOps = usable.toTypedArray()
+            sampler = AccessPolls(
+                System.currentTimeMillis(),
+                includeNoted = notedWatcher == null,
+                includeActive = activeWatcher == null
+            )
+            handler.post(samplingTask)
+        }
+        ProbeMain.log(
+            "AppOps ${usable.size} operations: noted=${if (notedWatcher == null) "poll" else "watch"}, " +
+                "active=${if (activeWatcher == null) "poll" else "watch"}"
+        )
     }
 
     fun watchProjection(op: String?) = handler.post {
-        if (finishing || projectionOp == op) return@post
-        handler.removeCallbacks(pollProjection)
-        projectionOp = op
-        projection = ProjectionPoll()
-        if (op != null) handler.post(pollProjection)
+        if (closed || projectionToWatch == op) return@post
+        handler.removeCallbacks(projectionTask)
+        projectionToWatch = op
+        projectionReader = ProjectionPoll()
+        if (op != null) handler.post(projectionTask)
     }
 
     fun finishRecording() {
-        val drained = java.util.concurrent.CountDownLatch(1)
-        val result = java.util.concurrent.atomic.AtomicReference<Result<Unit>>()
-        check(handler.post {
-            finishing = true
-            handler.removeCallbacks(pollProjection)
-            result.set(runCatching { stop() })
-            drained.countDown()
-        })
-        check(drained.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "AppOps watcher could not be drained" }
-        result.get().getOrThrow()
+        val drained = CountDownLatch(1)
+        val outcome = AtomicReference<Result<Unit>>()
+        check(
+            handler.post {
+                closed = true
+                handler.removeCallbacks(projectionTask)
+                outcome.set(runCatching { detach() })
+                drained.countDown()
+            }
+        )
+        check(drained.await(5, TimeUnit.SECONDS)) { "AppOps watcher could not be drained" }
+        outcome.get().getOrThrow()
     }
 
-    private fun stop() {
-        handler.removeCallbacks(poll)
-        polls = null
-        flush(force = true)
-        listeners.forEach { listener ->
+    private fun detach() {
+        handler.removeCallbacks(samplingTask)
+        sampler = null
+        flushBuckets(force = true)
+        activeListeners.forEach { listener ->
             runCatching {
-                val iface = listener.javaClass.interfaces.first()
-                val name = if (iface.simpleName == "OnOpNotedListener") "stopWatchingNoted" else "stopWatchingActive"
-                AppOpsManager::class.java.getMethod(name, iface).invoke(appOps, listener)
+                val listenerType = listener.javaClass.interfaces.first()
+                val stopMethod = if (listenerType.simpleName == "OnOpNotedListener") {
+                    "stopWatchingNoted"
+                } else {
+                    "stopWatchingActive"
+                }
+                AppOpsManager::class.java.getMethod(stopMethod, listenerType).invoke(manager, listener)
             }
         }
-        listeners = emptyList()
+        activeListeners = emptyList()
     }
 
-    private fun watchNoted(ops: List<String>): Any {
-        val type = Class.forName("android.app.AppOpsManager\$OnOpNotedListener")
-        val listener = proxy(type) { args ->
-            val call = NotedCall.parse(args)
-            noted(call.op as? String ?: opName(call.op as Int), call.uid, call.pkg, call.attribution, call.flags, call.result)
+    private fun attachNoted(ops: List<String>): Any {
+        val listenerType = Class.forName("android.app.AppOpsManager\$OnOpNotedListener")
+        val listener = lateBindingProxy(listenerType) { arguments ->
+            val call = NotedCall.parse(arguments)
+            val operation = call.op as? String ?: resolveName(call.op as Int)
+            emitNoted(operation, call.uid, call.pkg, call.attribution, call.flags, call.result)
         }
-        val start = AppOpsManager::class.java.methods.first {
-            it.name == "startWatchingNoted" && it.parameterTypes.size == 2 && it.parameterTypes[1] == type
+        val starter = AppOpsManager::class.java.methods.first { method ->
+            method.name == "startWatchingNoted" &&
+                method.parameterTypes.size == 2 &&
+                method.parameterTypes[1] == listenerType
         }
-        val opsArgument: Any = if (start.parameterTypes[0] == IntArray::class.java) ops.map(::opCode).toIntArray() else ops.toTypedArray()
-        start.invoke(appOps, opsArgument, listener)
+        val opArgument: Any = if (starter.parameterTypes[0] == IntArray::class.java) {
+            ops.map(::resolveCode).toIntArray()
+        } else {
+            ops.toTypedArray()
+        }
+        starter.invoke(manager, opArgument, listener)
         return listener
     }
 
-    private fun watchActive(ops: List<String>): Any {
-        val type = Class.forName("android.app.AppOpsManager\$OnOpActiveChangedListener")
-        val listener = proxy(type) { args ->
-            val active = args.firstOrNull { it is Boolean } as Boolean? ?: return@proxy
-            val attribution = args.getOrNull(3) as? String
-            val t = System.currentTimeMillis()
-            handler.post { active(args[0] as String, args[1] as Int, args[2] as String?, attribution, active, t) }
+    private fun attachActive(ops: List<String>): Any {
+        val listenerType = Class.forName("android.app.AppOpsManager\$OnOpActiveChangedListener")
+        val listener = lateBindingProxy(listenerType) { arguments ->
+            val flag = arguments.firstOrNull { it is Boolean } as? Boolean ?: return@lateBindingProxy
+            val attribution = arguments.getOrNull(3) as? String
+            val at = System.currentTimeMillis()
+            handler.post {
+                emitActive(
+                    arguments[0] as String,
+                    arguments[1] as Int,
+                    arguments[2] as String?,
+                    attribution,
+                    flag,
+                    at
+                )
+            }
         }
-        AppOpsManager::class.java.getMethod("startWatchingActive", Array<String>::class.java, Executor::class.java, type)
-            .invoke(appOps, ops.toTypedArray(), executor, listener)
+        AppOpsManager::class.java.getMethod(
+            "startWatchingActive",
+            Array<String>::class.java,
+            Executor::class.java,
+            listenerType
+        ).invoke(manager, ops.toTypedArray(), handlerExecutor, listener)
         return listener
     }
 
-    private fun active(
-        op: String, uid: Int, pkg: String?, attribution: String?, active: Boolean, t: Long, kind: String = "active"
+    private fun emitActive(
+        op: String,
+        uid: Int,
+        pkg: String?,
+        attribution: String?,
+        active: Boolean,
+        at: Long,
+        kind: String = "active"
     ) {
-        if (finishing || spool.exclusions.blocks(uid, pkg, t)) return
-        record(JSONObject()
-            .put("kind", kind)
-            .put("t", t)
-            .put("op", op)
-            .put("uid", uid)
-            .put("pkg", pkg)
-            .put("attr", attribution)
-            .put("active", active)
-            // A start carries the state AppOps recorded; an end, the state at the time it ended.
-            .put("state", if (active && kind == "active") states.accessState(op, uid, pkg, t) else states.stateAt(uid, t))
-            .put("screen", states.screenAt(t)))
+        if (closed || spool.exclusions.blocks(uid, pkg, at)) return
+        val state = if (active && kind == "active") {
+            states.accessState(op, uid, pkg, at)
+        } else {
+            states.stateAt(uid, at)
+        }
+        write(
+            JSONObject()
+                .put("kind", kind)
+                .put("t", at)
+                .put("op", op)
+                .put("uid", uid)
+                .put("pkg", pkg)
+                .put("attr", attribution)
+                .put("active", active)
+                .put("state", state)
+                .put("screen", states.screenAt(at))
+        )
     }
 
-    private fun polled(event: AccessPolls.Event) = when (event) {
-        is AccessPolls.Event.Noted -> noted(event.op, event.uid, event.pkg, event.attr, event.flags, event.result, event.t)
-        is AccessPolls.Event.Active -> active(event.op, event.uid, event.pkg, event.attr, event.active, event.t)
+    private fun emitPolled(event: AccessPolls.Event) {
+        when (event) {
+            is AccessPolls.Event.Noted ->
+                emitNoted(event.op, event.uid, event.pkg, event.attr, event.flags, event.result, event.t)
+            is AccessPolls.Event.Active ->
+                emitActive(event.op, event.uid, event.pkg, event.attr, event.active, event.t)
+        }
     }
 
-    /** Every app's entries for the polled operations, one per attribution tag. */
-    private fun readSnapshot(): List<AccessPolls.Entry> {
-        val packages = getPackagesForOpsMethod.invoke(appOps, polledOps) as? List<*> ?: return emptyList()
-        val flagsArg = Int::class.javaPrimitiveType
-        val entries = ArrayList<AccessPolls.Entry>()
-        for (p in packages) {
-            val packageOps = p ?: continue
-            val (getUid, getPackageName, getOps) = packageOpsMethods ?: run {
+    /** Reads every app's entries for the sampled operations, one entry per attribution tag. */
+    private fun snapshot(): List<AccessPolls.Entry> {
+        val packageList = packagesForOps.invoke(manager, sampledOps) as? List<*> ?: return emptyList()
+        val primitiveInt = Int::class.javaPrimitiveType
+        val result = ArrayList<AccessPolls.Entry>()
+        for (item in packageList) {
+            val packageOps = item ?: continue
+            val packageMethods = packageAccessors ?: run {
                 val type = packageOps.javaClass
-                Triple(type.getMethod("getUid"), type.getMethod("getPackageName"), type.getMethod("getOps"))
-                    .also { packageOpsMethods = it }
+                Triple(
+                    type.getMethod("getUid"),
+                    type.getMethod("getPackageName"),
+                    type.getMethod("getOps")
+                ).also { packageAccessors = it }
             }
-            val uid = getUid.invoke(packageOps) as Int
-            val pkg = getPackageName.invoke(packageOps) as String?
-            for (opEntry in getOps.invoke(packageOps) as List<*>) {
-                val entry = opEntry ?: continue
-                val (getOpStr, getAttributed) = opEntryMethods ?: run {
-                    val type = entry.javaClass
+            val uid = packageMethods.first.invoke(packageOps) as Int
+            val pkg = packageMethods.second.invoke(packageOps) as String?
+            val entries = packageMethods.third.invoke(packageOps) as List<*>
+            for (rawEntry in entries) {
+                val opEntry = rawEntry ?: continue
+                val entryMethods = opEntryAccessors ?: run {
+                    val type = opEntry.javaClass
                     (type.getMethod("getOpStr") to type.getMethod("getAttributedOpEntries"))
-                        .also { opEntryMethods = it }
+                        .also { opEntryAccessors = it }
                 }
-                val op = getOpStr.invoke(entry) as String
-                val attributed = getAttributed.invoke(entry) as Map<*, *>
-                for ((tag, a) in attributed) {
-                    val attributedEntry = a ?: continue
-                    val methods = attributedMethods ?: run {
-                        val t = attributedEntry.javaClass
+                val operation = entryMethods.first.invoke(opEntry) as String
+                val attributedMap = entryMethods.second.invoke(opEntry) as Map<*, *>
+                for ((tag, rawAttributed) in attributedMap) {
+                    val attributed = rawAttributed ?: continue
+                    val accessors = attributedAccessors ?: run {
+                        val type = attributed.javaClass
                         arrayOf(
-                            t.getMethod("getLastAccessTime", flagsArg),
-                            t.getMethod("getLastRejectTime", flagsArg),
-                            t.getMethod("getLastDuration", flagsArg),
-                            t.getMethod("isRunning")
-                        ).also { attributedMethods = it }
+                            type.getMethod("getLastAccessTime", primitiveInt),
+                            type.getMethod("getLastRejectTime", primitiveInt),
+                            type.getMethod("getLastDuration", primitiveInt),
+                            type.getMethod("isRunning")
+                        ).also { attributedAccessors = it }
                     }
-                    val access = methods[0]
-                    val reject = methods[1]
-                    val duration = methods[2]
-                    val isRunning = methods[3]
-                    fun times(flags: Int) = AccessPolls.Times(
-                        access.invoke(attributedEntry, flags) as Long,
-                        reject.invoke(attributedEntry, flags) as Long,
-                        duration.invoke(attributedEntry, flags) as Long
+                    fun readTimes(flags: Int) = AccessPolls.Times(
+                        accessors[0].invoke(attributed, flags) as Long,
+                        accessors[1].invoke(attributed, flags) as Long,
+                        accessors[2].invoke(attributed, flags) as Long
                     )
-                    entries += AccessPolls.Entry(op, uid, pkg, tag as String?,
-                        times(AccessPolls.SELF_FLAGS), times(AccessPolls.PROXIED_FLAGS),
-                        isRunning.invoke(attributedEntry) as Boolean)
+                    result += AccessPolls.Entry(
+                        operation,
+                        uid,
+                        pkg,
+                        tag as String?,
+                        readTimes(AccessPolls.SELF_FLAGS),
+                        readTimes(AccessPolls.PROXIED_FLAGS),
+                        accessors[3].invoke(attributed) as Boolean
+                    )
                 }
             }
         }
-        return entries
+        return result
     }
 
-    private fun noted(
-        op: String, uid: Int, pkg: String?, attribution: String?, flags: Int?, result: Int,
-        time: Long = System.currentTimeMillis()
+    private fun emitNoted(
+        op: String,
+        uid: Int,
+        pkg: String?,
+        attribution: String?,
+        flags: Int?,
+        result: Int,
+        at: Long = System.currentTimeMillis()
     ) {
         handler.post {
-            if (finishing || spool.exclusions.blocks(uid, pkg, time)) return@post
+            if (closed || spool.exclusions.blocks(uid, pkg, at)) return@post
             val key = NotedKey(op, uid, pkg, attribution, flags, result)
-            val observed = ObservationState(states.stateAt(uid, time), states.screenAt(time))
-            val bucket = buckets[key]
-            if (bucket?.add(time, observed, WINDOW_MS) == true) return@post
-            bucket?.let { record(it.event()) }
-            val first = buckets.isEmpty()
-            val event = JSONObject().put("kind", "access").put("op", op).put("uid", uid).put("pkg", pkg)
-                .put("attr", attribution).put("result", result)
-            // Android 11 does not report flags; the record then leaves them out rather than guess.
+            val observed = ObservationState(states.stateAt(uid, at), states.screenAt(at))
+            val existing = pending[key]
+            if (existing?.add(at, observed, DEDUPE_WINDOW_MS) == true) return@post
+            existing?.let { write(it.event()) }
+            val wasEmpty = pending.isEmpty()
+            val event = JSONObject()
+                .put("kind", "access")
+                .put("op", op)
+                .put("uid", uid)
+                .put("pkg", pkg)
+                .put("attr", attribution)
+                .put("result", result)
+            // Releases that do not supply flags simply omit the field.
             if (flags != null) event.put("flags", flags)
-            buckets[key] = ObservationBucket(event, time, observed)
-            if (first) handler.postDelayed({ flush(force = false) }, WINDOW_MS)
+            pending[key] = ObservationBucket(event, at, observed)
+            if (wasEmpty) handler.postDelayed({ flushBuckets(force = false) }, DEDUPE_WINDOW_MS)
         }
     }
 
-    private fun flush(force: Boolean) {
+    private fun flushBuckets(force: Boolean) {
         val now = System.currentTimeMillis()
-        val iterator = buckets.values.iterator()
+        val iterator = pending.values.iterator()
         while (iterator.hasNext()) {
             val bucket = iterator.next()
-            if (!force && now - bucket.first < WINDOW_MS) continue
-            val written = record(bucket.event())
-            if (finishing) written.getOrThrow()
+            if (!force && now - bucket.first < DEDUPE_WINDOW_MS) continue
+            val appended = write(bucket.event())
+            if (closed) appended.getOrThrow()
             iterator.remove()
         }
-        if (buckets.isNotEmpty()) handler.postDelayed({ flush(force = false) }, WINDOW_MS / 4)
+        if (pending.isNotEmpty()) {
+            handler.postDelayed({ flushBuckets(force = false) }, DEDUPE_WINDOW_MS / 4)
+        }
     }
 
-    private fun record(event: JSONObject) = runCatching { spool.append(event) }
+    private fun write(event: JSONObject) = runCatching { spool.append(event) }
         .onFailure { ProbeMain.log("spool write failed: ${it.javaClass.simpleName}") }
 
-    private fun opCode(op: String): Int = strOpToOpMethod.invoke(null, op) as Int
+    private fun resolveCode(op: String): Int = nameToCode.invoke(null, op) as Int
 
-    private fun opName(code: Int): String = opToPublicNameMethod.invoke(null, code) as String
+    private fun resolveName(code: Int): String = codeToName.invoke(null, code) as String
 
-    private fun proxy(type: Class<*>, onCall: (Array<Any?>) -> Unit): Any =
-        Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { self, method, args ->
+    private fun rootName(error: Throwable): String =
+        error.cause?.javaClass?.simpleName ?: error.javaClass.simpleName
+
+    private fun lateBindingProxy(type: Class<*>, onEvent: (Array<Any?>) -> Unit): Any =
+        Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, arguments ->
             when (method.name) {
-                "equals" -> self === args?.get(0)
-                "hashCode" -> System.identityHashCode(self)
+                "equals" -> proxy === arguments?.get(0)
+                "hashCode" -> System.identityHashCode(proxy)
                 "toString" -> "UsageGuardWatcher"
                 else -> {
-                    if (method.returnType == Void.TYPE && args != null) {
-                        runCatching { onCall(args) }.onFailure { ProbeMain.log("watch callback failed: ${it.javaClass.simpleName}") }
+                    if (method.returnType == Void.TYPE && arguments != null) {
+                        runCatching { onEvent(arguments) }
+                            .onFailure { ProbeMain.log("watch callback failed: ${it.javaClass.simpleName}") }
                     }
                     null
                 }
@@ -292,29 +378,43 @@ internal class AccessWatcher(context: Context, private val spool: EventSpool, pr
         }
 
     private companion object {
-        const val WINDOW_MS = 60_000L
-        /** One AppOps read every few seconds; an access shows up at its own time, at most this late. */
-        const val POLL_MS = 5_000L
-        const val WATCH_APPOPS = "android.permission.WATCH_APPOPS"
+        const val DEDUPE_WINDOW_MS = 60_000L
+        const val POLL_PERIOD_MS = 5_000L
+        const val PERMISSION_WATCH_APPOPS = "android.permission.WATCH_APPOPS"
     }
 }
 
 /**
- * The arguments of one OnOpNotedListener call. Their shape depends on the Android release:
- * - Android 11: (code, uid, package, result), without attribution tag or flags
- * - Android 12–13: (code, uid, package, attributionTag, flags, result)
- * - later releases: (op, uid, package, attributionTag, flags, result), and on Android 15+ also
- *   (op, uid, package, attributionTag, virtualDeviceId, flags, result)
- * [op] is the operation name, or its code where the release passes a code.
+ * Decodes the argument layouts used by AppOpsManager.OnOpNotedListener across releases:
+ * four arguments on Android 11, six from Android 12, and a virtual-device id inserted before
+ * the trailing flags/result pair on newer releases. The first argument may be a name or a code.
  */
 internal class NotedCall(
-    val op: Any, val uid: Int, val pkg: String?, val attribution: String?, val flags: Int?, val result: Int
+    val op: Any,
+    val uid: Int,
+    val pkg: String?,
+    val attribution: String?,
+    val flags: Int?,
+    val result: Int
 ) {
     companion object {
         fun parse(args: Array<Any?>): NotedCall = when {
-            args.size == 4 -> NotedCall(args[0]!!, args[1] as Int, args[2] as String?, null, null, args[3] as Int)
-            args.size >= 6 -> NotedCall(args[0]!!, args[1] as Int, args[2] as String?, args[3] as String?,
-                args[args.size - 2] as Int, args[args.size - 1] as Int)
+            args.size == 4 -> NotedCall(
+                args[0]!!,
+                args[1] as Int,
+                args[2] as String?,
+                null,
+                null,
+                args[3] as Int
+            )
+            args.size >= 6 -> NotedCall(
+                args[0]!!,
+                args[1] as Int,
+                args[2] as String?,
+                args[3] as String?,
+                args[args.size - 2] as Int,
+                args[args.size - 1] as Int
+            )
             else -> throw IllegalArgumentException("unexpected onOpNoted arity ${args.size}")
         }
     }
