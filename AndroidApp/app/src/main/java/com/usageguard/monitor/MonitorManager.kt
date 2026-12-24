@@ -1,4 +1,4 @@
-// 用量管家 × 揪咪采集内核集成层（Apache-2.0，源自 ybblab/Jiumi）
+// 用量管家采集内核集成层
 package com.usageguard.monitor
 
 import android.content.Context
@@ -9,20 +9,22 @@ import com.usageguard.data.db.PermissionEvent
 import com.usageguard.data.repo.SysHistorySlot
 import com.usageguard.data.repo.parseHistoricalOps
 import com.usageguard.data.source.SystemQueryCache
-import com.ybblab.jiumi.access.RootShell
-import com.ybblab.jiumi.access.ShizukuShell
-import com.ybblab.jiumi.adb.AirModeNotificationController
-import com.ybblab.jiumi.adb.AirModePairingManager
-import com.ybblab.jiumi.adb.PairingLog
-import com.ybblab.jiumi.probe.IProbeService
-import com.ybblab.jiumi.probe.ProbeClient
+import com.usageguard.monitor.access.RootShell
+import com.usageguard.monitor.access.ShizukuShell
+import com.usageguard.core.adb.AirModeNotificationController
+import com.usageguard.core.adb.AirModePairingManager
+import com.usageguard.core.adb.PairingLog
+import com.guard.ipc.probe.IProbeService
+import com.usageguard.core.probe.ProbeClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -33,7 +35,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * 监控采集管理器：以 shell 身份（uid 2000）启动揪咪探针（app_process），
+ * 监控采集管理器：以 shell 身份（uid 2000）启动独立探针（app_process），
  * 接收其 PROBE_READY 广播拿到 binder，把实时权限访问事件同步进本地 Room。
  *
  * 通道优先级：ROOT（本机 SukiSU/KernelSU）→ WIRELESS（无线调试配对）→ SHIZUKU。
@@ -76,11 +78,12 @@ class MonitorManager(
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+    private var serviceCollector: Job? = null
     val pairingState: StateFlow<AirModePairingManager.PairingState> = pairing.state
     val pairingTrust = pairing.pairingTrustState
     val pairingFailure = pairing.failure
 
-    // ---- 仿揪咪：无线配对编排（功能/逻辑与揪咪 MonitorController 对齐，UI 保持我方风格） ----
+    // ---- 无线配对编排（UI 与业务文案采用本应用风格） ----
     fun startPairing(input: AirModePairingManager.PairingInput): Boolean =
         pairing.startRequiredPairing(input)
 
@@ -230,7 +233,10 @@ class MonitorManager(
     /** 每次启动探针时同步运行一次的状态检查结果会被刷新。 */
     fun init() {
         val advanced = resolveAdvancedMode()
-        if (advanced) probe.register()
+        if (advanced) {
+            probe.register()
+            ensureServiceCollector()
+        }
         // 恢复上次选择的通道（setMethod 已持久化，进程重启后默认是 ROOT）
         _state.update {
             it.copy(
@@ -269,14 +275,11 @@ class MonitorManager(
         val s = _state.value
         _state.update {
             it.copy(
-                // Root「可用」必须反映本次会话的真实探测结果：READY 或「本次尚未探测但此前曾授权」；
-                // 一旦本次探测失败（SHELL_FAILED/UNAVAILABLE/CHECKING），即使 wasReady 也显示未授权，
-                // 避免「已拒绝却显示 Root 可用」的误报（复测问题二）。
-                rootReady = run {
-                    val rs = root.state.value
-                    rs == RootShell.State.READY ||
-                        (rs == RootShell.State.UNCHECKED && root.wasReady)
-                },
+                // Root「可用」以本次会话真实探测出的 READY 为准；另外，若探针此刻正通过 Root 通道运行
+                // （例如重启应用后探针先广播回连、尚未重新执行授权检查），也视为 Root 通道就绪，
+                // 避免监控明明在运行却仍显示「授权 Root」的矛盾状态。
+                rootReady = root.state.value == RootShell.State.READY ||
+                    (_state.value.running && _state.value.method == Method.ROOT && root.wasReady),
                 shizukuReady = shizuku.state.value.ready,
                 // 状态行展示「是否已配对」（信任持久化）；活动连接是否可用由
                 // launchViaWireless 的自动重连与失败文案负责。
@@ -311,11 +314,14 @@ class MonitorManager(
         if (d.isNullOrBlank()) return "Root 管理器未授权或未响应：请前往 Root 管理器为本应用授权后重试"
         // 顺序：先命中更具体的可操作原因（组件缺失/超时），再回落通用「未授权/已拒绝」，避免误分类。
         return when {
-            "inaccessible or not found" in d || "No such file" in d || "Permission denied" in d ->
+            "inaccessible or not found" in d || "No such file" in d ->
                 "探针组件不可用（$d）：请确认已授予完整 Root 权限后重试"
             "timeout" in d -> "Root 授权超时：请打开 Root 管理器检查授权状态后重试"
-            "UNAVAILABLE" in d || "SHELL_FAILED" in d ->
+            "state=UNAVAILABLE" in d ->
                 "Root 管理器未授权或已拒绝：请前往 Root 管理器（KernelSU/SukiSU）为本应用授权后重试"
+            "state=SHELL_FAILED" in d ->
+                "Root 已授权，但启动探测未完成（$d）：若高级采集已在运行可忽略此提示；" +
+                    "若未运行，请检查 Root 模板是否保留 SETUID、SETGID、DAC_OVERRIDE 权能后重试"
             "state=READY" in d ->
                 "Root 已授权但探针启动失败（$d）：请检查探针进程、SELinux 与系统清理策略后重试"
             else -> "未获得 Root 授权：$d"
@@ -333,6 +339,7 @@ class MonitorManager(
             .apply()
         _state.update { it.copy(method = method, hasSavedMethod = true, advanced = true) }
         probe.register()
+        ensureServiceCollector()
         appScope.launch { startInternal() }
     }
     /** 启动应用后自动开始监控：首次流程选定的方式已持久化（KEY_METHOD），
@@ -408,6 +415,12 @@ class MonitorManager(
         // 幂等护栏：autoStartIfNeeded / onResume / 用户手动启动可能并发触发，避免重复启动探针。
         if (!_state.value.advanced) return
         if (_state.value.starting || _state.value.running) return
+        // 已有探针回连（例如上一轮启动命令报错但探针实际存活）：以真实 binder 为准直接接管，
+        // 不再重复拉起新探针，也不让旧的「启动失败」提示覆盖正在运行的采集。
+        probe.service.value?.let { service ->
+            adoptService(service)
+            return
+        }
         _state.update { it.copy(starting = true, problem = null) }
         val config = buildConfigJson()
         val method = _state.value.method
@@ -421,7 +434,13 @@ class MonitorManager(
             }
         }
         if (!launched) {
-            _state.update { it.copy(starting = false) }
+            val existing = probe.service.value
+            if (existing != null && _state.value.advanced && !_state.value.running) {
+                // 启动命令失败但探针其实已在运行：按存活状态展示，清掉失败提示。
+                adoptService(existing)
+            } else {
+                _state.update { it.copy(starting = false) }
+            }
             return
         }
         // 探针每 30s 周期广播一次回连：固定等 20s 常因与广播周期错位而误报「未回连」，
@@ -429,7 +448,7 @@ class MonitorManager(
         val service = withTimeoutOrNull(90_000L) { probe.service.first { it != null } }
         if (service == null) {
             // 回连检测按真实探针存活判断：探针还活着（广播被拦截/延迟）与探针已死（真失败）分开提示，
-            // 避免「Root 可用却未回连」的矛盾误导。
+            // 避免「Root 可用却未回连」的矛盾误导。若稍后探针广播回连，serviceCollector 会自动接管并清除提示。
             val alive = runCatching { runShell("pidof usageguard_probe >/dev/null 2>&1") }.getOrDefault(false)
             _state.update {
                 it.copy(
@@ -443,10 +462,31 @@ class MonitorManager(
             }
             return
         }
+        adoptService(service)
+    }
+
+    /**
+     * 已经拿到真实存活的探针 binder 时，直接进入运行态并清掉启动阶段的旧错误。
+     * 探针回连是比一次启动命令返回值更可靠的状态来源（例如 Root 模板限制导致命令返回非 0，
+     * 但旧探针仍在采集，或启动后广播延迟到达）。
+     */
+    private suspend fun adoptService(service: IProbeService) {
+        val config = buildConfigJson()
         runCatching { service.configure(config) }
             .onFailure { Log.w(TAG, "configure failed", it) }
         _state.update { it.copy(starting = false, running = true, problem = null) }
         syncLoop(service)
+    }
+
+    /** 常驻监听探针回连；只有当前不是运行/启动中时才接管，避免和 startInternal 同时开两个同步循环。 */
+    private fun ensureServiceCollector() {
+        if (serviceCollector?.isActive == true) return
+        serviceCollector = appScope.launch {
+            probe.service.filterNotNull().collect { service ->
+                if (!_state.value.advanced || _state.value.running || _state.value.starting) return@collect
+                adoptService(service)
+            }
+        }
     }
 
     private suspend fun launchViaRoot(config: String): Boolean {
@@ -473,7 +513,7 @@ class MonitorManager(
 
     private suspend fun launchViaWireless(config: String): Boolean {
         // 进程重启后信任仍在（已配对持久化）但活动连接可能已断：
-        // 与揪咪一致，先确保 ADB 连接再启动探针，而不是要求用户手动重连。
+        // 先确保 ADB 连接再启动探针，而不是要求用户手动重连。
         if (!pairing.isShellReady) {
             if (!pairing.isPreviouslyPaired) {
                 _state.update { it.copy(problem = "无线调试未连接，请先配对") }
@@ -540,7 +580,7 @@ class MonitorManager(
         if (!_state.value.advanced) return@withContext false
         when (_state.value.method) {
             // Root 通道：优先以 root（uid 0）执行（pm revoke/grant 等系统级操作需要），
-            // su 不提供 root 时回退为 libjiumi_shell 的 shell 身份。
+            // su 不提供 root 时回退为 libusageguard_shell 的 shell 身份。
             Method.ROOT -> {
                 val r = root.asRoot(command, 15_000L)
                 if (r != null && r.exitCode == 0) true
@@ -802,7 +842,7 @@ class MonitorManager(
 
     /**
      * 应用管理：disable/enable/suspend/unsuspend/uninstall/remove/restore/reinstall。
-     * 与揪咪 ManageAction 一致。返回探针结果 JSON（{"ok":bool,"output":text}），未连接返回 null。
+     * 返回探针结果 JSON（{"ok":bool,"output":text}），未连接返回 null。
      */
     suspend fun managePackage(action: String, pkg: String, keepData: Boolean = false): String? =
         withContext(Dispatchers.IO) {
@@ -874,6 +914,7 @@ class MonitorManager(
         const val STOP_COMMAND =
             "pkill -f '^usageguard_probe$' 2>/dev/null; pkill -f '^jiumi_probe$' 2>/dev/null; " +
             "pkill -f 'usageguard[_]probe' 2>/dev/null; pkill -f 'jiumi[_]probe' 2>/dev/null; true"
+        // 说明：jiumi_probe 仅为旧版本遗留进程名，用于升级后清理残留探针，新版本不再使用该名称。
 
         // 启动前清理残留探针（复测问题：新安装/清数据后，上一会话的探针仍以 shell 进程存活，
         // 持锁并持续 offer 旧 config token，新会话永远无法回连 → 监控未运行）。
@@ -882,20 +923,20 @@ class MonitorManager(
         // TERM 掉（真机铁证 2026-12-21，TERM-AT-PREP）；pidof 只匹配 comm，启动 shell 名是
         // "sh" 不会被命中。sleep 1 等旧探针退出释放文件锁。旧探针的守护 supervisor 会在 5s
         // 后拉起旧探针，但新探针已持锁，旧探针 acquireLock 失败 → 向新探针 offer → rc=0 →
-        // supervisor break，天然收敛（与揪咪交接机制一致）。
+        // supervisor break，自然收敛。
         const val LAUNCH_CLEANUP =
             "pidof usageguard_probe | xargs -r kill 2>/dev/null; " +
             "pidof jiumi_probe | xargs -r kill 2>/dev/null; sleep 1; true"
 
-        // 启动：与揪咪同款，前置不做任何 pkill。真机铁证（2026-12-21）：在
+        // 启动：前置不做任何 pkill。真机铁证（2026-12-21）：在
         // `sh -c '<长 shellScript>'` 形态下（cmdline 嵌着 startCommand 全文），启动命令里的
-        // `pkill -f '^jiumi_probe$'` / `pkill -f 'jiumi[_]probe'` 会把 shell 自身 TERM 掉
+        // `pkill -f '^…probe$'` / `pkill -f '…[_]probe'` 会把 shell 自身 TERM 掉
         // （trap 捕获 TERM-AT-PREP，探针永不启动，90s 后误报未回连）；去掉 pkill 后探针正常
         // 存活并持续写事件。重复探针由探针自身的 offer 机制处理（新探针向持有者 offer，
-        // 持有者自终止 rc=0，supervisor break 退出），与揪咪完全一致。
+        // 持有者自终止 rc=0，supervisor break 退出）。
 
         /**
-         * 与揪咪真机 config 完全一致的敏感权限访问集合（appops 全名，带 android: 前缀）。
+         * 敏感权限访问集合（appops 全名，带 android: 前缀）。
          * 注意：AccessWatcher.watch() 用 strOpToOp 解析名称，短名（如 "FINE_LOCATION"）会解析失败被跳过，
          * 导致一个 op 都监测不到——必须使用完整名称。
          */

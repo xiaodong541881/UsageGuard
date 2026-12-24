@@ -97,7 +97,7 @@ object AppOpsParser {
     /**
      * OP 显示名（记录/详情页展示用）。同时接受两种输入：
      *  - 刷新路径的 OPSTR 简写（如 "FINE_LOCATION"）
-     *  - 揪咪探针实时事件的 appops 全名（如 "android:fine_location"）
+     *  - 实时探针事件的 appops 全名（如 "android:fine_location"）
      */
     fun opLabel(op: String): String {
         val short = op.removePrefix("android:").uppercase()

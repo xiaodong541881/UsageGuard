@@ -1,6 +1,8 @@
 package com.usageguard.monitor
 
 import androidx.test.core.app.ApplicationProvider
+import com.usageguard.data.CorePrefs
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,8 +38,39 @@ class MonitorManagerRootAuthTest {
     @Test
     fun `unreachable probe component maps to component hint`() {
         val m = manager()
-        val text = m.rootAuthProblemText("state=SHELL_FAILED exit=127 output=libjiumi_shell.so: inaccessible or not found")
+        val text = m.rootAuthProblemText("state=SHELL_FAILED exit=127 output=libusageguard_shell.so: inaccessible or not found")
         assertTrue(text.contains("探针组件不可用"))
+    }
+
+    @Test
+    fun `shell failed after authorization maps to launch hint not denial`() {
+        val m = manager()
+        val text = m.rootAuthProblemText(
+            "state=SHELL_FAILED exit=1 output=usageguard_shell: cannot hand over root-owned probe directory"
+        )
+        assertTrue(text.contains("Root 已授权，但启动探测未完成"))
+        assertTrue(text.contains("高级采集已在运行可忽略"))
+        assertTrue(!text.contains("未授权或已拒绝"))
+    }
+
+    @Test
+    fun `existing root probe counts as ready while monitor is running`() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        CorePrefs.open(ctx).edit().putBoolean("root_granted", true).commit()
+        val m = MonitorManager(ctx.applicationContext)
+        m.mutateStateForTest { it.copy(method = MonitorManager.Method.ROOT, running = true) }
+        m.refreshChecks()
+        assertTrue(m.state.value.rootReady)
+    }
+
+    @Test
+    fun `prior root grant alone does not mark a stopped monitor ready`() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        CorePrefs.open(ctx).edit().putBoolean("root_granted", true).commit()
+        val m = MonitorManager(ctx.applicationContext)
+        m.mutateStateForTest { it.copy(method = MonitorManager.Method.ROOT, running = false) }
+        m.refreshChecks()
+        assertFalse(m.state.value.rootReady)
     }
 
     @Test

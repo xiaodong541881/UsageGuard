@@ -1,11 +1,11 @@
-// Vendored from Jiumi (com.ybblab.jiumi, Apache-2.0) core:adb — wireless debugging pairing + adb shell channel.
+// 基于 Jiumi（com.ybblab.jiumi，Apache-2.0）core:adb 适配并迁移至本应用命名空间：无线调试配对与 ADB shell 通道。
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
 }
 
 android {
-    namespace = "com.ybblab.jiumi.adb"
+    namespace = "com.usageguard.core.adb"
     compileSdk = 36
 
     defaultConfig {

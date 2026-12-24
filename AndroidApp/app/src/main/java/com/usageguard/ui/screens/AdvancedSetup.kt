@@ -71,8 +71,8 @@ import com.usageguard.ui.theme.PrimaryDark
 import com.usageguard.ui.theme.TextFaint
 import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
-import com.ybblab.jiumi.access.RootShell
-import com.ybblab.jiumi.adb.AirModePairingManager
+import com.usageguard.monitor.access.RootShell
+import com.usageguard.core.adb.AirModePairingManager
 import kotlinx.coroutines.launch
 
 /** 高级采集配置页底部按钮状态（由 AdvancedSetupBody 回传）。 */

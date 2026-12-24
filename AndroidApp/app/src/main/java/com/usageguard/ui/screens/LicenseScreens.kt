@@ -74,7 +74,7 @@ val ThirdPartyLicenses: List<ThirdPartyLicenseItem> = listOf(
         name = "Android NDK",
         license = "Apache-2.0 及其他开源许可",
         assetPath = "licenses/libadb/NDK-NOTICE.txt",
-        note = "用于构建 libjiumi_shell.so，NDK 工具链与运行时组件声明见下。",
+        note = "用于构建 libusageguard_shell.so，NDK 工具链与运行时组件声明见下。",
     ),
     ThirdPartyLicenseItem(
         id = "androidx",

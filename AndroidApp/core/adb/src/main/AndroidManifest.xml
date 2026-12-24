@@ -8,7 +8,7 @@
 
     <application>
         <receiver
-            android:name="com.ybblab.jiumi.adb.AirModePairingReceiver"
+            android:name="com.usageguard.core.adb.AirModePairingReceiver"
             android:exported="false" />
     </application>
 </manifest>

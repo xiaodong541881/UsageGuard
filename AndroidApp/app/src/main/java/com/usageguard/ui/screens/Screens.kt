@@ -63,9 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.ybblab.jiumi.adb.AirModePairingManager.PairingState
-import com.ybblab.jiumi.adb.AirModePairingManager.PairingTrustState
-import com.ybblab.jiumi.adb.AirPairingFailure
+import com.usageguard.core.adb.AirModePairingManager.PairingState
+import com.usageguard.core.adb.AirModePairingManager.PairingTrustState
+import com.usageguard.core.adb.AirPairingFailure
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -1828,7 +1828,7 @@ fun PairingScreen(
             if (canAuto) {
                 if (state == PairingState.IDLE) {
                     monitor.pairing.startRequiredPairing(
-                        com.ybblab.jiumi.adb.AirModePairingManager.PairingInput.APP
+                        com.usageguard.core.adb.AirModePairingManager.PairingInput.APP
                     )
                 }
                 if (state == PairingState.DISCOVERING || state == PairingState.AWAITING_CODE) {
@@ -1858,7 +1858,7 @@ fun PairingScreen(
         ) {
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else if (monitor.startPairing(
-                com.ybblab.jiumi.adb.AirModePairingManager.PairingInput.NOTIFICATION
+                com.usageguard.core.adb.AirModePairingManager.PairingInput.NOTIFICATION
             )
         ) {
             monitor.preparePairingSettings()
@@ -1931,7 +1931,7 @@ fun PairingScreen(
                     Button(
                         onClick = {
                             scope.launch {
-                                val ok = monitor.pairing.startRequiredPairing(com.ybblab.jiumi.adb.AirModePairingManager.PairingInput.APP)
+                                val ok = monitor.pairing.startRequiredPairing(com.usageguard.core.adb.AirModePairingManager.PairingInput.APP)
                                 if (ok && code.length == 6) monitor.pairing.submitInAppPairingCode(code)
                             }
                         },
@@ -1944,7 +1944,7 @@ fun PairingScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        // 底部动作（仿揪咪逻辑）：配对中→取消；连接失败→重试；已配对→完成；否则→开始配对
+        // 底部动作：配对中→取消；连接失败→重试；已配对→完成；否则→开始配对
         when {
             inFlow -> Button(
                 onClick = { monitor.cancelPairing() },

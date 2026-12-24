@@ -2,10 +2,10 @@ package com.usageguard.monitor
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.ybblab.jiumi.access.ShizukuFailure
-import com.ybblab.jiumi.access.ShizukuShell
-import com.ybblab.jiumi.access.ShizukuState
-import com.ybblab.jiumi.access.unavailable
+import com.usageguard.monitor.access.ShizukuFailure
+import com.usageguard.monitor.access.ShizukuShell
+import com.usageguard.monitor.access.ShizukuState
+import com.usageguard.monitor.access.unavailable
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

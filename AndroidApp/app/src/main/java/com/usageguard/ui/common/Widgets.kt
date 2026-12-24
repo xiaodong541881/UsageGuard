@@ -525,7 +525,7 @@ fun SectionTitle(title: String, action: String? = null, onAction: (() -> Unit)? 
     }
 }
 
-// ---------- 设置页分组导航组件（仿揪咪样式） ----------
+// ---------- 设置页分组导航组件 ----------
 
 /** 圆角图标容器（设置分组行左侧图标）。 */
 @Composable

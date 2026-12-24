@@ -78,7 +78,7 @@ class AppOpsParserTest {
         assertEquals("设备信息(电话)", AppOpsParser.opLabel("READ_PHONE_STATE"))
         assertEquals("通话记录", AppOpsParser.opLabel("READ_CALL_LOG"))
         assertEquals("UNKNOWN_OP", AppOpsParser.opLabel("UNKNOWN_OP"))
-        // 揪咪探针实时事件使用 appops 全名（android: 前缀），同样要映射为中文
+        // 实时探针事件使用 appops 全名（android: 前缀），同样要映射为中文
         assertEquals("定位", AppOpsParser.opLabel("android:fine_location"))
         assertEquals("麦克风", AppOpsParser.opLabel("android:record_audio"))
         assertEquals("附近设备扫描", AppOpsParser.opLabel("android:bluetooth_scan"))

@@ -7,9 +7,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.usageguard.data.source.AppSnapshot
 import com.usageguard.data.source.AppSourceClassifier
-import com.ybblab.jiumi.access.RootShell
-import com.ybblab.jiumi.access.ShizukuShell
-import com.ybblab.jiumi.adb.AirModePairingManager
+import com.usageguard.monitor.access.RootShell
+import com.usageguard.monitor.access.ShizukuShell
+import com.usageguard.core.adb.AirModePairingManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

@@ -95,14 +95,41 @@ internal fun normalizeVersion(raw: String): String =
 internal fun isNewerVersion(latest: String, current: String): Boolean =
     compareVersion(latest, current) > 0
 
-/** 按数字段比较 semver（1.10.0 > 1.9.0），缺失段补 0。 */
+/** 按 SemVer 2.0.0 比较版本：先比主版本号，再按预发布标识符规则比较；构建元数据不参与优先级。 */
 internal fun compareVersion(a: String, b: String): Int {
-    val pa = a.trim().removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
-    val pb = b.trim().removePrefix("v").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
-    val n = maxOf(pa.size, pb.size)
-    for (i in 0 until n) {
-        val d = (pa.getOrNull(i) ?: 0).compareTo(pb.getOrNull(i) ?: 0)
-        if (d != 0) return d
+    val (coreA, preA) = splitVersion(a)
+    val (coreB, preB) = splitVersion(b)
+    val coreCount = maxOf(coreA.size, coreB.size)
+    for (i in 0 until coreCount) {
+        val diff = (coreA.getOrNull(i) ?: java.math.BigInteger.ZERO)
+            .compareTo(coreB.getOrNull(i) ?: java.math.BigInteger.ZERO)
+        if (diff != 0) return diff
+    }
+    if (preA == null && preB == null) return 0
+    if (preA == null) return 1 // 正式版高于同主版本的预发布版
+    if (preB == null) return -1
+    val count = maxOf(preA.size, preB.size)
+    for (i in 0 until count) {
+        val left = preA.getOrNull(i) ?: return -1 // 前缀相同时，字段更多者更高
+        val right = preB.getOrNull(i) ?: return 1
+        val leftNumber = left.toBigIntegerOrNull()
+        val rightNumber = right.toBigIntegerOrNull()
+        val diff = when {
+            leftNumber != null && rightNumber != null -> leftNumber.compareTo(rightNumber)
+            leftNumber != null -> -1 // 纯数字标识符低于非数字标识符
+            rightNumber != null -> 1
+            else -> left.compareTo(right) // 仅含字母和连接号的标识符按 ASCII 字典序比较
+        }
+        if (diff != 0) return diff
     }
     return 0
+}
+
+private fun splitVersion(raw: String): Pair<List<java.math.BigInteger>, List<String>?> {
+    val text = raw.trim().removePrefix("v").removePrefix("V").substringBefore("+")
+    val dash = text.indexOf('-')
+    val coreText = if (dash >= 0) text.substring(0, dash) else text
+    val preText = if (dash >= 0) text.substring(dash + 1) else null
+    val core = coreText.split('.').map { it.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO }
+    return core to preText?.split('.')
 }

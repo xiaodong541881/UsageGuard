@@ -72,7 +72,7 @@ object RiskRules {
     const val OTHER_SENSITIVE_POINTS = 8
     val OTHER_SENSITIVE_OPS = setOf(
         "ACCESS_BACKGROUND_LOCATION", "READ_PHONE_STATE",
-        // 设备标识类（与揪咪实时监控口径一致）：后台读取一律 +8。
+        // 设备标识类（与实时监控口径一致）：后台读取一律 +8。
         "USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER", "READ_DEVICE_IDENTIFIERS", "READ_PHONE_NUMBERS",
     )
 

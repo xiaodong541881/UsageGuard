@@ -3,8 +3,8 @@ package com.usageguard
 import android.app.Application
 import android.content.Intent
 import android.content.IntentFilter
-import com.ybblab.jiumi.adb.AdbPairingHost
-import com.ybblab.jiumi.adb.AirModePairingManager
+import com.usageguard.core.adb.AdbPairingHost
+import com.usageguard.core.adb.AirModePairingManager
 import com.usageguard.data.repo.AppGraph
 import com.usageguard.data.repo.BatteryFullChargeStore
 import com.usageguard.data.repo.ChargingStatus
@@ -17,7 +17,7 @@ import com.usageguard.monitor.isFullCharge
 
 /**
  * 应用 Application：实现 AdbPairingHost，让「无线调试配对」通知里的配对码输入
- * （AirModePairingReceiver）能直达活跃的配对管理器（与揪咪相同的机制）。
+ * （AirModePairingReceiver）能直达活跃的配对管理器。
  * 阶段二：启动即初始化仓库并注册 亮屏/息屏/解锁 与 电池状态 动态接收器
  * （进程存活期间计数；进程被杀期间不计，如实从安装后累计）。
  */

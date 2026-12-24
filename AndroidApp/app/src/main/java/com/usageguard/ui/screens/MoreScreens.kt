@@ -133,7 +133,7 @@ import com.usageguard.ui.theme.TextSub
 import com.usageguard.ui.theme.riskColor
 import com.usageguard.ui.theme.tnum
 import com.usageguard.util.Range
-import com.ybblab.jiumi.adb.AirModePairingManager
+import com.usageguard.core.adb.AirModePairingManager
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

@@ -23,7 +23,7 @@ android {
     namespace = "com.usageguard"
     compileSdk = 36
 
-    // 原生 shell 启动器（libjiumi_shell.so）：NDK 已装则编译，未装时跳过以免阻塞构建
+    // 原生 shell 启动器（libusageguard_shell.so）：NDK 已装则编译，未装时跳过以免阻塞构建
     val ndkDir = file("${System.getenv("ANDROID_HOME") ?: ""}/ndk/28.2.13676358")
     if (ndkDir.exists()) {
         ndkVersion = "28.2.13676358"
@@ -38,17 +38,17 @@ android {
         applicationId = "com.usageguard"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.11.0"
+        versionCode = 22
+        versionName = "1.11.1-beta.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            // 探针与启动器只在 arm64 真机使用（与揪咪一致）
+            // 探针与启动器只在 arm64 真机使用
             abiFilters += "arm64-v8a"
         }
         if (ndkDir.exists()) {
             externalNativeBuild {
                 cmake {
-                    targets("jiumi_shell")
+                    targets("usageguard_shell")
                 }
             }
         }
@@ -83,7 +83,7 @@ android {
 
     buildFeatures {
         compose = true
-        // Shizuku 通道的自定义 AIDL（IShizukuShellService / ShizukuCommandResult）
+        // Shizuku 通道的自定义 AIDL（IShizukuShellBridge / ShizukuShellReply）
         aidl = true
     }
 
@@ -125,12 +125,12 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Vendored Jiumi collection core (Apache-2.0): wireless-pairing adb channel + shell-uid monitor probe
+    // 采集核心模块（基于 Apache-2.0 开源组件 Jiumi Core 适配，已迁移至本应用命名空间）
     implementation(project(":core:adb"))
     implementation(project(":core:probe"))
     implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("org.json:json:20240303")
-    // 揪咪移植的 Shizuku 通道（access/ShizukuShell.kt 依赖 rikka API + provider 生成的 AIDL）
+    // Shizuku 通道所需的 API 与 provider
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 

@@ -171,7 +171,7 @@ class RealUsageRepository(
     private val pm = appContext.packageManager
     private val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
-    /** 揪咪探针实时事件入库存档：唯一索引 (pkg,op,timestamp,foreground) 天然去重。
+    /** 实时探针事件入库存档：唯一索引 (pkg,op,timestamp,foreground) 天然去重。
      *  入库前把探针的 appops 全名（android:xxx）归一化为短名（与 dumpsys 口径一致），
      *  保证与历史短名事件同表同口径（否则同一操作会以两种 op 值重复计分）。 */
     suspend fun insertMonitorEvents(rows: List<PermissionEvent>) {

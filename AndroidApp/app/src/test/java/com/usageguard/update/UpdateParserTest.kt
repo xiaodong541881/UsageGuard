@@ -61,6 +61,18 @@ class UpdateParserTest {
     }
 
     @Test
+    fun semverPrereleasePrecedenceMatchesSpec() {
+        assertTrue(isNewerVersion("1.11.1", "1.11.1-beta.1"))
+        assertFalse(isNewerVersion("1.11.0", "1.11.1-beta.1"))
+        assertTrue(isNewerVersion("1.11.1-beta.1", "1.11.0"))
+        assertTrue(compareVersion("1.11.1-beta.10", "1.11.1-beta.2") > 0)
+        assertTrue(compareVersion("1.11.1-alpha", "1.11.1-alpha.1") < 0)
+        assertTrue(compareVersion("1.11.1-beta.1", "1.11.1-beta.alpha") < 0)
+        assertEquals(0, compareVersion("1.11.1-beta.1+build.5", "1.11.1-beta.1+build.9"))
+        assertTrue(isNewerVersion("1.11.1-rc.1", "1.11.1-beta.9"))
+    }
+
+    @Test
     fun formatUpdateSizeUsesMbOrKb() {
         assertEquals("6.2 MB", formatUpdateSize(6_500_000L))
         assertEquals("0.5 MB", formatUpdateSize(512_000L))
