@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -206,12 +207,7 @@ fun BatteryHomeScreen(
         if (advanced) {
             BatteryHealthCard(health)
         } else {
-            BatteryGuideCard(
-                title = "电池健康",
-                message = "开启高级采集后可查看电池健康",
-                actionText = "去开启高级采集",
-                onAction = onOpenAdvanced,
-            )
+            BatteryGuideCard(title = "电池健康")
         }
         Spacer(Modifier.height(12.dp))
         DailyDrainCard(days, today, nowVal, zone)
@@ -245,9 +241,8 @@ fun BatteryHomeScreen(
                 onOpenApp = onOpenApp,
                 caliber = "full",
                 caliberNote = null,
-                emptyText = "逐应用耗电统计需要 Root 权限",
-                emptyActionText = "了解 Root 通道",
-                onEmptyAction = onOpenAdvanced,
+                emptyText = "",
+                locked = true,
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -256,23 +251,19 @@ fun BatteryHomeScreen(
     }
 }
 
-/** 基础模式电池引导卡（统一浅色卡片风格）。 */
+/** 基础模式电池引导卡（禁用态：不提供点击入口）。 */
 @Composable
-private fun BatteryGuideCard(
-    title: String,
-    message: String,
-    actionText: String,
-    onAction: () -> Unit,
-) {
+private fun BatteryGuideCard(title: String) {
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-            Spacer(Modifier.height(4.dp))
-            Text(message, style = MaterialTheme.typography.labelMedium, color = TextSub)
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) {
-                Text(actionText, fontSize = 14.sp)
-            }
+        Column(Modifier.fillMaxWidth().padding(16.dp).alpha(0.45f)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "需开启高级采集",
+                fontSize = 13.sp, color = TextSub,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -445,11 +436,26 @@ private fun AppActivityCard(
     emptyText: String,
     emptyActionText: String? = null,
     onEmptyAction: (() -> Unit)? = null,
+    locked: Boolean = false,
 ) {
     val calLabel = if (caliber == "unplug") "（自上次拔电）" else "（自上次充满）"
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            Text("应用活动（耗电估算）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+        Column(Modifier.fillMaxWidth().padding(16.dp).alpha(if (locked) 0.45f else 1f)) {
+            Text(
+                "应用活动（耗电估算）",
+                fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                color = if (locked) TextSub else TextMain
+            )
+            if (locked) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "需开启高级采集",
+                    fontSize = 13.sp, color = TextSub,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)
+                )
+                return@Column
+            }
             if (!caliberNote.isNullOrBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(caliberNote, fontSize = 11.sp, color = TextFaint)
@@ -755,12 +761,7 @@ fun BatteryAppsScreen(
         ) {
             if (!advanced) {
                 Spacer(Modifier.height(12.dp))
-                BatteryGuideCard(
-                    title = "应用电池用量",
-                    message = "逐应用耗电统计需要 Root 权限",
-                    actionText = "了解 Root 通道",
-                    onAction = onOpenAdvanced,
-                )
+                BatteryGuideCard(title = "应用电池用量")
                 Spacer(Modifier.height(24.dp))
                 return@Column
             }
@@ -924,12 +925,7 @@ fun BatteryAppDetailScreen(
         Column {
             if (!advanced) {
                 Spacer(Modifier.height(12.dp))
-                BatteryGuideCard(
-                    title = "应用耗电详情",
-                    message = "逐应用耗电统计需要 Root 权限",
-                    actionText = "了解 Root 通道",
-                    onAction = onOpenAdvanced,
-                )
+                BatteryGuideCard(title = "应用耗电详情")
                 Spacer(Modifier.height(24.dp))
                 return@Column
             }

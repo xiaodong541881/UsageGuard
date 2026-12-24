@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -569,7 +570,7 @@ fun AppDetailScreen(
                 }
                 if (!advanced) {
                     Spacer(Modifier.height(12.dp))
-                    AppDetailAdvancedGuideCard(onOpenAdvanced)
+                    AppDetailAdvancedGuideCard()
                     Spacer(Modifier.height(12.dp))
                     UsageLimitCard(
                         limit = bd.limit,
@@ -845,21 +846,19 @@ fun AppDetailScreen(
 
 private data class CatStatRow(val cat: String, val count: Int, val bgCount: Int)
 
-/** 基础模式应用详情的高级采集说明卡。 */
+/** 基础模式应用详情的高级采集说明卡（禁用态：不提供点击入口）。 */
 @Composable
-private fun AppDetailAdvancedGuideCard(onOpenAdvanced: () -> Unit) {
+private fun AppDetailAdvancedGuideCard() {
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Text("高级采集未开启", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-            Spacer(Modifier.height(4.dp))
+        Column(Modifier.fillMaxWidth().padding(16.dp).alpha(0.45f)) {
+            Text("高级采集未开启", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+            Spacer(Modifier.height(8.dp))
             Text(
-                "开启高级采集后，可以查看权限调用明细、行为分类、活动时间线、风险分析和逐应用耗电。",
-                fontSize = 13.sp, color = TextSub, lineHeight = 20.sp
+                "需开启高级采集",
+                fontSize = 13.sp, color = TextSub,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(10.dp))
-            Button(onClick = onOpenAdvanced, modifier = Modifier.fillMaxWidth()) {
-                Text("去开启高级采集", fontSize = 15.sp)
-            }
         }
     }
 }

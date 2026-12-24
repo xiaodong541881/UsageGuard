@@ -74,8 +74,8 @@ class AboutScreensTest {
             ChangelogListScreen(onBack = {}, onOpenVersion = { opened = it })
         }
         compose.onNodeWithText("更新日志").assertIsDisplayed()
-        compose.onAllNodesWithText("用量管家 v1.10.0 主要更新").onFirst().performClick()
-        compose.runOnIdle { assertEquals("v1.10.0", opened) }
+        compose.onAllNodesWithText("用量管家 v1.11.0 主要更新").onFirst().performClick()
+        compose.runOnIdle { assertEquals("v1.11.0", opened) }
     }
 
     @Test

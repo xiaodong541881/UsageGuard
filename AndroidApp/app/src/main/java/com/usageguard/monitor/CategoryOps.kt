@@ -21,17 +21,21 @@ val categoryOpsShort: LinkedHashMap<String, List<String>> = linkedMapOf(
     "日历" to listOf("READ_CALENDAR", "WRITE_CALENDAR"),
     "剪贴板" to listOf("READ_CLIPBOARD", "WRITE_CLIPBOARD"),
     "账户" to listOf("GET_ACCOUNTS"),
-    "存储" to listOf(
-        "ACCESS_MEDIA_LOCATION", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO",
-        "READ_MEDIA_VISUAL_USER_SELECTED", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE",
-        "MANAGE_EXTERNAL_STORAGE"
+    "照片与视频" to listOf(
+        "ACCESS_MEDIA_LOCATION", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO",
+        "READ_MEDIA_VISUAL_USER_SELECTED"
+    ),
+    "音频" to listOf("READ_MEDIA_AUDIO"),
+    "文件与存储" to listOf(
+        "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE"
     ),
     "设备标识" to listOf("READ_DEVICE_IDENTIFIERS", "USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER"),
-    "其他" to listOf(
-        "WIFI_SCAN", "NEARBY_WIFI_DEVICES", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT",
-        "BODY_SENSORS", "ACTIVITY_RECOGNITION", "GET_USAGE_STATS", "ACCESS_NOTIFICATIONS",
-        "ACCESS_ACCESSIBILITY", "ACTIVATE_VPN", "SYSTEM_ALERT_WINDOW"
-    ),
+    "附近设备" to listOf("WIFI_SCAN", "NEARBY_WIFI_DEVICES", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT"),
+    "身体与运动" to listOf("BODY_SENSORS", "ACTIVITY_RECOGNITION"),
+    "使用情况" to listOf("GET_USAGE_STATS"),
+    "通知与无障碍" to listOf("ACCESS_NOTIFICATIONS", "ACCESS_ACCESSIBILITY"),
+    "悬浮窗与安装" to listOf("SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES"),
+    "VPN" to listOf("ACTIVATE_VPN"),
 )
 
 /** 全部受管 AppOps 短名（扁平，去重，顺序同分类）。 */
@@ -55,6 +59,7 @@ fun opRuntimePermission(op: String): String? = when (op) {
     "BODY_SENSORS", "ACTIVITY_RECOGNITION" -> "android.permission.$op"
     "NEARBY_WIFI_DEVICES", "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT" -> "android.permission.$op"
     "SYSTEM_ALERT_WINDOW" -> "android.permission.SYSTEM_ALERT_WINDOW"
+    "REQUEST_INSTALL_PACKAGES" -> "android.permission.REQUEST_INSTALL_PACKAGES"
     else -> null
 }
 

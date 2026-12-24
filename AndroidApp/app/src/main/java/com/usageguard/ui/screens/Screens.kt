@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.usageguard.data.repo.BEHAVIOR_CATEGORIES
 import com.usageguard.data.repo.AppRow
 import com.usageguard.data.repo.AppSort
 import com.usageguard.data.repo.BatteryDayRow
@@ -111,6 +113,7 @@ import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppLabel
 import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.BgEventBadge
+import com.usageguard.ui.common.CategoryIcon
 import com.usageguard.ui.common.Chevron
 import com.usageguard.ui.common.EmptyState
 import com.usageguard.ui.common.EventCard
@@ -480,16 +483,16 @@ fun HomeScreen(
                 if (!advanced) {
                     item {
                         Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp)) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(16.dp).alpha(0.45f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text(
-                                    "开启高级采集后显示权限与网络活动",
-                                    style = tnum(MaterialTheme.typography.labelMedium),
-                                    color = TextSub
+                                    "需开启高级采集",
+                                    fontSize = 13.sp,
+                                    color = TextSub,
+                                    textAlign = TextAlign.Center
                                 )
-                                Spacer(Modifier.height(8.dp))
-                                TextButton(onClick = onOpenAdvanced, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                                    Text("去开启高级采集", fontSize = 13.sp)
-                                }
                             }
                         }
                     }
@@ -1071,17 +1074,7 @@ fun RecordsScreen(
             val from = range.start(now, z).toEpochMilli()
             val fg = if (bgOnly) false else null
             val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fg)
-            rows.groupBy { behaviorCategory(it.op ?: "其他") }
-                .map { (cat, list) ->
-                    CatViewRow(
-                        cat = cat,
-                        apps = list.map { it.pkg }.distinct().size,
-                        total = list.size,
-                        bg = list.count { !it.foreground },
-                        lastTs = list.maxOf { it.ts },
-                    )
-                }
-                .sortedByDescending { it.total }
+            buildCategoryViewRows(rows)
         }
     }
 
@@ -1094,15 +1087,20 @@ fun RecordsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("高级采集未开启", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp).alpha(0.45f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            "高级采集未开启", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextSub, modifier = Modifier.fillMaxWidth()
+                        )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "高级采集可以记录应用的权限调用与后台行为。开启后，这里会按时间线展示权限与网络活动记录。",
-                            fontSize = 13.sp, color = TextSub, textAlign = TextAlign.Center, lineHeight = 20.sp
+                            "需开启高级采集",
+                            fontSize = 13.sp, color = TextSub, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(14.dp))
-                        Button(onClick = onOpenAdvanced) { Text("去开启高级采集") }
                     }
                 }
                 Spacer(Modifier.height(24.dp))
@@ -1112,15 +1110,14 @@ fun RecordsScreen(
                 Spacer(Modifier.height(10.dp))
                 if (!advanced && totalLoaded) {
                     Card(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp).alpha(0.45f),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 "高级采集未开启，当前显示历史记录",
-                                fontSize = 12.sp, color = TextSub, modifier = Modifier.weight(1f)
+                                fontSize = 12.sp, color = TextSub, textAlign = TextAlign.Center
                             )
-                            TextButton(onClick = onOpenAdvanced) { Text("去开启", fontSize = 13.sp) }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -1192,6 +1189,27 @@ internal data class CatViewRow(
     val bg: Int,
     val lastTs: Long,
 )
+
+/** 记录页分类视图聚合：固定输出 21 类；有记录的按总次数降序在前，0 次按固定分类顺序排后。 */
+internal fun buildCategoryViewRows(rows: List<EventLogRow>): List<CatViewRow> {
+    val grouped = rows.groupBy { behaviorCategory(it.op ?: "其他") }
+    val active = grouped.map { (cat, list) ->
+        CatViewRow(
+            cat = cat,
+            apps = list.map { it.pkg }.distinct().size,
+            total = list.size,
+            bg = list.count { !it.foreground },
+            lastTs = list.maxOf { it.ts },
+        )
+    }.sortedWith(
+        compareByDescending<CatViewRow> { it.total }
+            .thenBy { row -> BEHAVIOR_CATEGORIES.indexOf(row.cat).let { if (it < 0) Int.MAX_VALUE else it } }
+    )
+    val emptyCats = BEHAVIOR_CATEGORIES.filter { it !in grouped }.map { cat ->
+        CatViewRow(cat = cat, apps = 0, total = 0, bg = 0, lastTs = 0L)
+    }
+    return active + emptyCats
+}
 
 /** 2C 时间线卡片流的合并组与小时桶状态（宿主需为 @Composable）。 */
 @Composable
@@ -1432,13 +1450,17 @@ private fun CatViewRowItem(row: CatViewRow, maxTotal: Int, onOpenCategory: (Stri
                 Spacer(Modifier.height(6.dp))
                 UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
                 Spacer(Modifier.height(4.dp))
-                Text("最近 ${fmtEventTime(row.lastTs, Instant.now(), ZoneId.systemDefault())}", fontSize = 11.sp, color = TextSub)
+                Text(
+                    if (row.lastTs > 0L) "最近 ${fmtEventTime(row.lastTs, Instant.now(), ZoneId.systemDefault())}"
+                    else "最近 暂无记录",
+                    fontSize = 11.sp, color = TextSub
+                )
             }
         }
     }
 }
 
-/** 分类图标：主题色底 + 首字（不硬编码色值）。 */
+/** 分类图标：浅主题色圆角底 + 蓝色单色类别图标（不硬编码色值）。 */
 @Composable
 private fun CatCharIcon(cat: String) {
     Box(
@@ -1448,7 +1470,7 @@ private fun CatCharIcon(cat: String) {
             .background(Primary.copy(alpha = 0.12f)),
         contentAlignment = Alignment.Center
     ) {
-        Text(cat.take(1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Primary)
+        CategoryIcon(cat, Modifier.size(22.dp), Primary)
     }
 }
 
@@ -1586,22 +1608,6 @@ fun SettingsScreen(
                             "当前通道：${methodLabel(mon.method)}",
                             fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain
                         )
-                        Spacer(Modifier.height(4.dp))
-                        val problem = mon.problem
-                        val status = when {
-                            mon.starting -> "正在启动探针…"
-                            mon.running -> "监控运行中 · 累计已采集 ${mon.eventCount} 条事件"
-                            problem != null -> "失败原因：$problem"
-                            else -> "未运行"
-                        }
-                        Text(status, fontSize = 13.sp, color = if (problem != null) PrimaryDark else TextFaint)
-                        if (mon.running) {
-                            Text(
-                                "上次同步：${info?.lastSyncTs?.let { ts -> fmtDateTime(ts) } ?: "—"}",
-                                fontSize = 12.sp, color = TextFaint,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(

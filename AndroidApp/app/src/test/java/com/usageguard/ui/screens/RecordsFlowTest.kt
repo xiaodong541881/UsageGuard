@@ -1,12 +1,15 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import com.usageguard.data.repo.EventLogRow
 import com.usageguard.data.repo.MockUsageRepository
 import com.usageguard.domain.hourBucketLabel
@@ -187,7 +190,10 @@ class RecordsFlowTest {
             }
         }
         composeRule.onNodeWithText("分类").performClick()
-        composeRule.onAllNodesWithText("麦克风").onFirst().performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("麦克风").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithText("麦克风").onFirst().performScrollTo().performClick()
         assertEquals("麦克风", opened)
     }
 
@@ -246,6 +252,31 @@ class RecordsFlowTest {
         }
         composeRule.onNodeWithText("该分类下暂无应用记录").assertIsDisplayed()
         composeRule.onNodeWithText("这段时间没有这类记录。").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `records category search filters ranking and timeline`() {
+        composeRule.setContent {
+            UsageGuardTheme {
+                RecordsCategoryScreen(
+                    cat = "麦克风", range = Range.ALL, repo = repo,
+                    onBack = {}, onOpenApp = {}, onOpenEvent = { _, _, _, _ -> },
+                )
+            }
+        }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("支付宝").fetchSemanticsNodes().isNotEmpty()
+        }
+        val field = composeRule.onNode(hasSetTextAction())
+        field.performTextInput("支付宝")
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("微信").fetchSemanticsNodes().isEmpty())
+        composeRule.onAllNodesWithText("支付宝").onFirst().assertIsDisplayed()
+
+        field.performTextClearance()
+        field.performTextInput("不存在的应用")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("没有找到匹配的内容").assertIsDisplayed()
     }
 
     // ---- 稳定性修复回归：同毫秒不同 op 两组 → 列表 key 含 op，防真机重复 key 崩溃 ----

@@ -21,15 +21,31 @@ class BehaviorTest {
         assertEquals("剪贴板", behaviorCategory("android:read_clipboard"))
         assertEquals("账户", behaviorCategory("android:get_accounts"))
         assertEquals("设备标识", behaviorCategory("android:use_icc_auth_with_device_identifier"))
-        assertEquals("存储", behaviorCategory("android:read_external_storage"))
-        assertEquals("其他", behaviorCategory("android:system_alert_window"))
+        assertEquals("摄像头", behaviorCategory("android:phone_call_camera"))
+        assertEquals("麦克风", behaviorCategory("android:record_audio_output"))
+        assertEquals("短信", behaviorCategory("android:receive_wap_push"))
+        assertEquals("电话", behaviorCategory("android:process_outgoing_calls"))
+        assertEquals("照片与视频", behaviorCategory("android:read_media_images"))
+        assertEquals("照片与视频", behaviorCategory("android:read_media_visual_user_selected"))
+        assertEquals("音频", behaviorCategory("android:read_media_audio"))
+        assertEquals("文件与存储", behaviorCategory("android:read_external_storage"))
+        assertEquals("文件与存储", behaviorCategory("android:manage_external_storage"))
+        assertEquals("附近设备", behaviorCategory("android:wifi_scan"))
+        assertEquals("附近设备", behaviorCategory("android:bluetooth_connect"))
+        assertEquals("身体与运动", behaviorCategory("android:activity_recognition"))
+        assertEquals("使用情况", behaviorCategory("android:get_usage_stats"))
+        assertEquals("通知与无障碍", behaviorCategory("android:access_accessibility"))
+        assertEquals("悬浮窗与安装", behaviorCategory("android:system_alert_window"))
+        assertEquals("悬浮窗与安装", behaviorCategory("android:request_install_packages"))
+        assertEquals("VPN", behaviorCategory("android:activate_vpn"))
     }
 
     @Test
     fun `behaviorCategory handles short names and unknown ops`() {
         assertEquals("定位", behaviorCategory("FINE_LOCATION"))
-        assertEquals("其他", behaviorCategory("android:bluetooth_scan"))
+        assertEquals("附近设备", behaviorCategory("android:bluetooth_scan"))
         assertEquals("其他", behaviorCategory("VIBRATE"))
+        assertEquals(21, BEHAVIOR_CATEGORIES.size)
     }
 
     @Test
@@ -41,12 +57,12 @@ class BehaviorTest {
             row("com.b", "android:record_audio", 50L),
         )
         val groups = groupByBehavior(rows)
-        // 固定顺序：定位/摄像头/麦克风/通讯录/短信/通话记录/电话/日历/剪贴板/账户/存储/设备标识/其他
+        // 固定顺序：定位/摄像头/麦克风/通讯录/…/悬浮窗与安装/…/其他
         assertEquals("定位", groups[0].category)
         assertEquals(1, groups[0].rows.size)
         assertEquals("麦克风", groups[1].category)
         assertEquals("通讯录", groups[2].category)
-        assertEquals("其他", groups[3].category)
+        assertEquals("悬浮窗与安装", groups[3].category)
         assertEquals(listOf(300L), groups[3].rows.map { it.timestamp })
     }
 

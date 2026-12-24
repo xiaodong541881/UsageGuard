@@ -6,7 +6,7 @@
 
 ## 下载安装
 
-- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.10.0 文件名：`UsageGuard-v1.10.0-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.10.0/UsageGuard-v1.10.0-release.apk)）
+- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v1.11.0 文件名：`UsageGuard-v1.11.0-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v1.11.0/UsageGuard-v1.11.0-release.apk)）
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备
 - 不需要 Google 移动服务（GMS）；除检查/下载更新外，其余功能不依赖联网
 - 安装后首次打开可在「基础模式 / 高级模式」中选择：基础模式只需授予「使用情况访问」，无需 Root 即可记录屏幕使用时长、应用列表与电量统计；高级模式按需再开启高级采集
@@ -17,7 +17,7 @@
 - **应用统计**：按今天 / 本周 / 本月查看屏幕与后台使用情况、启动次数、按小时分布、应用排行与分类详情
 - **电池统计**：电量与充电状态、健康信息、每日耗电、应用电池用量；支持「自上次充满 / 自上次拔电」两套统计口径
 - **应用详情与档案**：权限明细、风险分账单、应用组件、存储占用、签名证书、原生库等信息
-- **记录**：权限调用、网络与异常事件时间线，按应用 / 分类筛选，支持搜索与事件详情
+- **记录**：权限调用、网络与异常事件时间线，按应用 / 分类筛选，21 类权限分类与分类详情搜索，支持事件详情
 - **实时监控**：通过 Root、无线调试或 Shizuku 通道启动 shell 身份探针，采集权限调用事件
 - **隐私与权限管理**：隐私仪表盘、应用敏感权限、系统历史、权限一键管理等
 - **检查更新**：设置 → 关于 → 检查更新；自动检查更新默认开启，每天第一次回到前台检查一次，可在关于页关闭；下载新版本后调起系统安装确认（不静默安装）

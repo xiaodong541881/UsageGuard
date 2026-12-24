@@ -184,6 +184,9 @@ class AppDetailScreenTest {
         compose.onAllNodesWithText("条记录", substring = true).onFirst().performScrollTo().performClick()
         compose.onNodeWithText("140.82.121.6:443", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("分类").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("3 次 · 后台 0 次").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("3 次 · 后台 0 次").performScrollTo().assertIsDisplayed() // 微信今日 麦克风×3（前台）
     }
 

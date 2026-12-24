@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,20 +34,28 @@ import com.usageguard.data.repo.UsageRepository
 import com.usageguard.data.repo.behaviorCategory
 import com.usageguard.domain.fmtEventTime
 import com.usageguard.ui.common.AppIcon
+import com.usageguard.ui.common.AppLabel
 import com.usageguard.ui.common.Chevron
 import com.usageguard.ui.common.EmptyState
 import com.usageguard.ui.common.RangeSwitcher
+import com.usageguard.ui.common.SearchField
 import com.usageguard.ui.common.UsageHeader
 import com.usageguard.ui.common.UsageProgressBar
 import com.usageguard.ui.theme.tnum
 import androidx.compose.ui.text.TextStyle
 import com.usageguard.ui.theme.Primary
-import com.usageguard.ui.theme.TextFaint
-import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
+import com.usageguard.ui.theme.TextMain
 import com.usageguard.util.Range
 import java.time.Instant
 import java.time.ZoneId
+
+/** 分类详情搜索匹配：按应用名或包名、不区分大小写；空关键词视为不过滤。 */
+internal fun categoryQueryMatches(label: String, pkg: String, query: String): Boolean {
+    val q = query.trim()
+    if (q.isEmpty()) return true
+    return label.contains(q, ignoreCase = true) || pkg.contains(q, ignoreCase = true)
+}
 
 /** 单分类应用排行行数据（4B：该分类下按 pkg 聚合）。 */
 internal data class CategoryRankRow(
@@ -74,6 +81,7 @@ fun RecordsCategoryScreen(
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
 ) {
     var bgOnly by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
     val zone = remember { ZoneId.systemDefault() }
 
     val ranking by produceState<List<CategoryRankRow>>(emptyList(), cat, range, bgOnly) {
@@ -83,11 +91,12 @@ fun RecordsCategoryScreen(
         val fg = if (bgOnly) false else null
         val rows = repo.permissionEventRows(null, from, n.toEpochMilli(), fg)
             .filter { behaviorCategory(it.op ?: "其他") == cat }
-        val labels = repo.allApps(range, n).associate { it.pkg to it.label }
+        val labels = runCatching { repo.allApps(range, n) }.getOrNull().orEmpty()
+            .associate { it.pkg to it.label }
         value = rows.groupBy { it.pkg }.map { (pkg, list) ->
             CategoryRankRow(
                 pkg = pkg,
-                label = labels[pkg] ?: pkg,
+                label = AppLabel.readable(labels[pkg] ?: pkg, pkg),
                 total = list.size,
                 bg = list.count { !it.foreground },
                 lastTs = list.maxOf { it.ts },
@@ -102,13 +111,24 @@ fun RecordsCategoryScreen(
         val fg = if (bgOnly) false else null
         value = repo.permissionEventRows(null, from, n.toEpochMilli(), fg)
             .filter { behaviorCategory(it.op ?: "其他") == cat }
+            .map { it.copy(label = AppLabel.readable(it.label, it.pkg)) }
             .sortedByDescending { it.ts }
     }
 
-    val maxTotal = ranking.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
-    val flow = rememberRecordFlowState(events)
-    // 切换筛选（日期/全部/后台）后展开状态按原逻辑清掉，不残留
-    var expandedHour by remember(events) { mutableStateOf<String?>(null) }
+    val q = query.trim()
+    val searching = q.isNotEmpty()
+    val shownRanking = if (!searching) ranking else ranking.filter {
+        categoryQueryMatches(it.label, it.pkg, q)
+    }
+    val shownEvents = if (!searching) events else events.filter {
+        categoryQueryMatches(it.label, it.pkg, q)
+    }
+    val noResult = searching && shownRanking.isEmpty() && shownEvents.isEmpty()
+
+    val maxTotal = shownRanking.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
+    val flow = rememberRecordFlowState(shownEvents)
+    // 切换筛选（日期/全部/后台/搜索词）后展开状态按原逻辑清掉，不残留
+    var expandedHour by remember(shownEvents) { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         UsageHeader(onBack, title = "$cat 记录", subtitle = "权限行为大类")
@@ -121,73 +141,79 @@ fun RecordsCategoryScreen(
                 FilterChip("后台", selected = bgOnly) { bgOnly = true }
             }
             Spacer(Modifier.height(12.dp))
+            SearchField(query, { query = it }, "搜索应用名或包名")
+            Spacer(Modifier.height(12.dp))
         }
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item(key = "rank-title") {
-                Text(
-                    "应用排行", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                )
-            }
-            if (ranking.isEmpty()) {
-                item(key = "rank-empty") { EmptyState("该分类下暂无应用记录", modifier = Modifier.fillMaxWidth()) }
+            if (noResult) {
+                item(key = "search-empty") {
+                    EmptyState("没有找到匹配的内容", modifier = Modifier.fillMaxWidth())
+                }
             } else {
-                items(ranking, key = { it.pkg }) { row ->
-                    Card(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onOpenApp(row.pkg) }
-                    ) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            AppIcon(pkg = row.pkg, label = row.label, size = 40.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                item(key = "rank-title") {
+                    Text(
+                        "应用排行", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
+                    )
+                }
+                if (shownRanking.isEmpty()) {
+                    item(key = "rank-empty") { EmptyState("该分类下暂无应用记录", modifier = Modifier.fillMaxWidth()) }
+                } else {
+                    items(shownRanking, key = { it.pkg }) { row ->
+                        Card(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onOpenApp(row.pkg) }
+                        ) {
+                            Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AppIcon(pkg = row.pkg, label = row.label, size = 40.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            row.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                                        )
+                                        Text("${row.total} 次", style = tnum(TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold)), color = Primary)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        row.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                                        buildString {
+                                            if (row.bg > 0) append("后台 ${row.bg} 次 · ")
+                                            append("最近 ${fmtEventTime(row.lastTs, Instant.now(), zone)}")
+                                        },
+                                        style = tnum(TextStyle(fontSize = 11.sp)), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
-                                    Text("${row.total} 次", style = tnum(TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold)), color = Primary)
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    buildString {
-                                        if (row.bg > 0) append("后台 ${row.bg} 次 · ")
-                                        append("最近 ${fmtEventTime(row.lastTs, Instant.now(), zone)}")
-                                    },
-                                    style = tnum(TextStyle(fontSize = 11.sp)), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Chevron()
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Chevron()
                         }
                     }
                 }
-            }
-            item(key = "flow-title") {
-                Text(
-                    "事件时间线", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
-                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                item(key = "flow-title") {
+                    Text(
+                        "事件时间线", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                    )
+                }
+                timelineFlowItems(
+                    state = flow,
+                    expandedHour = expandedHour,
+                    onToggleHour = { expandedHour = it },
+                    hasMore = false,
+                    loadingMore = false,
+                    emptyText = if (searching) "没有找到匹配的内容" else "这段时间没有这类记录。",
+                    onLoadMore = {},
+                    onOpenEvent = onOpenEvent,
                 )
             }
-            timelineFlowItems(
-                state = flow,
-                expandedHour = expandedHour,
-                onToggleHour = { expandedHour = it },
-                hasMore = false,
-                loadingMore = false,
-                emptyText = "这段时间没有这类记录。",
-                onLoadMore = {},
-                onOpenEvent = onOpenEvent,
-            )
             item { Spacer(Modifier.height(24.dp)) }
         }
     }

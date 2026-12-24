@@ -1,5 +1,6 @@
 package com.usageguard.monitor
 
+import com.usageguard.data.repo.BEHAVIOR_CATEGORIES
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,8 +59,23 @@ class CategoryOpsTest {
 
     @Test
     fun `privacy sensitive categories are present`() {
-        for (cat in listOf("定位", "摄像头", "麦克风", "通讯录", "短信", "通话记录", "电话", "剪贴板", "账户", "设备标识")) {
+        for (cat in listOf(
+            "定位", "摄像头", "麦克风", "通讯录", "短信", "通话记录", "电话", "日历",
+            "剪贴板", "账户", "照片与视频", "音频", "文件与存储", "设备标识", "附近设备",
+            "身体与运动", "使用情况", "通知与无障碍", "悬浮窗与安装", "VPN",
+        )) {
             assertTrue("缺少类别 $cat", categoryOpsShort.containsKey(cat))
         }
+    }
+
+    @Test
+    fun `category ops cover all behavior categories except fallback other`() {
+        assertEquals(21, BEHAVIOR_CATEGORIES.size)
+        assertEquals(BEHAVIOR_CATEGORIES - "其他", categoryOpsShort.keys.toList())
+        assertEquals(listOf("SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES"), categoryOpsShort["悬浮窗与安装"])
+        assertEquals(listOf("READ_MEDIA_AUDIO"), categoryOpsShort["音频"])
+        assertEquals(listOf("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE"), categoryOpsShort["文件与存储"])
+        assertEquals(listOf("GET_USAGE_STATS"), categoryOpsShort["使用情况"])
+        assertEquals(listOf("ACTIVATE_VPN"), categoryOpsShort["VPN"])
     }
 }

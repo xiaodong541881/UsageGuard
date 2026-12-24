@@ -506,27 +506,43 @@ interface UsageRepository {
 
 // ---------- 行为分类（记录页分组 / 应用详情明细共用） ----------
 
-private val BEHAVIOR_ORDER = listOf(
+/** 行为分类固定顺序（全应用统一，共 21 类；其他只用于无法归类的操作兜底）。 */
+val BEHAVIOR_CATEGORIES = listOf(
     "定位", "摄像头", "麦克风", "通讯录", "短信", "通话记录",
-    "电话", "日历", "剪贴板", "账户", "存储", "设备标识", "其他",
+    "电话", "日历", "剪贴板", "账户", "照片与视频", "音频",
+    "文件与存储", "设备标识", "附近设备", "身体与运动",
+    "使用情况", "通知与无障碍", "悬浮窗与安装", "VPN", "其他",
 )
 
 /** 把 appops 操作名（短名或 android: 全名）归类为行为类别。 */
 fun behaviorCategory(op: String): String {
     val o = op.removePrefix("android:").uppercase()
     return when (o) {
-        "FINE_LOCATION", "COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "MONITOR_LOCATION", "GNSS" -> "定位"
-        "CAMERA" -> "摄像头"
-        "RECORD_AUDIO" -> "麦克风"
+        "FINE_LOCATION", "COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION",
+        "MONITOR_LOCATION", "GNSS", "LOCATION_UPDATE" -> "定位"
+        "CAMERA", "PHONE_CALL_CAMERA" -> "摄像头"
+        "RECORD_AUDIO", "PHONE_CALL_MICROPHONE", "RECORD_AUDIO_OUTPUT" -> "麦克风"
         "READ_CONTACTS", "WRITE_CONTACTS" -> "通讯录"
-        "READ_SMS", "RECEIVE_SMS", "SEND_SMS", "WRITE_SMS" -> "短信"
+        "READ_SMS", "READ_ICC_SMS", "RECEIVE_SMS", "RECEIVE_MMS",
+        "RECEIVE_WAP_PUSH", "SEND_SMS", "WRITE_SMS" -> "短信"
         "READ_CALL_LOG", "WRITE_CALL_LOG" -> "通话记录"
-        "READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE", "READ_PRECISE_PHONE_STATE" -> "电话"
+        "READ_PHONE_STATE", "READ_PHONE_NUMBERS", "CALL_PHONE",
+        "PROCESS_OUTGOING_CALLS", "READ_PRECISE_PHONE_STATE" -> "电话"
         "READ_CALENDAR", "WRITE_CALENDAR" -> "日历"
         "READ_CLIPBOARD", "WRITE_CLIPBOARD" -> "剪贴板"
         "GET_ACCOUNTS" -> "账户"
-        "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_AUDIO" -> "存储"
+        "ACCESS_MEDIA_LOCATION", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO",
+        "READ_MEDIA_VISUAL_USER_SELECTED" -> "照片与视频"
+        "READ_MEDIA_AUDIO" -> "音频"
+        "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE" -> "文件与存储"
         "READ_DEVICE_IDENTIFIERS", "USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER" -> "设备标识"
+        "WIFI_SCAN", "NEARBY_WIFI_DEVICES", "BLUETOOTH_SCAN",
+        "BLUETOOTH_CONNECT", "READ_WIFI_INFO" -> "附近设备"
+        "BODY_SENSORS", "ACTIVITY_RECOGNITION" -> "身体与运动"
+        "GET_USAGE_STATS" -> "使用情况"
+        "ACCESS_NOTIFICATIONS", "ACCESS_ACCESSIBILITY" -> "通知与无障碍"
+        "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES" -> "悬浮窗与安装"
+        "ACTIVATE_VPN" -> "VPN"
         else -> "其他"
     }
 }
@@ -545,9 +561,17 @@ fun labelCategory(label: String): String {
         l.contains("日历") -> "日历"
         l.contains("剪贴板") -> "剪贴板"
         l.contains("账户") -> "账户"
-        l.contains("存储") || l.contains("文件") || l.contains("照片") || l.contains("视频") ||
-            l.contains("音频") || l.contains("音乐") -> "存储"
-        l.contains("设备标识") || l.contains("身体") || l.contains("传感器") -> "设备标识"
+        l.contains("照片") || l.contains("视频") || l.contains("媒体") -> "照片与视频"
+        l.contains("音频") || l.contains("音乐") -> "音频"
+        l.contains("存储") || l.contains("文件") || l.contains("所有文件") -> "文件与存储"
+        l.contains("设备标识") -> "设备标识"
+        l.contains("wifi") || l.contains("wi-fi") || l.contains("蓝牙") ||
+            l.contains("附近设备") -> "附近设备"
+        l.contains("身体") || l.contains("传感器") || l.contains("运动") -> "身体与运动"
+        l.contains("使用情况") -> "使用情况"
+        l.contains("通知") || l.contains("无障碍") -> "通知与无障碍"
+        l.contains("悬浮窗") || l.contains("安装未知") -> "悬浮窗与安装"
+        l.contains("vpn") -> "VPN"
         else -> "其他"
     }
 }
@@ -567,7 +591,7 @@ fun isCold(row: AppRow, now: Long, days: Int = 7): Boolean =
 
 /** 按行为类别分组（固定类别顺序，组内按时间倒序）。 */
 fun groupByBehavior(rows: List<PermissionRecordRow>): List<BehaviorGroup> =
-    BEHAVIOR_ORDER.mapNotNull { cat ->
+    BEHAVIOR_CATEGORIES.mapNotNull { cat ->
         val inCat = rows.filter { behaviorCategory(it.op) == cat }
             .sortedByDescending { it.timestamp }
         if (inCat.isEmpty()) null else BehaviorGroup(cat, inCat)
