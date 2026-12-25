@@ -200,7 +200,7 @@ class RealUsageRepository(
     private val appContext = context.applicationContext
     private val zone: ZoneId = ZoneId.systemDefault()
     val database: AppDatabase = database ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "usage_guard.db")
-        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
         .build()
     private val dao = this.database.usageDao()
     private val pm = appContext.packageManager
@@ -460,11 +460,23 @@ class RealUsageRepository(
                         installedAt = nowMs, uninstalledAt = null, lastSeenAt = nowMs,
                     )
                 )
+                dao.insertInstallEvent(
+                    com.usageguard.data.db.InstallEventEntity(
+                        pkg = s.pkg, label = labelOf(s.pkg), type = "INSTALL",
+                        ts = nowMs, source = s.source.label,
+                    )
+                )
             }
         }
         for (prev in old.values) {
             if (prev.pkg !in installed && prev.uninstalledAt == null) {
                 dao.markUninstalled(prev.pkg, nowMs)
+                dao.insertInstallEvent(
+                    com.usageguard.data.db.InstallEventEntity(
+                        pkg = prev.pkg, label = prev.label, type = "UNINSTALL",
+                        ts = nowMs, source = prev.source,
+                    )
+                )
             }
         }
     }
@@ -821,15 +833,26 @@ class RealUsageRepository(
             dao.deleteAppBatterySnapshotsOlderThan(cutoffDate)
             dao.deleteNotificationDailyOlderThan(cutoffDate)
         }
+        dao.deleteInstallEventsBefore(cutoff)
+        dao.deleteStandbyRecordsBefore(cutoff)
     }
 
-    /** 一键清空全部本地记录（使用时长汇总与风险快照一并清空；调用前需确认弹窗）。 */
+    /** 一键清空全部本地记录（全部业务表清空并回收数据库文件空间；调用前需确认弹窗）。 */
     suspend fun clearAllRecords() {
-        dao.clearPermissionEvents()
-        dao.clearNetEvents()
-        dao.clearAbnormalEvents()
-        dao.clearRiskSnapshots()
-        dao.clearDailyUsage()
+        withContext(Dispatchers.IO) {
+            dao.clearPermissionEvents()
+            dao.clearNetEvents()
+            dao.clearAbnormalEvents()
+            dao.clearRiskSnapshots()
+            dao.clearDailyUsage()
+            dao.clearDailyCounter()
+            dao.clearBatterySnapshots()
+            dao.clearAppBatterySnapshots()
+            dao.clearNotificationDaily()
+            dao.clearInstallHistory()
+            dao.clearInstallEvents()
+            runCatching { database.openHelper.writableDatabase.execSQL("VACUUM") }
+        }
     }
 
     /** 导出记录（权限 / 网络）到系统下载目录，支持时间范围与 CSV / JSON / 文本格式。
@@ -2149,6 +2172,513 @@ class RealUsageRepository(
         )
     }
 
+    // ==================== v2.3.0 应用分类 / 数据管理 / 安装时间线 / 待机监测 ====================
+
+    private suspend fun ensureCategoriesSeeded() {
+        if (dao.allAppCategories().isEmpty()) {
+            val now = System.currentTimeMillis()
+            dao.upsertAppCategories(
+                com.usageguard.data.category.AppCategoryCatalog.presets.map {
+                    com.usageguard.data.db.AppCategoryEntity(
+                        id = it.id, name = it.nameZh, color = it.color,
+                        isPreset = true, sortOrder = it.id, createdAt = now,
+                    )
+                }
+            )
+        }
+    }
+
+    private fun categoryEntityToModel(e: com.usageguard.data.db.AppCategoryEntity) =
+        AppCategory(e.id, e.name, e.color, e.isPreset, e.sortOrder)
+
+    /** 补全已安装 + 历史 + 用量记录出现过的应用的自动归类（不覆盖任何已有归属）。 */
+    private suspend fun ensureAutoAssignments() {
+        val existing = dao.allCategoryAssignments().associateBy { it.pkg }.toMutableMap()
+        val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList())
+        val installedSystems = snaps.associate { it.pkg to it.system }
+        val known = LinkedHashSet<String>()
+        known += snaps.filter { it.installed }.map { it.pkg }
+        known += dao.allInstallHistory().map { it.pkg }
+        known += dao.allDailyUsage().map { it.pkg }
+        val now = System.currentTimeMillis()
+        val fresh = ArrayList<com.usageguard.data.db.AppCategoryAssignment>()
+        for (pkg in known) {
+            if (pkg in existing) continue
+            if (!AppLabel.isPackageName(pkg)) continue
+            val isSys = installedSystems[pkg] ?: isSystemPackage(pkg)
+            val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(pkg, androidCat, isSys)
+            fresh += com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, now)
+        }
+        if (fresh.isNotEmpty()) dao.upsertCategoryAssignments(fresh)
+    }
+
+    override suspend fun appCategories(): List<AppCategory> = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        dao.allAppCategories().map { categoryEntityToModel(it) }
+    }
+
+    override suspend fun createAppCategory(name: String, color: Int): Int = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return@withContext -1
+        val all = dao.allAppCategories()
+        if (all.any { it.name.equals(trimmed, ignoreCase = true) }) return@withContext -1
+        val maxOrder = all.maxOfOrNull { it.sortOrder } ?: 0
+        dao.upsertAppCategory(
+            com.usageguard.data.db.AppCategoryEntity(
+                name = trimmed, color = color, isPreset = false,
+                sortOrder = maxOrder + 1, createdAt = System.currentTimeMillis(),
+            )
+        ).toInt()
+    }
+
+    override suspend fun updateAppCategory(id: Int, name: String?, color: Int?): Boolean = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        val cur = dao.appCategoryById(id) ?: return@withContext false
+        if (id == com.usageguard.data.category.CategoryIds.UNCLASSIFIED) return@withContext false
+        val newName = name?.trim()?.takeIf { it.isNotEmpty() } ?: cur.name
+        if (name != null && newName != cur.name && dao.allAppCategories().any { it.id != id && it.name.equals(newName, ignoreCase = true) }) {
+            return@withContext false
+        }
+        dao.upsertAppCategory(cur.copy(name = newName, color = color ?: cur.color))
+        true
+    }
+
+    override suspend fun deleteAppCategory(id: Int): Boolean = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        val cur = dao.appCategoryById(id) ?: return@withContext false
+        if (cur.isPreset) return@withContext false
+        val fallback = com.usageguard.data.category.CategoryIds.UNCLASSIFIED
+        val affected = dao.allCategoryAssignments().filter { it.categoryId == id }
+        val now = System.currentTimeMillis()
+        // 自定义分类删除后，其下应用回到自动归类（不强制留在未分类，允许后续自动匹配）
+        for (a in affected) {
+            val isSys = isSystemPackage(a.pkg)
+            val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(a.pkg, androidCat, isSys)
+            dao.upsertCategoryAssignment(a.copy(categoryId = if (cid == id) fallback else cid, source = src, updatedAt = now))
+        }
+        dao.deleteCustomCategory(id)
+        true
+    }
+
+    private fun rangeDates(range: Range, now: Instant): Pair<String, String> {
+        val from = when (range) {
+            Range.ALL -> "1970-01-01"
+            else -> Instant.ofEpochMilli(range.start(now, zone).toEpochMilli()).atZone(zone).toLocalDate().format(fmt)
+        }
+        val to = now.atZone(zone).toLocalDate().format(fmt)
+        return from to to
+    }
+
+    private suspend fun buildCategoryStats(
+        range: Range, includeSystem: Boolean, now: Instant,
+    ): Triple<List<CategoryStat>, Long, String?> = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        ensureAutoAssignments()
+        val cats = dao.allAppCategories().map { categoryEntityToModel(it) }
+        val assignments = dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
+        val (fromDate, toDate) = rangeDates(range, now)
+        val rows = dao.dailyUsageBetween(fromDate, toDate)
+        val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList())
+        val installedSnaps = snaps.filter { it.installed }.associateBy { it.pkg }
+        val systemCache = HashMap<String, Boolean>()
+        fun isSystem(pkg: String): Boolean = systemCache.getOrPut(pkg) {
+            installedSnaps[pkg]?.system ?: run {
+                val bi = com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(pkg)
+                bi == com.usageguard.data.category.CategoryIds.SYSTEM || isSystemPackage(pkg)
+            }
+        }
+        val advancedOn = advanced()
+        val trafficByPkg: Map<String, Long>? = if (advancedOn) {
+            runCatching { networkTraffic(range, now).rows.associate { it.pkg to (it.rxBytes + it.txBytes) } }.getOrNull()
+        } else null
+        val notifByPkg: Map<String, Int>? = if (advancedOn) {
+            runCatching { dao.notificationCountsBetween(fromDate, toDate).groupBy { it.pkg }.mapValues { e -> e.value.sumOf { it.count } } }.getOrNull()
+        } else null
+        val batteryByPkg: Map<String, Double>? = if (advancedOn) {
+            runCatching {
+                dao.appBatterySnapshotsBetween(fromDate, toDate)
+                    .filter { it.totalMah != null }
+                    .groupBy { it.pkg }
+                    .mapValues { e -> e.value.sumOf { it.totalMah ?: 0L }.toDouble() }
+                    .filterValues { it > 0.0 }
+            }.getOrNull()
+        } else null
+
+        data class Acc(
+            var fg: Long = 0, var launches: Int = 0, val days: MutableSet<String> = mutableSetOf(),
+            var bgMs: Long = 0, var hasBgMs: Boolean = false, var bgCalls: Int = 0,
+            var lastUsed: Long = 0,
+        )
+        val byPkg = HashMap<String, Acc>()
+        for (r in rows) {
+            if (r.foregroundMs <= 0 && r.launches <= 0 && (r.bgMs ?: 0L) <= 0 && r.bgCalls <= 0) continue
+            if (!includeSystem && isSystem(r.pkg)) continue
+            val a = byPkg.getOrPut(r.pkg) { Acc() }
+            a.fg += r.foregroundMs
+            a.launches += r.launches
+            if (r.foregroundMs > 0 || r.launches > 0) a.days += r.date
+            r.bgMs?.let { a.bgMs += it; a.hasBgMs = true }
+            a.bgCalls += r.bgCalls
+        }
+        val totalAll = byPkg.values.sumOf { it.fg }
+        val grouped = byPkg.entries.groupBy { assignments[it.key] ?: com.usageguard.data.category.CategoryIds.UNCLASSIFIED }
+        val unAvail: String? = when {
+            !advancedOn -> "开启高级采集后可查看后台时长、流量、电量与通知次数"
+            else -> null
+        }
+        val stats = cats.map { cat ->
+            val entries = grouped[cat.id].orEmpty()
+            val catTotal = entries.sumOf { it.value.fg }
+            val appStats = entries.map { (pkg, a) ->
+                val inst = installedSnaps[pkg]
+                CategoryAppStat(
+                    pkg = pkg,
+                    label = labelOf(pkg),
+                    usageMs = a.fg,
+                    launches = a.launches,
+                    usedDays = a.days.size,
+                    bgMs = if (advancedOn && a.hasBgMs) a.bgMs else if (advancedOn) 0L else null,
+                    bgCalls = if (advancedOn) a.bgCalls else null,
+                    trafficBytes = trafficByPkg?.get(pkg),
+                    mah = batteryByPkg?.get(pkg),
+                    notifCount = notifByPkg?.get(pkg) ?: if (advancedOn) 0 else null,
+                    isSystem = isSystem(pkg),
+                    installed = installedSnaps.containsKey(pkg),
+                    lastUsedAt = a.lastUsed,
+                    installer = inst?.installer,
+                )
+            }.sortedByDescending { it.usageMs }
+            CategoryStat(
+                category = cat,
+                totalMs = catTotal,
+                appCount = appStats.size,
+                percent = if (totalAll > 0) catTotal.toFloat() / totalAll else 0f,
+                apps = appStats,
+            )
+        }.sortedWith(compareByDescending<CategoryStat> { it.category.id == com.usageguard.data.category.CategoryIds.UNCLASSIFIED }
+            .thenByDescending { it.totalMs })
+        Triple(stats, totalAll, unAvail)
+    }
+
+    override suspend fun categoryStats(range: Range, includeSystem: Boolean, now: Instant): CategoryStatsResult {
+        val (stats, total, unAvail) = buildCategoryStats(range, includeSystem, now)
+        return CategoryStatsResult(range, includeSystem, total, stats, advanced(), unAvail)
+    }
+
+    override suspend fun categoryApps(categoryId: Int, range: Range, includeSystem: Boolean, now: Instant): List<CategoryAppStat> {
+        val (stats, _, _) = buildCategoryStats(range, includeSystem, now)
+        return stats.firstOrNull { it.category.id == categoryId }?.apps ?: emptyList()
+    }
+
+    override suspend fun categoryPkgs(categoryId: Int): Set<String> = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        ensureAutoAssignments()
+        dao.allCategoryAssignments().filter { it.categoryId == categoryId }.map { it.pkg }.toSet()
+    }
+
+    override suspend fun categoryOfApp(pkg: String): Int? = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        dao.categoryAssignmentOf(pkg)?.categoryId ?: run {
+            val isSys = isSystemPackage(pkg)
+            val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(pkg, androidCat, isSys)
+            dao.upsertCategoryAssignment(
+                com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, System.currentTimeMillis())
+            )
+            cid
+        }
+    }
+
+    override suspend fun categoryAssignmentMap(): Map<String, Int> = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        ensureAutoAssignments()
+        dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
+    }
+
+    override suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        if (dao.appCategoryById(categoryId) == null) return@withContext false
+        dao.upsertCategoryAssignment(
+            com.usageguard.data.db.AppCategoryAssignment(pkg, categoryId, "USER", System.currentTimeMillis())
+        )
+        true
+    }
+
+    override suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        if (dao.appCategoryById(categoryId) == null) return@withContext 0
+        val now = System.currentTimeMillis()
+        dao.upsertCategoryAssignments(pkgs.distinct().map {
+            com.usageguard.data.db.AppCategoryAssignment(it, categoryId, "USER", now)
+        })
+        pkgs.distinct().size
+    }
+
+    override suspend fun reclassifyApps(dryRun: Boolean): Int = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        ensureAutoAssignments()
+        val assignments = dao.allCategoryAssignments()
+        val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
+        val now = System.currentTimeMillis()
+        val changed = ArrayList<com.usageguard.data.db.AppCategoryAssignment>()
+        for (a in assignments) {
+            if (a.source == "USER") continue
+            val isSys = snaps[a.pkg]?.system ?: isSystemPackage(a.pkg)
+            val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(a.pkg, androidCat, isSys)
+            if (cid != a.categoryId || src != a.source) {
+                changed += a.copy(categoryId = cid, source = src, updatedAt = now)
+            }
+        }
+        if (!dryRun && changed.isNotEmpty()) dao.upsertCategoryAssignments(changed)
+        changed.size
+    }
+
+    override suspend fun categoryManagementRows(): List<Pair<AppCategory, Int>> = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        ensureAutoAssignments()
+        val counts = dao.allCategoryAssignments().groupingBy { it.categoryId }.eachCount()
+        dao.allAppCategories().map { categoryEntityToModel(it) to (counts[it.id] ?: 0) }
+    }
+
+    override suspend fun allAppsForCategoryPicker(includeSystem: Boolean): List<AppRow> {
+        return allApps(Range.ALL).filter { includeSystem || !it.isSystem }
+    }
+
+    override suspend fun installEvents(limit: Int): List<InstallEventRow> = withContext(Dispatchers.IO) {
+        dao.recentInstallEvents(limit).map {
+            InstallEventRow(it.pkg, it.label, it.type, it.ts, it.source, it.versionName)
+        }
+    }
+
+    override suspend fun appInstallEvents(pkg: String, limit: Int): List<InstallEventRow> = withContext(Dispatchers.IO) {
+        dao.installEventsOf(pkg, limit).map {
+            InstallEventRow(it.pkg, it.label, it.type, it.ts, it.source, it.versionName)
+        }
+    }
+
+    override suspend fun categoryChart(categoryId: Int, range: Range, includeSystem: Boolean, now: Instant): CategoryChartData =
+        withContext(Dispatchers.IO) {
+            ensureCategoriesSeeded()
+            ensureAutoAssignments()
+            val pkgs = dao.allCategoryAssignments().filter { it.categoryId == categoryId }.map { it.pkg }.toSet()
+            if (pkgs.isEmpty()) return@withContext CategoryChartData(emptyList(), emptyList(), range == Range.TODAY)
+            val today = now.atZone(zone).toLocalDate()
+            val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
+            val filteredPkgs = pkgs.filter { p ->
+                includeSystem || !(snaps[p]?.system ?: (com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(p) == com.usageguard.data.category.CategoryIds.SYSTEM || isSystemPackage(p)))
+            }.toSet()
+            suspend fun sumBetween(from: LocalDate, to: LocalDate): Long =
+                dao.dailyUsageBetween(from.format(fmt), to.format(fmt))
+                    .filter { it.pkg in filteredPkgs }.sumOf { it.foregroundMs }
+
+            when (range) {
+                Range.TODAY -> {
+                    val fromMs = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                    val toMs = now.toEpochMilli()
+                    val events = UsageSessionReader.readEvents(appContext, fromMs, toMs)
+                    val minutes = foregroundMinutesByHour(foregroundSessions(events, toMs), today) { it in filteredPkgs }
+                    val cur = sumBetween(today, today)
+                    val prev = sumBetween(today.minusDays(1), today.minusDays(1))
+                    CategoryChartData(
+                        labels = (0..23).map { String.format("%02d:00", it) },
+                        valuesMinutes = minutes,
+                        isHourly = true,
+                        previousTotalMs = prev,
+                        currentTotalMs = cur,
+                    )
+                }
+                Range.WEEK -> {
+                    val monday = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+                    val daily = dao.dailyUsageBetween(monday.format(fmt), monday.plusDays(6).format(fmt))
+                        .filter { it.pkg in filteredPkgs }.groupBy { it.date }.mapValues { it.value.sumOf { r -> r.foregroundMs } }
+                    val dayLabels = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+                    val values = (0..6).map { i ->
+                        ((daily[monday.plusDays(i.toLong()).format(fmt)] ?: 0L) / 60_000L).toInt()
+                    }
+                    val prevStart = monday.minusDays(7)
+                    val prev = dao.dailyUsageBetween(prevStart.format(fmt), prevStart.plusDays(6).format(fmt))
+                        .filter { it.pkg in filteredPkgs }.sumOf { it.foregroundMs }
+                    CategoryChartData(
+                        labels = dayLabels, valuesMinutes = values, isHourly = false,
+                        previousTotalMs = prev, currentTotalMs = sumBetween(monday, today),
+                    )
+                }
+                Range.MONTH -> {
+                    val first = today.withDayOfMonth(1)
+                    val days = today.lengthOfMonth()
+                    val daily = dao.dailyUsageBetween(first.format(fmt), first.plusDays((days - 1).toLong()).format(fmt))
+                        .filter { it.pkg in filteredPkgs }.groupBy { it.date }.mapValues { it.value.sumOf { r -> r.foregroundMs } }
+                    val values = (1..days).map { d ->
+                        ((daily[first.plusDays((d - 1).toLong()).format(fmt)] ?: 0L) / 60_000L).toInt()
+                    }
+                    val prevFirst = first.minusMonths(1)
+                    val prevDays = prevFirst.lengthOfMonth()
+                    val prev = dao.dailyUsageBetween(prevFirst.format(fmt), prevFirst.plusDays((prevDays - 1).toLong()).format(fmt))
+                        .filter { it.pkg in filteredPkgs }.sumOf { it.foregroundMs }
+                    CategoryChartData(
+                        labels = (1..days).map { it.toString() }, valuesMinutes = values, isHourly = false,
+                        previousTotalMs = prev, currentTotalMs = sumBetween(first, today),
+                    )
+                }
+                else -> {
+                    val rows = dao.allDailyUsage().filter { it.pkg in filteredPkgs }
+                    val byWeek = rows.groupBy {
+                        LocalDate.parse(it.date).with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+                    }.toSortedMap()
+                    val weeks = byWeek.entries.toList().takeLast(12)
+                    CategoryChartData(
+                        labels = weeks.map { it.key.format(DateTimeFormatter.ofPattern("MM-dd")) },
+                        valuesMinutes = weeks.map { (it.value.sumOf { r -> r.foregroundMs } / 60_000L).toInt() },
+                        isHourly = false, previousTotalMs = null,
+                        currentTotalMs = rows.sumOf { it.foregroundMs },
+                    )
+                }
+            }
+        }
+
+    override suspend fun storageBreakdown(): StorageBreakdown = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        val dbFile = appContext.getDatabasePath("usage_guard.db")
+        fun len(f: File?): Long = if (f != null && f.exists()) f.length() else 0L
+        val dbBytes = len(dbFile)
+        val walBytes = len(File(dbFile.path + "-wal"))
+        val shmBytes = len(File(dbFile.path + "-shm"))
+        fun dirSize(dir: File?): Long {
+            if (dir == null || !dir.exists()) return 0L
+            return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        val backupBytes = dirSize(backupRoot())
+        val exportDir = runCatching { android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+        val exportBytes = exportDir?.listFiles()?.filter {
+            it.isFile && (it.name.startsWith("usageguard", true) || it.name.startsWith("使用记录", true) || it.name.startsWith("permission", true) || it.name.startsWith("network", true))
+        }?.sumOf { it.length() } ?: 0L
+        val appSizes = runCatching {
+            val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
+            val pm = appContext.packageManager
+            val flags = 0
+            var apk = 0L; var data = 0L; var cache = 0L
+            val um = android.os.UserHandle.getUserHandleForUid(android.os.Process.myUid())
+            @Suppress("DEPRECATION")
+            val installedApps = pm.getInstalledApplications(flags)
+            for (i in installedApps.indices) {
+                val ai = installedApps[i]
+                val st = runCatching { stats?.queryStatsForPackage(ai.storageUuid, ai.packageName, um) }.getOrNull() ?: continue
+                apk += st.appBytes; data += st.dataBytes; cache += st.cacheBytes
+            }
+            Triple(apk, data, cache)
+        }.getOrElse { Triple(0L, 0L, 0L) }
+        val tableNames = listOf(
+            "permission_event", "net_event", "abnormal_event", "risk_snapshot", "app_daily_usage",
+            "daily_counter", "battery_snapshot", "app_battery_snapshot", "notification_daily",
+            "app_install_history", "install_event", "standby_record", "app_category", "app_category_assignment",
+        )
+        val counts = runCatching {
+            mapOf(
+                "permission_event" to dao.permissionEventCount(),
+                "net_event" to dao.netEventCount(),
+                "abnormal_event" to dao.abnormalEventCount(),
+                "app_daily_usage" to dao.dailyUsageCount(),
+                "daily_counter" to dao.dailyCounterCount(),
+                "battery_snapshot" to dao.batterySnapshotTotal(),
+                "app_battery_snapshot" to dao.appBatterySnapshotCount(),
+                "notification_daily" to dao.notificationDailyCount(),
+                "app_install_history" to dao.installHistoryCount(),
+                "install_event" to dao.installEventCount(),
+            )
+        }.getOrDefault(emptyMap())
+        val tables = tableNames.map { name ->
+            val rows = counts[name] ?: runCatching {
+                val db = database.openHelper.readableDatabase
+                db.query("SELECT COUNT(*) FROM `$name`").use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+            }.getOrDefault(0L)
+            val bytes = runCatching {
+                val db = database.openHelper.readableDatabase
+                db.query("SELECT COALESCE(SUM(pgsize),0) FROM dbstat WHERE name = ?", arrayOf(name)).use { c ->
+                    if (c.moveToFirst()) c.getLong(0) else 0L
+                }
+            }.getOrDefault(0L)
+            TableStorageRow(name, rows, bytes)
+        }
+        val total = dbBytes + walBytes + shmBytes + backupBytes + exportBytes + appSizes.first + appSizes.second + appSizes.third
+        StorageBreakdown(dbBytes, walBytes, shmBytes, backupBytes, exportBytes,
+            appSizes.first, appSizes.third, appSizes.second, total, tables)
+    }
+
+    override suspend fun compressDatabase(): Long = withContext(Dispatchers.IO) {
+        runCatching {
+            val db = database.openHelper.writableDatabase
+            db.execSQL("VACUUM")
+            val dbFile = appContext.getDatabasePath("usage_guard.db")
+            lenOf(dbFile)
+        }.getOrDefault(0L)
+    }
+
+    private fun lenOf(f: File?): Long = if (f != null && f.exists()) f.length() else 0L
+
+    override suspend fun appStorageRows(): List<AppStorageRow> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
+            val pm = appContext.packageManager
+            val um = android.os.UserHandle.getUserHandleForUid(android.os.Process.myUid())
+            @Suppress("DEPRECATION")
+            val list = pm.getInstalledApplications(0)
+            list.mapNotNull { ai ->
+                val st = stats?.let { s -> runCatching { s.queryStatsForPackage(ai.storageUuid, ai.packageName, um) }.getOrNull() } ?: return@mapNotNull null
+                val sys = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                AppStorageRow(
+                    pkg = ai.packageName, label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName),
+                    apkBytes = st.appBytes, dataBytes = st.dataBytes, cacheBytes = st.cacheBytes,
+                    totalBytes = st.appBytes + st.dataBytes + st.cacheBytes, isSystem = sys,
+                )
+            }.sortedByDescending { it.totalBytes }
+        }.getOrDefault(emptyList())
+    }
+
+    // ---- 待机耗电监测 ----
+
+    private fun currentBatteryLevel(): Int? = runCatching {
+        val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+    }.getOrNull()
+
+    override suspend fun startStandbyMonitor(auto: Boolean): Long = withContext(Dispatchers.IO) {
+        val open = dao.latestOpenStandbyRecord()
+        if (open != null) return@withContext open.id
+        dao.insertStandbyRecord(
+            com.usageguard.data.db.StandbyRecordEntity(
+                startAt = System.currentTimeMillis(), endAt = null,
+                startLevel = currentBatteryLevel(), endLevel = null, auto = auto,
+            )
+        )
+    }
+
+    override suspend fun stopStandbyMonitor(): Boolean = withContext(Dispatchers.IO) {
+        val open = dao.latestOpenStandbyRecord() ?: return@withContext false
+        dao.closeStandbyRecord(open.id, System.currentTimeMillis(), currentBatteryLevel())
+        true
+    }
+
+    override suspend fun standbySummary(): StandbySummary = withContext(Dispatchers.IO) {
+        val open = dao.latestOpenStandbyRecord()
+        val list = dao.recentStandbyRecords(100).map {
+            StandbyRecordRow(it.id, it.startAt, it.endAt, it.startLevel, it.endLevel, it.auto)
+        }
+        StandbySummary(list, open?.let {
+            StandbyRecordRow(it.id, it.startAt, it.endAt, it.startLevel, it.endLevel, it.auto)
+        })
+    }
+
+    override suspend fun deleteStandbyRecord(id: Long): Boolean = withContext(Dispatchers.IO) {
+        val open = dao.latestOpenStandbyRecord()
+        if (open?.id == id) return@withContext false
+        dao.deleteStandbyRecord(id)
+        true
+    }
+
     companion object {
         /** 把 [fromMs, toMs) 会话按整点边界拆成 (段起始毫秒, 段长毫秒) 列表。
          *  23 点段的边界为次日 00:00（跨午夜自然进入新一天，段携带真实起始时间）；
@@ -2179,3 +2709,4 @@ class RealUsageRepository(
         }
     }
 }
+

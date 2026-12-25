@@ -1026,7 +1026,14 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
 // ---------- 设置子页：数据管理 ----------
 
 @Composable
-fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManager? = null) {
+fun DataScreen(
+    repo: UsageRepository,
+    onBack: () -> Unit,
+    monitor: MonitorManager? = null,
+    onOpenStorage: () -> Unit = {},
+    onOpenTimeline: () -> Unit = {},
+    onOpenReport: () -> Unit = {},
+) {
     val advanced = rememberAdvancedMode(monitor)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1034,7 +1041,14 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
     var busy by remember { mutableStateOf(false) }
     var showClear by remember { mutableStateOf(false) }
     var keepDays by remember {
-        mutableStateOf(prefs.getInt("data_retention", 0))
+        mutableStateOf(if (prefs.contains("data_retention")) prefs.getInt("data_retention", 90) else 90)
+    }
+    var hintDismissed by remember { mutableStateOf(prefs.getBoolean("retention_tip_dismissed", false)) }
+    var storage by remember { mutableStateOf<com.usageguard.data.repo.StorageBreakdown?>(null) }
+    var storageTick by remember { mutableStateOf(0) }
+    var compressing by remember { mutableStateOf(false) }
+    LaunchedEffect(storageTick) {
+        storage = runCatching { repo.storageBreakdown() }.getOrNull()
     }
     var backupsTick by remember { mutableStateOf(0) }
     val backups by produceState<List<BackupRow>>(emptyList(), backupsTick) { value = repo.backups() }
@@ -1050,6 +1064,40 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
             fontSize = 13.sp, color = TextFaint,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
         )
+        // v2.3.0：老用户保留原保留期设置，仅在页面顶部显示一次可关闭提示
+        if (keepDays != 90 && !hintDismissed) {
+            Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("建议将数据保留设为 3 个月（90 天）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Spacer(Modifier.height(4.dp))
+                    Text("当前保留设置为${if (keepDays == 0) "全部" else "${keepDays} 天"}。90 天既能保留近期对比，又能避免本地记录长期堆积占用空间；原有设置不会自动修改。", fontSize = 12.sp, color = TextSub, lineHeight = 17.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = {
+                            hintDismissed = true
+                            prefs.edit().putBoolean("retention_tip_dismissed", true).apply()
+                        }) { Text("不再提示", fontSize = 12.sp, color = TextFaint) }
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = {
+                            keepDays = 90
+                            prefs.edit().putInt("data_retention", 90).apply()
+                            hintDismissed = true
+                            prefs.edit().putBoolean("retention_tip_dismissed", true).apply()
+                            val real = repo as? RealUsageRepository ?: return@TextButton
+                            scope.launch {
+                                val cutoff = System.currentTimeMillis() - 90 * 86_400_000L
+                                val date = java.time.Instant.ofEpochMilli(cutoff)
+                                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+                                real.pruneOlderThan(cutoff, date)
+                                storageTick++
+                                Toast.makeText(context, "已改为保留 90 天并清理更早记录", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("改为 90 天", fontSize = 12.sp, color = Primary) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         Card(Modifier.fillMaxWidth()) {
             Column {
                 Text("备份与导出", fontSize = 15.sp, color = TextSub,
@@ -1109,6 +1157,18 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
                             shareText(context, "用量管家隐私周报", text)
                         }
                     }
+                )
+                InsetDivider()
+                SettingsSectionRow(
+                    label = "安装 / 卸载 / 更新时间线",
+                    secondLine = "查看应用安装、卸载与版本更新历史",
+                    onClick = onOpenTimeline,
+                )
+                InsetDivider()
+                SettingsSectionRow(
+                    label = "使用总结与报告",
+                    secondLine = "每日 / 每周总结、定时提醒时间设置",
+                    onClick = onOpenReport,
                 )
             }
         }
@@ -1172,6 +1232,73 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
                         }
                     }
                 )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // v2.3.0：数据库与文件占用明细 + 压缩数据库
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("存储占用", fontSize = 15.sp, color = TextSub)
+                Spacer(Modifier.height(8.dp))
+                val sb = storage
+                if (sb == null) {
+                    Text("正在统计本地文件占用…", fontSize = 12.sp, color = TextFaint)
+                } else {
+                    val rows = listOf(
+                        "数据库文件" to sb.dbBytes,
+                        "数据库日志（WAL）" to sb.walBytes,
+                        "共享内存（SHM）" to sb.shmBytes,
+                        "应用备份" to sb.backupBytes,
+                        "导出文件（下载目录）" to sb.exportBytes,
+                        "已安装应用 APK" to sb.apkBytes,
+                        "应用缓存" to sb.cacheBytes,
+                        "应用数据" to sb.dataBytes,
+                    )
+                    rows.forEach { (label, bytes) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(label, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
+                            Text(fmtBytes(bytes), fontSize = 13.sp, color = TextSub)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text("合计", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
+                        Text(fmtBytes(sb.totalBytes), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("数据表行数", fontSize = 12.sp, color = TextFaint)
+                    sb.tables.filter { it.rows > 0 }.forEach { t ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                            Text(t.name, fontSize = 11.sp, color = TextSub, modifier = Modifier.weight(1f))
+                            Text(
+                                if (t.bytes > 0) "${t.rows} 行 · ${fmtBytes(t.bytes)}" else "${t.rows} 行",
+                                fontSize = 11.sp, color = TextFaint,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenStorage, modifier = Modifier.weight(1f)) { Text("应用占用排行", fontSize = 13.sp) }
+                    Button(
+                        onClick = {
+                            if (compressing) return@Button
+                            compressing = true
+                            scope.launch {
+                                val after = repo.compressDatabase()
+                                compressing = false
+                                storageTick++
+                                Toast.makeText(
+                                    context,
+                                    if (after > 0) "数据库已压缩，当前占用 ${fmtBytes(after)}" else "数据库已压缩",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        enabled = !compressing,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(if (compressing) "压缩中…" else "压缩数据库", fontSize = 13.sp) }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1354,3 +1481,5 @@ private fun shareText(context: Context, title: String, text: String) {
     }
     context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
+
+

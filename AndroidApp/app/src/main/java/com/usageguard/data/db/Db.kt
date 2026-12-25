@@ -160,6 +160,52 @@ data class UsageAgg(
     val launches: Long,
 )
 
+/** v2.3.0 应用分类（预置 + 自定义，未分类为系统兜底项）。 */
+@Entity(tableName = "app_category")
+data class AppCategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val name: String,
+    /** ARGB 颜色值。 */
+    val color: Int,
+    val isPreset: Boolean,
+    val sortOrder: Int,
+    val createdAt: Long,
+)
+
+/** 应用与分类的归属（pkg 主键，一个应用只属一个分类；source=USER / SYSTEM_AUTO / BUILTIN_AUTO）。 */
+@Entity(tableName = "app_category_assignment")
+data class AppCategoryAssignment(
+    @PrimaryKey val pkg: String,
+    val categoryId: Int,
+    val source: String,
+    val updatedAt: Long,
+)
+
+/** 安装 / 卸载 / 更新事件时间线（真实广播记录）。 */
+@Entity(tableName = "install_event", indices = [Index(value = ["ts"])])
+data class InstallEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pkg: String,
+    val label: String,
+    /** INSTALL / UNINSTALL / UPDATE */
+    val type: String,
+    val ts: Long,
+    val source: String? = null,
+    val versionName: String? = null,
+)
+
+/** 待机耗电监测记录（熄屏/手动开始，亮屏/手动结束）。 */
+@Entity(tableName = "standby_record")
+data class StandbyRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val startAt: Long,
+    val endAt: Long? = null,
+    val startLevel: Int? = null,
+    val endLevel: Int? = null,
+    /** 1=自动（熄屏未充电触发），0=手动。 */
+    val auto: Boolean = true,
+)
+
 @Dao
 interface UsageDao {
     @Upsert suspend fun upsertDailyUsage(rows: List<AppDailyUsage>)
@@ -246,6 +292,9 @@ interface UsageDao {
 
     @Query("SELECT * FROM app_daily_usage ORDER BY date")
     suspend fun allDailyUsage(): List<AppDailyUsage>
+
+    @Query("SELECT * FROM app_daily_usage WHERE date >= :from AND date <= :to ORDER BY pkg, date")
+    suspend fun dailyUsageBetween(from: String, to: String): List<AppDailyUsage>
 
     // ---- 数据保留策略与一键清空 ----
 
@@ -393,6 +442,114 @@ interface UsageDao {
 
     @Query("SELECT DISTINCT pkg FROM permission_event UNION SELECT DISTINCT pkg FROM net_event UNION SELECT DISTINCT pkg FROM abnormal_event")
     suspend fun allEventPkgs(): List<String>
+
+    // ---- v2.3.0 应用分类 ----
+
+    @Query("SELECT * FROM app_category ORDER BY sortOrder ASC, id ASC")
+    suspend fun allAppCategories(): List<AppCategoryEntity>
+
+    @Query("SELECT * FROM app_category WHERE id = :id")
+    suspend fun appCategoryById(id: Int): AppCategoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAppCategory(category: AppCategoryEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAppCategories(categories: List<AppCategoryEntity>)
+
+    @Query("DELETE FROM app_category WHERE id = :id AND isPreset = 0")
+    suspend fun deleteCustomCategory(id: Int)
+
+    @Query("SELECT * FROM app_category_assignment")
+    suspend fun allCategoryAssignments(): List<AppCategoryAssignment>
+
+    @Query("SELECT * FROM app_category_assignment WHERE pkg = :pkg")
+    suspend fun categoryAssignmentOf(pkg: String): AppCategoryAssignment?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategoryAssignment(assignment: AppCategoryAssignment)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategoryAssignments(assignments: List<AppCategoryAssignment>)
+
+    @Query("DELETE FROM app_category_assignment WHERE pkg = :pkg")
+    suspend fun deleteCategoryAssignment(pkg: String)
+
+    @Query("DELETE FROM app_category_assignment WHERE categoryId = :categoryId")
+    suspend fun clearCategoryAssignments(categoryId: Int)
+
+    // ---- v2.3.0 安装/卸载/更新时间线 ----
+
+    @Insert suspend fun insertInstallEvent(event: InstallEventEntity): Long
+
+    @Query("SELECT * FROM install_event ORDER BY ts DESC LIMIT :limit")
+    suspend fun recentInstallEvents(limit: Int): List<InstallEventEntity>
+
+    @Query("SELECT * FROM install_event WHERE pkg = :pkg ORDER BY ts DESC LIMIT :limit")
+    suspend fun installEventsOf(pkg: String, limit: Int): List<InstallEventEntity>
+
+    @Query("DELETE FROM install_event WHERE ts < :cutoffTs")
+    suspend fun deleteInstallEventsBefore(cutoffTs: Long)
+
+    // ---- v2.3.0 待机监测 ----
+
+    @Insert suspend fun insertStandbyRecord(record: StandbyRecordEntity): Long
+
+    @Query("SELECT * FROM standby_record ORDER BY startAt DESC LIMIT :limit")
+    suspend fun recentStandbyRecords(limit: Int): List<StandbyRecordEntity>
+
+    @Query("SELECT * FROM standby_record WHERE endAt IS NULL ORDER BY startAt DESC LIMIT 1")
+    suspend fun latestOpenStandbyRecord(): StandbyRecordEntity?
+
+    @Query("UPDATE standby_record SET endAt = :endAt, endLevel = :endLevel WHERE id = :id")
+    suspend fun closeStandbyRecord(id: Long, endAt: Long, endLevel: Int?)
+
+    @Query("DELETE FROM standby_record WHERE startAt < :cutoffTs")
+    suspend fun deleteStandbyRecordsBefore(cutoffTs: Long)
+
+    @Query("DELETE FROM standby_record WHERE id = :id")
+    suspend fun deleteStandbyRecord(id: Long)
+
+    // ---- v2.3.0 数据管理 ----
+
+    @Query("SELECT COUNT(*) FROM app_daily_usage")
+    suspend fun dailyUsageCount(): Long
+
+    @Query("SELECT COUNT(*) FROM daily_counter")
+    suspend fun dailyCounterCount(): Long
+
+    @Query("SELECT COUNT(*) FROM battery_snapshot")
+    suspend fun batterySnapshotTotal(): Long
+
+    @Query("SELECT COUNT(*) FROM app_battery_snapshot")
+    suspend fun appBatterySnapshotCount(): Long
+
+    @Query("SELECT COUNT(*) FROM notification_daily")
+    suspend fun notificationDailyCount(): Long
+
+    @Query("SELECT COUNT(*) FROM app_install_history")
+    suspend fun installHistoryCount(): Long
+
+    @Query("SELECT COUNT(*) FROM install_event")
+    suspend fun installEventCount(): Long
+
+    @Query("DELETE FROM daily_counter")
+    suspend fun clearDailyCounter()
+
+    @Query("DELETE FROM battery_snapshot")
+    suspend fun clearBatterySnapshots()
+
+    @Query("DELETE FROM app_battery_snapshot")
+    suspend fun clearAppBatterySnapshots()
+
+    @Query("DELETE FROM notification_daily")
+    suspend fun clearNotificationDaily()
+
+    @Query("DELETE FROM app_install_history")
+    suspend fun clearInstallHistory()
+
+    @Query("DELETE FROM install_event")
+    suspend fun clearInstallEvents()
 }
 
 @Database(
@@ -400,9 +557,11 @@ interface UsageDao {
         AppDailyUsage::class, PermissionEvent::class, AbnormalEvent::class,
         NetEvent::class, RiskSnapshot::class, SyncStateRow::class,
         DailyCounter::class, BatterySnapshot::class, AppBatterySnapshot::class,
-        NotificationDaily::class, AppInstallHistory::class
+        NotificationDaily::class, AppInstallHistory::class,
+        AppCategoryEntity::class, AppCategoryAssignment::class, InstallEventEntity::class,
+        StandbyRecordEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -473,6 +632,38 @@ abstract class AppDatabase : RoomDatabase() {
                         "`pkg` TEXT NOT NULL, `label` TEXT NOT NULL, `source` TEXT, " +
                         "`installed_at` INTEGER NOT NULL, `uninstalled_at` INTEGER, `last_seen_at` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`pkg`))"
+                )
+            }
+        }
+
+        /** v4 → v5：新增应用分类及归属、安装/卸载/更新事件时间线、待机监测记录（老数据不动）。 */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_category` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `color` INTEGER NOT NULL, " +
+                        "`isPreset` INTEGER NOT NULL, `sortOrder` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_category_assignment` (" +
+                        "`pkg` TEXT NOT NULL, `categoryId` INTEGER NOT NULL, " +
+                        "`source` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`pkg`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `install_event` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`pkg` TEXT NOT NULL, `label` TEXT NOT NULL, `type` TEXT NOT NULL, " +
+                        "`ts` INTEGER NOT NULL, `source` TEXT, `versionName` TEXT)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_install_event_ts` ON `install_event` (`ts`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `standby_record` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`startAt` INTEGER NOT NULL, `endAt` INTEGER, " +
+                        "`startLevel` INTEGER, `endLevel` INTEGER, `auto` INTEGER NOT NULL)"
                 )
             }
         }

@@ -92,6 +92,21 @@
                 <data android:scheme="package" />
             </intent-filter>
         </receiver>
+        <!-- v2.3.0：待机耗电监测（熄屏自动开始，亮屏/接电结束；只读电量广播） -->
+        <receiver
+            android:name=".monitor.StandbyStateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.SCREEN_OFF" />
+                <action android:name="android.intent.action.SCREEN_ON" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+            </intent-filter>
+        </receiver>
+        <!-- v2.3.0：每日 / 每周使用总结定时提醒 -->
+        <receiver
+            android:name=".notify.ReportAlarmReceiver"
+            android:exported="false" />
         <!-- 阶段二：通知统计（隐私：只记日期/包名/次数；用户未授权时服务不运行，页面显示「未授权」） -->
         <service
             android:name=".monitor.NotificationListener"

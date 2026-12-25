@@ -64,7 +64,20 @@ import com.usageguard.monitor.MonitorManager
 import com.usageguard.ui.common.UsageModeViewModel
 import com.usageguard.ui.common.UsageMode
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.usageguard.data.category.CategoryIds
 import com.usageguard.ui.screens.AppsScreen
+import com.usageguard.ui.screens.CategoryStatsScreen
+import com.usageguard.ui.screens.CategoryDetailScreen
+import com.usageguard.ui.screens.CategoryManageScreen
+import com.usageguard.ui.screens.CategoryAssignScreen
+import com.usageguard.ui.screens.DisplayScreen
+import com.usageguard.ui.screens.LanguageScreen
+import com.usageguard.ui.screens.NetworkDetailScreen
+import com.usageguard.ui.screens.InstallTimelineScreen
+import com.usageguard.ui.screens.AppStorageScreen
+import com.usageguard.ui.screens.StandbyScreen
+import com.usageguard.ui.screens.BatteryDiagnosisScreen
+import com.usageguard.ui.screens.DailyReportScreen
 import com.usageguard.ui.screens.AboutScreen
 import com.usageguard.ui.screens.AppDetailScreen
 import com.usageguard.ui.screens.AppProfileScreen
@@ -207,6 +220,11 @@ fun UsageGuardApp(
     val repo = AppGraph.repository
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE)
+    // v2.3.0：新安装默认 90 天保留；老用户已有配置保持不变。
+    if (!prefs.contains("data_retention")) {
+        prefs.edit().putInt("data_retention", 90).apply()
+    }
+    LaunchedEffect(Unit) { com.usageguard.notify.ReportAlarms.sync(context) }
     var onboarded by rememberSaveable {
         mutableStateOf(prefs.getBoolean("onboarded", false))
     }
@@ -427,6 +445,55 @@ fun UsageGuardApp(
                     },
                     onOpenSettings = { navToMain(navController, "settings") },
                     onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
+                    onOpenCategories = { navController.navigate("categories") { launchSingleTop = true } },
+                    onOpenBatteryDiagnosis = { navController.navigate("battery/diagnosis") { launchSingleTop = true } },
+                    onOpenStandby = { navController.navigate("battery/standby") { launchSingleTop = true } },
+                    refreshKey = dataTick,
+                    monitor = AppGraph.monitor,
+                )
+            }
+            composable("categories") {
+                CategoryStatsScreen(
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    onOpenCategory = { id -> navController.navigate("categories/$id") { launchSingleTop = true } },
+                    onManage = { navController.navigate("categories/manage") { launchSingleTop = true } },
+                    refreshKey = dataTick,
+                    monitor = AppGraph.monitor,
+                )
+            }
+            composable("categories/manage") {
+                CategoryManageScreen(
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    onOpenAssign = { id -> navController.navigate("categories/manage/$id") { launchSingleTop = true } },
+                    onOpenDetail = { id -> navController.navigate("categories/$id") { launchSingleTop = true } },
+                    refreshKey = dataTick,
+                )
+            }
+            composable(
+                "categories/manage/{id}",
+                arguments = listOf(navArgument("id") { type = NavType.IntType })
+            ) { entry ->
+                val id = entry.arguments?.getInt("id") ?: CategoryIds.UNCLASSIFIED
+                CategoryAssignScreen(
+                    categoryId = id,
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    refreshKey = dataTick,
+                )
+            }
+            composable(
+                "categories/{id}",
+                arguments = listOf(navArgument("id") { type = NavType.IntType })
+            ) { entry ->
+                val id = entry.arguments?.getInt("id") ?: CategoryIds.UNCLASSIFIED
+                CategoryDetailScreen(
+                    categoryId = id,
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
+                    onManage = { navController.navigate("categories/manage/$id") { launchSingleTop = true } },
                     refreshKey = dataTick,
                     monitor = AppGraph.monitor,
                 )
@@ -487,6 +554,21 @@ fun UsageGuardApp(
                     refreshKey = dataTick,
                 )
             }
+            composable("battery/diagnosis") {
+                BatteryDiagnosisScreen(
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    refreshKey = dataTick,
+                    monitor = AppGraph.monitor,
+                )
+            }
+            composable("battery/standby") {
+                StandbyScreen(
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    refreshKey = dataTick,
+                )
+            }
             composable("battery/usage") {
                 BatteryUsageScreen(
                     repo = repo,
@@ -524,6 +606,7 @@ fun UsageGuardApp(
                     range = range, repo = repo,
                     onRangeChange = { rangeVm.range = it },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
+                    onManageCategories = { navController.navigate("categories/manage") { launchSingleTop = true } },
                     refreshKey = dataTick,
                     monitor = AppGraph.monitor,
                 )
@@ -540,6 +623,18 @@ fun UsageGuardApp(
                     onOpenEvent = { type, pkg, opKey, ts ->
                         navController.navigate("event/$type/$pkg/${Uri.encode(opKey)}/$ts") { launchSingleTop = true }
                     },
+                    onOpenNet = { pkg -> navController.navigate("records/net/${Uri.encode(pkg)}") { launchSingleTop = true } },
+                )
+            }
+            composable(
+                "records/net/{pkg}",
+                arguments = listOf(navArgument("pkg") { type = NavType.StringType })
+            ) { entry ->
+                val pkg = entry.arguments?.getString("pkg") ?: ""
+                NetworkDetailScreen(
+                    pkg = pkg,
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(
@@ -612,6 +707,9 @@ fun UsageGuardApp(
                     onData = { navController.navigate("data") { launchSingleTop = true } },
                     onWeekly = { navController.navigate("weekly") { launchSingleTop = true } },
                     onAbout = { navController.navigate("about") { launchSingleTop = true } },
+                    onDisplay = { navController.navigate("display") { launchSingleTop = true } },
+                    onLanguage = { navController.navigate("language") { launchSingleTop = true } },
+                    language = prefs.getString("language", "system") ?: "system",
                     themeMode = prefs.getString("theme_mode", "system") ?: "system",
                     onThemeMode = { mode ->
                         prefs.edit().putString("theme_mode", mode).apply()
@@ -623,6 +721,26 @@ fun UsageGuardApp(
                         (context as? Activity)?.recreate()
                     },
                     hasNewVersion = updateState.available != null,
+                )
+            }
+            composable("display") {
+                DisplayScreen(
+                    themeMode = prefs.getString("theme_mode", "system") ?: "system",
+                    onThemeMode = { mode ->
+                        prefs.edit().putString("theme_mode", mode).apply()
+                        (context as? Activity)?.recreate()
+                    },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            composable("language") {
+                LanguageScreen(
+                    language = prefs.getString("language", "system") ?: "system",
+                    onLanguage = { lang ->
+                        prefs.edit().putString("language", lang).apply()
+                        (context as? Activity)?.recreate()
+                    },
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable("advanced") {
@@ -671,7 +789,19 @@ fun UsageGuardApp(
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     monitor = AppGraph.monitor,
+                    onOpenStorage = { navController.navigate("storage") { launchSingleTop = true } },
+                    onOpenTimeline = { navController.navigate("install_timeline") { launchSingleTop = true } },
+                    onOpenReport = { navController.navigate("daily_report") { launchSingleTop = true } },
                 )
+            }
+            composable("storage") {
+                AppStorageScreen(repo = repo, onBack = { navController.popBackStack() })
+            }
+            composable("install_timeline") {
+                InstallTimelineScreen(repo = repo, onBack = { navController.popBackStack() })
+            }
+            composable("daily_report") {
+                DailyReportScreen(repo = repo, onBack = { navController.popBackStack() })
             }
             composable("weekly") {
                 WeeklyReportScreen(
@@ -845,3 +975,4 @@ fun UsageGuardApp(
 }
 
 private data class MainTab(val route: String, val label: String, val icon: ImageVector)
+

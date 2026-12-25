@@ -406,6 +406,111 @@ data class BatteryHealth(
         } else null
 }
 
+// ---------- v2.3.0 应用用途分类 / 数据管理 / 安装时间线 / 待机监测 ----------
+
+data class AppCategory(
+    val id: Int,
+    val name: String,
+    val color: Int,
+    val isPreset: Boolean,
+    val sortOrder: Int,
+)
+
+data class CategoryAppStat(
+    val pkg: String,
+    val label: String,
+    val usageMs: Long,
+    val launches: Int,
+    val usedDays: Int,
+    /** 高级模式可得；基础模式为 null。 */
+    val bgMs: Long? = null,
+    val bgCalls: Int? = null,
+    val trafficBytes: Long? = null,
+    val mah: Double? = null,
+    val notifCount: Int? = null,
+    val isSystem: Boolean = false,
+    val installed: Boolean = true,
+    val lastUsedAt: Long = 0L,
+    val installer: String? = null,
+)
+
+data class CategoryStat(
+    val category: AppCategory,
+    val totalMs: Long,
+    val appCount: Int,
+    val percent: Float,
+    val apps: List<CategoryAppStat>,
+)
+
+data class CategoryStatsResult(
+    val range: Range,
+    val includeSystem: Boolean,
+    val totalMs: Long,
+    val stats: List<CategoryStat>,
+    /** 当前是否处于高级采集模式（决定是否展示后台/流量/电量/通知）。 */
+    val advanced: Boolean,
+    val advancedUnavailableReason: String? = null,
+)
+
+data class CategoryChartData(
+    /** 24 小时/按天/按周对应的横轴标签。 */
+    val labels: List<String>,
+    /** 每个槽位的使用分钟数（四舍五入；0 表示无使用）。 */
+    val valuesMinutes: List<Int>,
+    val isHourly: Boolean = false,
+    /** 上一周期总时长（毫秒）；null 表示不提供对比（总共）。 */
+    val previousTotalMs: Long? = null,
+    val currentTotalMs: Long = 0,
+)
+
+data class InstallEventRow(
+    val pkg: String,
+    val label: String,
+    val type: String,
+    val ts: Long,
+    val source: String?,
+    val versionName: String?,
+)
+
+data class AppStorageRow(
+    val pkg: String,
+    val label: String,
+    val apkBytes: Long,
+    val dataBytes: Long,
+    val cacheBytes: Long,
+    val totalBytes: Long,
+    val isSystem: Boolean,
+)
+
+data class TableStorageRow(val name: String, val rows: Long, val bytes: Long)
+
+data class StorageBreakdown(
+    val dbBytes: Long,
+    val walBytes: Long,
+    val shmBytes: Long,
+    val backupBytes: Long,
+    val exportBytes: Long,
+    val apkBytes: Long,
+    val cacheBytes: Long,
+    val dataBytes: Long,
+    val totalBytes: Long,
+    val tables: List<TableStorageRow>,
+)
+
+data class StandbyRecordRow(
+    val id: Long,
+    val startAt: Long,
+    val endAt: Long?,
+    val startLevel: Int?,
+    val endLevel: Int?,
+    val auto: Boolean,
+)
+
+data class StandbySummary(
+    val records: List<StandbyRecordRow>,
+    val active: StandbyRecordRow?,
+)
+
 /** 仓库接口（计划 §3：Repository 接口先行，UI 用 Mock 驱动）。 */
 interface UsageRepository {
     suspend fun home(range: Range, now: Instant = Instant.now()): HomeOverview
@@ -538,6 +643,66 @@ interface UsageRepository {
     suspend fun batteryAppDaysBetween(pkg: String, from: String, to: String, now: Instant = Instant.now()): List<BatteryAppDayRow>
     /** 电池健康（power_supply 节点；通道不可用或节点不存在返回 null）。 */
     suspend fun batteryHealth(now: Instant = Instant.now()): BatteryHealth?
+
+    // ---- v2.3.0 应用分类 ----
+
+    suspend fun appCategories(): List<AppCategory> = emptyList()
+    suspend fun createAppCategory(name: String, color: Int): Int = -1
+    suspend fun updateAppCategory(id: Int, name: String?, color: Int?): Boolean = false
+    suspend fun deleteAppCategory(id: Int): Boolean = false
+
+    /** 全部分类在各范围内统计（含未分类，按总时长降序；只返回有时长或已配置的分类由页面过滤）。 */
+    suspend fun categoryStats(range: Range, includeSystem: Boolean, now: Instant = Instant.now()): CategoryStatsResult =
+        CategoryStatsResult(range, includeSystem, 0, emptyList(), advanced = false)
+
+    /** 某分类下应用明细（按使用时长降序）。 */
+    suspend fun categoryApps(categoryId: Int, range: Range, includeSystem: Boolean, now: Instant = Instant.now()): List<CategoryAppStat> = emptyList()
+
+    /** 分类详情页分布图：今天按小时、本周/本月按天、总共按周。 */
+    suspend fun categoryChart(categoryId: Int, range: Range, includeSystem: Boolean, now: Instant = Instant.now()): CategoryChartData =
+        CategoryChartData(emptyList(), emptyList(), false)
+
+    /** 应用当前归属分类 ID（无记录先按规则自动归类）。 */
+    suspend fun categoryOfApp(pkg: String): Int? = null
+    /** 全量应用→分类 ID 映射（补全已安装/历史应用的自动归类后返回）。 */
+    suspend fun categoryAssignmentMap(): Map<String, Int> = emptyMap()
+
+    /** 某分类的全部包名（含已卸载历史应用；用于分类详情按应用过滤）。 */
+    suspend fun categoryPkgs(categoryId: Int): Set<String> = emptySet()
+
+    /** 手动归类（source=USER，永久优先）；categoryId=未分类 表示手动移出分类。 */
+    suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = false
+
+    /** 批量手动归类。 */
+    suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = 0
+
+    /** 对未分类与自动归类项重新按建议/系统类别归类，返回受影响应用数（执行前可 dryRun 预估）。 */
+    suspend fun reclassifyApps(dryRun: Boolean): Int = 0
+
+    /** 分类管理页每个分类应用数与总时长（全部范围，含系统/已卸载）。 */
+    suspend fun categoryManagementRows(): List<Pair<AppCategory, Int>> = emptyList()
+
+    /** 分类下候选应用（已安装全部，用于管理应用多选）。 */
+    suspend fun allAppsForCategoryPicker(includeSystem: Boolean): List<AppRow> = emptyList()
+
+    // ---- v2.3.0 安装/卸载/更新时间线 ----
+
+    suspend fun installEvents(limit: Int = 200): List<InstallEventRow> = emptyList()
+    suspend fun appInstallEvents(pkg: String, limit: Int = 100): List<InstallEventRow> = emptyList()
+
+    // ---- v2.3.0 数据管理 ----
+
+    suspend fun storageBreakdown(): StorageBreakdown =
+        StorageBreakdown(0, 0, 0, 0, 0, 0, 0, 0, 0, emptyList())
+    suspend fun compressDatabase(): Long = 0
+    suspend fun appStorageRows(): List<AppStorageRow> = emptyList()
+
+    // ---- v2.3.0 待机耗电监测 ----
+
+    suspend fun startStandbyMonitor(auto: Boolean): Long = -1
+    suspend fun stopStandbyMonitor(): Boolean = false
+    suspend fun standbySummary(): StandbySummary = StandbySummary(emptyList(), null)
+    suspend fun deleteStandbyRecord(id: Long): Boolean = false
 }
 
 // ---------- 行为分类（记录页分组 / 应用详情明细共用） ----------

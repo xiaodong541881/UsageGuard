@@ -19,6 +19,8 @@ object Notifier {
     const val CHANNEL_MONITOR = "usageguard_monitor"
     const val CHANNEL_ALERTS = "usageguard_alerts"
     const val CHANNEL_UPDATES = "usageguard_updates"
+    const val CHANNEL_REPORTS = "usageguard_reports"
+    const val ID_REPORT = 7500
     const val ID_MONITOR = 7301
     const val ID_ALERT = 7302
     const val ID_UPDATE = 7303
@@ -38,6 +40,9 @@ object Notifier {
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_UPDATES, "软件更新", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_REPORTS, "使用总结", NotificationManager.IMPORTANCE_DEFAULT)
         )
     }
 
@@ -149,5 +154,29 @@ object Notifier {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(ID_UPDATE, n) }
+    }
+
+    /** 每日 / 每周使用总结到点提醒（非常驻，点击打开应用）。 */
+    @SuppressLint("MissingPermission")
+    fun postReport(context: Context, title: String, text: String) {
+        if (!canNotify(context)) return
+        ensureChannels(context)
+        val open = PendingIntent.getActivity(
+            context, 5,
+            Intent(context, com.usageguard.ui.MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_REPORTS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(ID_REPORT, n) }
     }
 }

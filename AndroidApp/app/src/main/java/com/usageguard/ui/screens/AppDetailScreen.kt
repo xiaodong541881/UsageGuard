@@ -265,6 +265,14 @@ fun AppDetailScreen(
         }
         value = repo.appRiskOf(pkg, range, Instant.now())
     }
+    // v2.3.0：应用用途分类（点击行弹出同一分类选择器，立即生效）
+    val appCategoryId by produceState<Int?>(null, pkg, mgmtTick) {
+        value = runCatching { repo.categoryOfApp(pkg) }.getOrNull()
+    }
+    val appCategories by produceState<List<com.usageguard.data.repo.AppCategory>>(emptyList(), mgmtTick) {
+        value = runCatching { repo.appCategories() }.getOrDefault(emptyList())
+    }
+    var showCategorySheet by remember { mutableStateOf(false) }
 
     // 标签筛选区数据
     var tab by rememberSaveable { mutableStateOf("TIMELINE") }
@@ -414,6 +422,12 @@ fun AppDetailScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 6.dp)) {
                     Text("功能管理", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    val curCat = appCategories.firstOrNull { it.id == appCategoryId }
+                    DetailFeatureRow(
+                        "应用分类",
+                        curCat?.let { com.usageguard.data.category.AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "未分类",
+                        true,
+                    ) { showCategorySheet = true }
                     DetailFeatureRow("权限管理", "一键禁用 / 恢复敏感权限", advanced, onOpenPerms)
                     DetailFeatureRow("隐私仪表盘", "应用敏感权限矩阵", advanced, onOpenPrivacy)
                     // 应用画像：只导航到 app_profile/{pkg}（数据在档案页异步读取）
@@ -739,6 +753,7 @@ fun AppDetailScreen(
                 }
 
                 // 使用限制（沿用第二批：本地 SharedPreferences，不执行拦截）
+                Spacer(Modifier.height(12.dp))
                 UsageLimitCard(
                     limit = curLimit,
                     onToggle = { enabled ->
@@ -869,6 +884,15 @@ fun AppDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showLimitDialog = false }) { Text("取消", fontSize = 14.sp) }
             }
+        )
+    }
+    if (showCategorySheet) {
+        AppCategoryAssignSheet(
+            pkg = pkg,
+            repo = repo,
+            currentId = appCategoryId,
+            onDismiss = { showCategorySheet = false },
+            onChanged = { mgmtTick++ },
         )
     }
 }
