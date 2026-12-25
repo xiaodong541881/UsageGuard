@@ -38,8 +38,8 @@ android {
         applicationId = "com.usageguard"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "2.1.0"
+        versionCode = 25
+        versionName = "2.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // 探针与启动器只在 arm64 真机使用

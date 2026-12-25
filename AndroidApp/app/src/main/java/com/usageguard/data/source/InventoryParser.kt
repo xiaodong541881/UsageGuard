@@ -67,7 +67,15 @@ object InventoryParser {
         val enabled: Boolean? = null,
         val suspended: Boolean? = null,
         val installed: Boolean? = null,
+        val installer: String? = null,
+        val initiating: String? = null,
+        val originating: String? = null,
     ) {
+        /** 优先取发起/来源安装者，其次安装者；空值/null 原样忽略。 */
+        val effectiveInstaller: String?
+            get() = listOf(originating, initiating, installer)
+                .firstOrNull { !it.isNullOrBlank() && it != "null" }
+
         val system: Boolean
             get() = "SYSTEM" in flags || "UPDATED_SYSTEM_APP" in flags ||
                 AppSourceClassifier.inSystemPartition(codePath)
@@ -113,6 +121,12 @@ object InventoryParser {
                     meta = meta.copy(codePath = t.substringAfter('=').takeIf(String::isNotBlank))
                 t.startsWith("overlayTarget=") ->
                     meta = meta.copy(overlayTarget = t.substringAfter('=').takeIf(String::isNotBlank))
+                t.contains("installerPackageName=") ->
+                    meta = meta.copy(installer = installerValueOf(t, "installerPackageName"))
+                t.contains("initiatingPackageName=") ->
+                    meta = meta.copy(initiating = installerValueOf(t, "initiatingPackageName"))
+                t.contains("originatingPackageName=") ->
+                    meta = meta.copy(originating = installerValueOf(t, "originatingPackageName"))
                 userMatch != null && userMatch.groupValues[1] == "0" ->
                     meta = meta.copy(
                         enabled = ENABLED.find(t)?.groupValues?.get(1)?.toIntOrNull()?.let { it == 0 },
@@ -124,6 +138,10 @@ object InventoryParser {
         if (inPackage && pkg != null) out[pkg] = meta
         return out
     }
+
+    private fun installerValueOf(line: String, key: String): String? =
+        Regex("""\b$key=(\S+)""").find(line)?.groupValues?.get(1)
+            ?.takeIf { it.isNotBlank() && it != "null" }
 
     /**
      * 合并四路输出为包快照列表。
@@ -152,7 +170,7 @@ object InventoryParser {
                 overlayTarget = meta.overlayTarget,
                 isOverlay = meta.overlayTarget != null || pkg in overlays,
                 sharedUserId = meta.sharedUser,
-                installer = entry.second,
+                installer = entry.second ?: meta.effectiveInstaller,
                 hasLauncher = pkg in launchers,
                 enabled = meta.enabled ?: true,
                 suspended = meta.suspended ?: false,
@@ -173,7 +191,7 @@ object InventoryParser {
                     overlayTarget = meta.overlayTarget,
                     isOverlay = meta.overlayTarget != null || pkg in overlays,
                     sharedUserId = meta.sharedUser,
-                    installer = entry.second,
+                    installer = entry.second ?: meta.effectiveInstaller,
                     hasLauncher = pkg in launchers,
                     enabled = meta.enabled ?: true,
                     suspended = meta.suspended ?: false,

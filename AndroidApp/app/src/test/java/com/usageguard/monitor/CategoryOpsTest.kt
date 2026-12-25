@@ -70,8 +70,10 @@ class CategoryOpsTest {
 
     @Test
     fun `category ops cover all behavior categories except fallback other`() {
-        assertEquals(21, BEHAVIOR_CATEGORIES.size)
-        assertEquals(BEHAVIOR_CATEGORIES - "其他", categoryOpsShort.keys.toList())
+        assertEquals(24, BEHAVIOR_CATEGORIES.size)
+        assertEquals(20, categoryOpsShort.size)
+        // 权限管理用的 20 类固定顺序全部保留在行为分类中，新增的三类行为分类不反向污染权限管理分类
+        assertEquals(BEHAVIOR_CATEGORIES.filter { it in categoryOpsShort.keys }, categoryOpsShort.keys.toList())
         assertEquals(listOf("SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES"), categoryOpsShort["悬浮窗与安装"])
         assertEquals(listOf("READ_MEDIA_AUDIO"), categoryOpsShort["音频"])
         assertEquals(listOf("READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE"), categoryOpsShort["文件与存储"])

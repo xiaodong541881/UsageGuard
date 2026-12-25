@@ -20,9 +20,9 @@ class CategoryViewLogicTest {
     )
 
     @Test
-    fun `empty rows still returns all 21 categories in fixed order`() {
+    fun `empty rows still returns all 24 categories in fixed order`() {
         val rows = buildCategoryViewRows(emptyList())
-        assertEquals(21, rows.size)
+        assertEquals(24, rows.size)
         assertEquals(BEHAVIOR_CATEGORIES, rows.map { it.cat })
         assertTrue(rows.all { it.total == 0 && it.apps == 0 && it.bg == 0 && it.lastTs == 0L })
     }
@@ -39,7 +39,7 @@ class CategoryViewLogicTest {
                 event("com.a", "android:fine_location", 60L),
             )
         )
-        assertEquals(21, rows.size)
+        assertEquals(24, rows.size)
         assertEquals(listOf("悬浮窗与安装", "短信", "定位"), rows.take(3).map { it.cat })
         assertEquals(listOf(3, 2, 1), rows.take(3).map { it.total })
         assertEquals(2, rows[0].apps)

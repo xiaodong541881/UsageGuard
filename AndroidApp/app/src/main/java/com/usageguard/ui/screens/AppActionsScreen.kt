@@ -518,12 +518,8 @@ private fun ProfileLine(label: String, value: String) {
     }
 }
 
-private fun sourceLabelOf(p: AppProfileRow?): String = when {
-    p == null -> "正在读取应用信息…"
-    p.preinstalled -> "系统预装"
-    p.installer != null -> "商店安装"
-    else -> "侧载安装"
-}
+private fun sourceLabelOf(p: AppProfileRow?): String =
+    p?.source?.label ?: if (p == null) "正在读取应用信息…" else "来源未知"
 
 private fun fmtBytes(b: Long): String = when {
     b >= 1L shl 30 -> String.format("%.1f GB", b.toDouble() / (1L shl 30))

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -50,6 +51,9 @@ fun CategoryIcon(
         "通知与无障碍" -> Icon(Icons.Filled.Notifications, null, modifier = modifier, tint = tint)
         "悬浮窗与安装" -> Icon(painterResource(R.drawable.ic_cat_overlay), null, modifier = modifier, tint = tint)
         "VPN" -> Icon(Icons.Filled.Lock, null, modifier = modifier, tint = tint)
+        "本地网络" -> Icon(Icons.Filled.Share, null, modifier = modifier, tint = tint)
+        "后台与唤醒" -> Icon(Icons.Filled.Lock, null, modifier = modifier, tint = tint)
+        "系统扩展" -> Icon(Icons.Filled.Settings, null, modifier = modifier, tint = tint)
         else -> Icon(Icons.Filled.MoreVert, null, modifier = modifier, tint = tint)
     }
 }

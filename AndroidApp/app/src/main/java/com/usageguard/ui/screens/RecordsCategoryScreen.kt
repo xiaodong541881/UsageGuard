@@ -1,5 +1,6 @@
 package com.usageguard.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import com.usageguard.ui.common.rememberPersistentLazyListState
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import com.usageguard.data.repo.EventLogRow
 import com.usageguard.data.repo.UsageRepository
 import com.usageguard.data.repo.behaviorCategory
 import com.usageguard.domain.fmtEventTime
+import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppLabel
 import com.usageguard.ui.common.Chevron
@@ -81,16 +83,18 @@ fun RecordsCategoryScreen(
     onOpenApp: (String) -> Unit = {},
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
 ) {
-    var bgOnly by rememberSaveable { mutableStateOf(false) }
+    var fgMode by rememberSaveable { mutableStateOf(0) }
+    val fgFilter: Boolean? = when (fgMode) { 1 -> true; 2 -> false; else -> null }
     var query by rememberSaveable { mutableStateOf("") }
+    var dataReady by remember(cat, range, fgMode) { mutableStateOf(false) }
     val zone = remember { ZoneId.systemDefault() }
 
-    val ranking by produceState<List<CategoryRankRow>>(emptyList(), cat, range, bgOnly) {
+    val ranking by produceState<List<CategoryRankRow>>(emptyList(), cat, range, fgMode) {
+        dataReady = false
         val z = ZoneId.systemDefault()
         val n = Instant.now()
         val from = range.start(n, z).toEpochMilli()
-        val fg = if (bgOnly) false else null
-        val rows = repo.permissionEventRows(null, from, n.toEpochMilli(), fg)
+        val rows = repo.permissionEventRows(null, from, n.toEpochMilli(), fgFilter)
             .filter { behaviorCategory(it.op ?: "其他") == cat }
         val labels = runCatching { repo.allApps(range, n) }.getOrNull().orEmpty()
             .associate { it.pkg to it.label }
@@ -105,15 +109,15 @@ fun RecordsCategoryScreen(
         }.sortedByDescending { it.total }
     }
 
-    val events by produceState<List<EventLogRow>>(emptyList(), cat, range, bgOnly) {
+    val events by produceState<List<EventLogRow>>(emptyList(), cat, range, fgMode) {
         val z = ZoneId.systemDefault()
         val n = Instant.now()
         val from = range.start(n, z).toEpochMilli()
-        val fg = if (bgOnly) false else null
-        value = repo.permissionEventRows(null, from, n.toEpochMilli(), fg)
+        value = repo.permissionEventRows(null, from, n.toEpochMilli(), fgFilter)
             .filter { behaviorCategory(it.op ?: "其他") == cat }
             .map { it.copy(label = AppLabel.readable(it.label, it.pkg)) }
             .sortedByDescending { it.ts }
+        dataReady = true
     }
 
     val q = query.trim()
@@ -128,8 +132,8 @@ fun RecordsCategoryScreen(
 
     val maxTotal = shownRanking.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
     val flow = rememberRecordFlowState(shownEvents)
-    // 切换筛选（日期/全部/后台/搜索词）后展开状态按原逻辑清掉，不残留
-    var expandedHour by remember(shownEvents) { mutableStateOf<String?>(null) }
+    // 展开状态随页面/日期/筛选/搜索词保存，从事件详情返回后保持展开
+    var expandedHour by rememberSaveable(cat, range.name, fgMode, q) { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         UsageHeader(onBack, title = "$cat 记录", subtitle = "权限行为大类")
@@ -137,18 +141,19 @@ fun RecordsCategoryScreen(
             Spacer(Modifier.height(10.dp))
             RangeSwitcher(range, onChange = onRangeChange)
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip("全部", selected = !bgOnly) { bgOnly = false }
-                FilterChip("后台", selected = bgOnly) { bgOnly = true }
-            }
-            Spacer(Modifier.height(12.dp))
+            AppSegmentedControl(
+                labels = listOf("全部", "前台", "后台"),
+                selectedIndex = fgMode,
+                onSelect = { fgMode = it },
+            )
+            Spacer(Modifier.height(10.dp))
             SearchField(query, { query = it }, "搜索应用名或包名")
             Spacer(Modifier.height(12.dp))
         }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            state = rememberPersistentLazyListState("RecordsCategoryScreen.RecordsCategoryScreen.1"),
+            state = rememberPersistentLazyListState("RecordsCategoryScreen.$cat.${range.name}.$fgMode.$q", ready = dataReady),
         ) {
             if (noResult) {
                 item(key = "search-empty") {
@@ -185,13 +190,28 @@ fun RecordsCategoryScreen(
                                     Spacer(Modifier.height(4.dp))
                                     UsageProgressBar(value = row.total.toLong(), maxValue = maxTotal.toLong())
                                     Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        buildString {
-                                            if (row.bg > 0) append("后台 ${row.bg} 次 · ")
-                                            append("最近 ${fmtEventTime(row.lastTs, Instant.now(), zone)}")
-                                        },
-                                        style = tnum(TextStyle(fontSize = 11.sp)), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "最近 ${fmtEventTime(row.lastTs, Instant.now(), zone)}",
+                                            style = tnum(TextStyle(fontSize = 11.sp)), color = TextSub,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (row.bg > 0) {
+                                            Spacer(Modifier.width(8.dp))
+                                            // 与分类列表统一：最近时间后放黄色圆角后台次数徽标
+                                            Text(
+                                                "后台 ${row.bg} 次",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = com.usageguard.ui.theme.BgBadgeFg,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(com.usageguard.ui.theme.BgBadgeBg)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Chevron()

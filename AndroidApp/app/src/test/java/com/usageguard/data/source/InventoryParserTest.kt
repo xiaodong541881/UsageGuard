@@ -175,7 +175,7 @@ class InventoryParserTest {
         val byPkg = snaps.associateBy { it.pkg }
 
         assertEquals(AppSource.SYSTEM_PREINSTALLED, byPkg.getValue("com.android.settings").source)
-        assertEquals(AppSource.SIDELOADED, byPkg.getValue("com.tencent.mm").source)
+        assertEquals(AppSource.OTHER, byPkg.getValue("com.tencent.mm").source) // 包安装器来源无法区分 → 来源未知
         assertEquals(AppSource.APP_STORE, byPkg.getValue("com.xiaomi.shop").source)
         assertEquals(AppSource.SYSTEM_COMPONENT, byPkg.getValue("com.foo.overlay").source)
 

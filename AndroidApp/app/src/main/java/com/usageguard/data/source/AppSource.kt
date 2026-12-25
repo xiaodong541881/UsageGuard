@@ -20,12 +20,11 @@ enum class AppSource(val label: String) {
     /** 应用商店：非系统包，installer 命中商店白名单（小米应用商店/Google Play/应用宝/华为/OPPO/vivo/步步高）。 */
     APP_STORE("应用商店"),
 
-    /** 自行安装：非系统包，codePath 位于 /data/app/ 下，来源非商店
-     *  （含包安装器、adb、未知或空来源）。 */
+    /** 自行安装：非系统包，codePath 位于 /data/app/ 下，且安装者为明确的 ADB/本地安装器。 */
     SIDELOADED("自行安装"),
 
-    /** 其他：无法按上述规则判定的情况（解析失败、非系统分区且非 /data/app 等）。 */
-    OTHER("其他"),
+    /** 来源未知：无法按上述规则可靠判定的情况（安装者缺失/包安装器包装链/解析失败等）。 */
+    OTHER("来源未知"),
 }
 
 /** 分类器输入：与采集通道无关的最小判定字段；缺字段不编造（null/false 原样参与判定）。 */
@@ -68,11 +67,16 @@ object AppSourceClassifier {
         "com.bbk.appstore",           // 步步高
     )
 
-    /** 常见的包安装器（不作为商店判定；仅文档化，供显示归一化参考）。 */
+    /** 常见包安装器（安装者信息只显示到包安装器时无法区分商店/本地来源，归入来源未知）。 */
     val PACKAGE_INSTALLERS = setOf(
         "com.android.packageinstaller",
         "com.miui.packageinstaller",
         "com.google.android.packageinstaller",
+        "com.xiaomi.packageinstaller",
+    )
+
+    /** 明确的本地/ADB 安装者。 */
+    val SIDELOAD_INSTALLERS = setOf(
         "com.android.shell",
         "adb",
     )
@@ -87,19 +91,28 @@ object AppSourceClassifier {
      *  3. 系统（FLAG_SYSTEM/UPDATED_SYSTEM_APP 或系统分区）：
      *       共享系统 UID（sharedUserId 非空且 0<=uid<10000）或 无启动入口 → 系统组件；否则 → 系统预装
      *  4. 非系统且 installer 命中商店白名单 → 应用商店
-     *  5. 非系统且 codePath 以 /data/app/ 开头 → 自行安装（来源非商店，含包安装器/adb/未知/空）
-     *  6. 其余 → 其他
+     *  5. 非系统且 codePath 以 /data/app/ 开头：
+     *       明确 ADB/shell 安装者 → 自行安装；包安装器/缺失/未知安装者 → 来源未知
+     *  6. 其余 → 来源未知
      */
-    fun classify(input: AppSourceInput): AppSource = when {
-        input.sourceDir?.startsWith("/apex/") == true -> AppSource.SYSTEM_MODULE
-        input.overlayTarget != null || input.isOverlay -> AppSource.SYSTEM_COMPONENT
-        input.systemFlags || input.inSystemPartition -> when {
-            input.sharedUserId != null && input.uid in 0 until 10000 -> AppSource.SYSTEM_COMPONENT
-            !input.hasLauncher -> AppSource.SYSTEM_COMPONENT
-            else -> AppSource.SYSTEM_PREINSTALLED
+    fun classify(input: AppSourceInput): AppSource {
+        val installer = input.installer?.trim()?.lowercase()?.takeIf { it.isNotBlank() && it != "null" }
+        return when {
+            input.sourceDir?.startsWith("/apex/") == true -> AppSource.SYSTEM_MODULE
+            input.overlayTarget != null || input.isOverlay -> AppSource.SYSTEM_COMPONENT
+            input.systemFlags || input.inSystemPartition -> when {
+                input.sharedUserId != null && input.uid in 0 until 10000 -> AppSource.SYSTEM_COMPONENT
+                !input.hasLauncher -> AppSource.SYSTEM_COMPONENT
+                else -> AppSource.SYSTEM_PREINSTALLED
+            }
+            installer in STORE_INSTALLERS -> AppSource.APP_STORE
+            input.sourceDir?.startsWith("/data/app/") == true && installer != null -> when {
+                installer in SIDELOAD_INSTALLERS -> AppSource.SIDELOADED
+                installer in PACKAGE_INSTALLERS -> AppSource.OTHER
+                installer in STORE_INSTALLERS -> AppSource.APP_STORE
+                else -> AppSource.SIDELOADED
+            }
+            else -> AppSource.OTHER
         }
-        input.installer?.lowercase() in STORE_INSTALLERS -> AppSource.APP_STORE
-        input.sourceDir?.startsWith("/data/app/") == true -> AppSource.SIDELOADED
-        else -> AppSource.OTHER
     }
 }

@@ -394,26 +394,31 @@ private fun DailyDrainCard(
                 return@Column
             }
             val cur = days.firstOrNull { it.dayId == today }?.drainPercent
+            val todayHasData = cur != null
             // 严格取昨天：不能拿列表里最早一天冒充昨天（首页与应用页必须同一口径）
             val yesterdayId = java.time.LocalDate.parse(today).minusDays(1).format(BatteryMath.DAY_FMT)
             val prev = days.firstOrNull { it.dayId == yesterdayId }?.drainPercent
             val delta = BatteryMath.deltaPoints(cur, prev)
             // 过去 N 天平均不含今天
             val pastDrains = days.filter { it.dayId < today }.map { it.drainPercent }
-            val vs = BatteryMath.vsAverage(cur, BatteryMath.averageOfLast(pastDrains, 7, 3))
             val avg = BatteryMath.averageOfLast(pastDrains, 7, 1)
+            val vs = if (!todayHasData) null else BatteryMath.vsAverage(cur, BatteryMath.averageOfLast(pastDrains, 7, 3))
             val hourFmt = DateTimeFormatter.ofPattern("HH:mm")
-            val vsText = when (vs.kind) {
-                BatteryMath.VsKind.LESS -> "截至 ${hourFmt.format(now.atZone(zone))}，今天使用电量比往常少 ${vs.percent}%"
-                BatteryMath.VsKind.MORE -> "截至 ${hourFmt.format(now.atZone(zone))}，今天使用电量比往常多 ${vs.percent}%"
-                BatteryMath.VsKind.SAME -> "截至 ${hourFmt.format(now.atZone(zone))}，今天使用电量与往常持平"
-                BatteryMath.VsKind.INSUFFICIENT -> "暂无足够历史数据（需至少 3 天快照）"
+            // 今日还没有耗电记录时明确说明系统尚未生成今日数据，不笼统说“历史不足”
+            val vsText = when {
+                !todayHasData -> "今天暂无可用的耗电统计（系统尚未生成今日数据）"
+                vs == null -> "暂无足够历史数据（需至少 3 天快照）"
+                vs.kind == BatteryMath.VsKind.LESS -> "截至 ${hourFmt.format(now.atZone(zone))}，今天使用电量比往常少 ${vs.percent}%"
+                vs.kind == BatteryMath.VsKind.MORE -> "截至 ${hourFmt.format(now.atZone(zone))}，今天使用电量比往常多 ${vs.percent}%"
+                vs.kind == BatteryMath.VsKind.SAME -> "截至 ${hourFmt.format(now.atZone(zone))}，今天使用电量与往常持平"
+                else -> "暂无足够历史数据（需至少 3 天快照）"
             }
             Text(vsText, style = tnum(MaterialTheme.typography.labelMedium), color = TextSub)
             Spacer(Modifier.height(2.dp))
-            val deltaText = when (delta) {
-                null -> "较昨日全天 暂无足够历史数据"
-                0 -> "较昨日全天 持平"
+            val deltaText = when {
+                !todayHasData -> if (prev != null) "今天暂无数据 · 昨天全天 ${prev}%" else "今天暂无数据 · 昨天也无记录"
+                delta == null -> "较昨日全天 暂无足够历史数据"
+                delta == 0 -> "较昨日全天 持平"
                 else -> "较昨日全天 ${if (delta > 0) "+" else ""}$delta 个百分点"
             }
             Text(deltaText, style = tnum(MaterialTheme.typography.labelMedium), color = TextSub)
@@ -1118,9 +1123,10 @@ internal fun DayDrainBars(
             testTag = "day_bubble",
             onDismiss = { selected = null }
         ) { i ->
+            val raw = values[i]
             ChartBubbleContent(
-                firstLine = labels[i] + valueLabel,
-                secondLine = valueOf(values[i] ?: 0)
+                firstLine = if (raw == null) labels[i] else labels[i] + valueLabel,
+                secondLine = if (raw == null) "暂无数据" else valueOf(raw),
             )
         }
         // 纵轴刻度（0 / 中值 / 最大值）
@@ -1201,8 +1207,8 @@ internal fun DayDrainBars(
                     }
             )
         }
-        // 横轴刻度：最多 5 个（首/尾必显），单行省略
-        val tickIdx = if (labels.size <= 5) {
+        // 横轴刻度：7 天及以内全部显示日期，超过 7 天再抽稀为 5 个（首/尾必显）
+        val tickIdx = if (labels.size <= 7) {
             labels.indices.toSet()
         } else {
             setOf(0, labels.size / 4, labels.size / 2, labels.size * 3 / 4, labels.size - 1)

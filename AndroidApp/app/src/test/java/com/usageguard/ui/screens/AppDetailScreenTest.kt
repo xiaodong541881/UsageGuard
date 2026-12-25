@@ -53,13 +53,13 @@ class AppDetailScreenTest {
         setContent()
         compose.onAllNodesWithText("微信").onFirst().assertIsDisplayed()
         compose.onNodeWithText("com.tencent.mm").assertIsDisplayed()
-        compose.onAllNodesWithText("商店安装").onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("自行安装").onFirst().assertIsDisplayed()
     }
 
     @Test
     fun badgeRowShowsUnifiedSourceRiskStatus() {
         setContent()
-        compose.onAllNodesWithText("商店安装").onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("自行安装").onFirst().assertIsDisplayed()
         // 徽章行与下方风险卡都可能渲染同一风险文案，取首个即可
         compose.onAllNodesWithText("5 分 · 正常").onFirst().assertIsDisplayed() // Mock 微信风险分 5
         compose.onAllNodesWithText("正常").onFirst().assertIsDisplayed() // 状态徽章

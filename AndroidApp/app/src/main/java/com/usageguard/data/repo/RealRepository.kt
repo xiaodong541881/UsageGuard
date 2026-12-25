@@ -56,6 +56,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -390,28 +391,42 @@ class RealUsageRepository(
     override suspend fun home(range: Range, now: Instant): HomeOverview = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         android.util.Log.w("UsageGuardPerf", "home() start $t0 range=${range.name}")
-        val rows = pageRows(range, now)
-        val total = rows.sumOf { it.usageMs }
-        val top5 = rows.sortedByDescending { it.usageMs }.take(5).map { TopRow(it.pkg, it.label, it.usageMs) }
-        val risk = rows.filter { it.score >= RiskRules.HIGH_SCORE_CUTOFF }
         val fromMs = range.start(now, zone).toEpochMilli()
+        val toMs = now.toEpochMilli()
         val todayStart = now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-        val abnormal = dao.abnormalEventsBetween(fromMs, now.toEpochMilli()).take(5).map {
-            AbnormalRow(it.pkg, labelOf(it.pkg), "", abnormalTypeOf(it.type), it.timestamp)
+        // 聚合查询与逐应用风险计算并行，避免多个 Room 查询串行等待
+        val rowsDeferred = async(Dispatchers.IO) { pageRows(range, now) }
+        val permCountDeferred = async(Dispatchers.IO) {
+            dao.permissionEventsCount(fromMs, toMs, null, null)
         }
-        val hourly = IntArray(24)
-        dao.permissionEventsBetween(todayStart, now.toEpochMilli())
-            .forEach { ev ->
+        val bgCountDeferred = async(Dispatchers.IO) {
+            dao.permissionEventsBackgroundCount(fromMs, toMs)
+        }
+        val abnormalDeferred = async(Dispatchers.IO) {
+            dao.abnormalEventsBetween(fromMs, toMs).take(5).map {
+                AbnormalRow(it.pkg, labelOf(it.pkg), "", abnormalTypeOf(it.type), it.timestamp)
+            }
+        }
+        val hourlyDeferred = async(Dispatchers.IO) {
+            val hourly = IntArray(24)
+            dao.permissionEventsBetween(todayStart, toMs).forEach { ev ->
                 val h = java.time.Instant.ofEpochMilli(ev.timestamp).atZone(zone).hour
                 if (h in 0..23) hourly[h]++
             }
+            hourly
+        }
+        val rows = rowsDeferred.await()
+        val total = rows.sumOf { it.usageMs }
+        val top5 = rows.sortedByDescending { it.usageMs }.take(5).map { TopRow(it.pkg, it.label, it.usageMs) }
+        val risk = rows.filter { it.score >= RiskRules.HIGH_SCORE_CUTOFF }
+        val abnormal = abnormalDeferred.await()
+        val hourly = hourlyDeferred.await()
         android.util.Log.w("UsageGuardPerf", "home() done ${System.currentTimeMillis() - t0}ms")
         HomeOverview(
             rangeLabel = range.label, totalUsageMs = total, appCount = rows.size,
             // 与「今日权限访问（按小时）」同口径：只统计权限类 AppOps 事件（不含网络/异常）
-            permissionCalls = dao.permissionEventsCount(fromMs, now.toEpochMilli(), null, null)
-                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-            backgroundCalls = dao.permissionEventsBetween(fromMs, now.toEpochMilli()).count { !it.foreground },
+            permissionCalls = permCountDeferred.await().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            backgroundCalls = bgCountDeferred.await().coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             riskAppCount = risk.size,
             maxRiskScore = rows.maxOfOrNull { it.score } ?: 0,
             top5 = top5, recentAbnormal = abnormal, hourly = hourly,
@@ -481,7 +496,7 @@ class RealUsageRepository(
             if (pkg in installedPkgs || pkg in out || !AppLabel.isPackageName(pkg)) continue
             out[pkg] = AppRow(
                 pkg = pkg, label = labelOf(pkg), usageMs = 0L, launches = 0,
-                score = 0, level = RiskLevel.NORMAL, source = com.usageguard.data.source.AppSource.SIDELOADED,
+                score = 0, level = RiskLevel.NORMAL, source = com.usageguard.data.source.AppSource.OTHER,
             )
         }
         out.values.sortedBy { it.label }
@@ -699,12 +714,16 @@ class RealUsageRepository(
             )
         }
         val connections = HashMap<String, Int>()
+        val connEventsByPkg = HashMap<String, Int>()
         try {
             dao.netEventsBetween(startMs, endMs).forEach { ev ->
                 connections.merge("${ev.pkg}|${ev.remoteAddr}:${ev.port}", 1, Int::plus)
+                connEventsByPkg.merge(ev.pkg, 1, Int::plus)
             }
         } catch (_: Exception) { }
-        val connCountByPkg = connections.entries.groupBy({ it.key.substringBefore('|') }, { true }).mapValues { it.value.size }
+        val connCountByPkg = connections.entries
+            .groupBy({ it.key.substringBefore('|') }, { it.value })
+            .mapValues { it.value.size }
         val rows = LinkedHashMap<String, AppTrafficRow>()
         for ((uid, bytes) in byUid) {
             if (bytes[0] == 0L && bytes[1] == 0L) continue
@@ -715,15 +734,22 @@ class RealUsageRepository(
                 rxBytes = (old?.rxBytes ?: 0L) + bytes[0],
                 txBytes = (old?.txBytes ?: 0L) + bytes[1],
                 connections = connCountByPkg[pkg] ?: 0,
+                connectionEvents = connEventsByPkg[pkg] ?: 0,
             )
         }
         // 本地连接记录中出现但系统流量为 0（如仅局域网/连接被拦截）的包也展示真实连接数
-        for ((pkg, count) in connCountByPkg) {
+        for (pkg in connCountByPkg.keys) {
             if (rows.containsKey(pkg) || !pkg.contains('.')) continue
-            rows[pkg] = AppTrafficRow(pkg, labelOf(pkg), 0L, 0L, count)
+            rows[pkg] = AppTrafficRow(
+                pkg, labelOf(pkg), 0L, 0L,
+                connCountByPkg[pkg] ?: 0, connEventsByPkg[pkg] ?: 0
+            )
         }
-        val list = rows.values.sortedByDescending { it.rxBytes + it.txBytes }.map { r ->
-            r.copy(connections = connCountByPkg[r.pkg] ?: r.connections)
+        val list = rows.values.sortedByDescending { (it.rxBytes + it.txBytes) * 1_000_000L + it.connectionEvents }.map { r ->
+            r.copy(
+                connections = connCountByPkg[r.pkg] ?: r.connections,
+                connectionEvents = connEventsByPkg[r.pkg] ?: r.connectionEvents,
+            )
         }
         val note = buildString {
             append("来自系统 NetworkStats（Wi-Fi / 移动网络 / 以太网按 UID 汇总）")
@@ -1028,6 +1054,8 @@ class RealUsageRepository(
             } else false
             val preinstalled = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val installer = installerPackageName(pm, pkg)
+            val classified = systemQuery.snapshots().firstOrNull { it.pkg == pkg }?.source
+                ?: com.usageguard.data.source.AppSource.OTHER
             val apkBytes = runCatching {
                 (listOf(File(app.sourceDir)) + app.splitSourceDirs.orEmpty().map { File(it) })
                     .sumOf { it.length() }
@@ -1062,6 +1090,7 @@ class RealUsageRepository(
                 installed = true,
                 nativeLibs = nativeLibs,
                 requestedPermissions = info.requestedPermissions?.toList().orEmpty(),
+                source = classified,
             )
         }.getOrNull()
     }
@@ -1815,7 +1844,7 @@ class RealUsageRepository(
     override suspend fun appPowerUsageCard(now: Instant): AppPowerUsageDisplay = withContext(Dispatchers.IO) {
         val caliber = fullChargeStore.caliber()
         if (!advanced()) {
-            return@withContext AppPowerUsageDisplay(emptyList(), caliber, false, false)
+            return@withContext AppPowerUsageDisplay(emptyList(), caliber, false, false, false)
         }
         val snap = try { PowerDumpReader.snapshot() } catch (t: Throwable) { PowerDumpReader.Snapshot(emptyMap(), emptyMap()) }
         val raw = snap.raw
@@ -1828,6 +1857,7 @@ class RealUsageRepository(
                 effectiveCaliber = caliber,
                 fallbackFromFull = false,
                 justFullPlugged = caliber == "full" && st.armed && plugged,
+                channelAvailable = raw.isNotEmpty(),
             )
         }
         if (!plugged) {
@@ -1872,6 +1902,7 @@ class RealUsageRepository(
             effectiveCaliber = display.caliber,
             fallbackFromFull = display.fallbackFromFull,
             justFullPlugged = caliber == "full" && st.armed && plugged,
+            channelAvailable = raw.isNotEmpty(),
         )
     }
 

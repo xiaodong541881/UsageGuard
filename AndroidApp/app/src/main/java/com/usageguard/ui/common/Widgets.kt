@@ -64,6 +64,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -222,80 +224,184 @@ fun ChartBubbleContent(firstLine: String, secondLine: String) {
  *  第 2 步统一：纵轴刻度列 + 水平网格线；横轴左右留白一致，首尾标签不贴边、不裁切。
  *  labels 非空时横轴渲染其 5 个均匀采样标签（如周/月按天、近 12 周），否则渲染 0-23 时。 */
 @Composable
-fun TimelineCurve(values: IntArray, labels: List<String>? = null, emptyText: String = "该时间范围暂无权限访问") {
+fun TimelineCurve(
+    values: IntArray,
+    labels: List<String>? = null,
+    emptyText: String = "该时间范围暂无权限访问",
+    valueLabel: String = "数值",
+    valueFormatter: (Int) -> String = { "$it" },
+) {
     if (values.all { it == 0 }) {
         Text(emptyText, fontSize = 13.sp, color = TextFaint)
         return
     }
-    val tickMax = niceTickMax(values.maxOrNull() ?: 1)
-    val midTick = if (tickMax % 2 == 0) "${tickMax / 2}" else String.format("%.1f", tickMax / 2.0)
+    val maxVal = values.maxOrNull() ?: 1
+    val positives = values.filter { it > 0 }.sorted()
+    val secondMax = positives.dropLast(1).lastOrNull() ?: 0
+    // 单个/少数极大值会把其余点多压成贴底直线时，用平方根刻度压缩纵轴，仍按真实数值提示
+    val compressed = maxVal >= 10 && (secondMax == 0 || maxVal > secondMax * 3)
+    val tickMax = if (compressed) maxVal else niceTickMax(maxVal)
+    val topLabel = "$tickMax"
+    val midTick = if (compressed) "${tickMax / 4}" else if (tickMax % 2 == 0) "${tickMax / 2}" else String.format("%.1f", tickMax / 2.0)
     val yAxisWidth = 34.dp
     val chartHeight = 96.dp
+    val bubbleZone = 50.dp
     val primaryColor = Primary
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(chartHeight)) {
-            ChartYAxis(tickMax, midTick, chartHeight, yAxisWidth)
-            Spacer(Modifier.width(6.dp))
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                ChartGrid(Modifier.matchParentSize())
-                Canvas(Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val padX = 8.dp.toPx()
-                    val plotW = w - padX * 2f
-                    val n = values.size
-                    val stepX = if (n <= 1) 0f else plotW / (n - 1)
-                    fun px(i: Int): Float = padX + i * stepX
-                    fun yOf(v: Int): Float = h - (v.toFloat() / tickMax) * (h - 6.dp.toPx())
-                    fun pt(i: Int): Offset = Offset(px(i), yOf(values[i]))
-                    val linePath = Path()
-                    val areaPath = Path()
-                    linePath.moveTo(px(0), yOf(values[0]))
-                    areaPath.moveTo(px(0), yOf(values[0]))
-                    for (i in 0 until n - 1) {
-                        val p0 = if (i - 1 >= 0) pt(i - 1) else pt(0)
-                        val p1 = pt(i)
-                        val p2 = pt(i + 1)
-                        val p3 = if (i + 2 < n) pt(i + 2) else p2
-                        val cp1 = Offset(p1.x + (p2.x - p0.x) / 6f, (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, h))
-                        val cp2 = Offset(p2.x - (p3.x - p1.x) / 6f, (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, h))
-                        linePath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y)
-                        areaPath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y)
-                    }
-                    areaPath.lineTo(w, h)
-                    areaPath.lineTo(padX, h)
-                    areaPath.close()
-                    drawPath(
-                        areaPath,
-                        Brush.verticalGradient(listOf(primaryColor.copy(alpha = 0.28f), primaryColor.copy(alpha = 0.02f)))
-                    )
-                    drawPath(
-                        linePath,
-                        primaryColor,
-                        style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    values.forEachIndexed { i, v ->
-                        if (v > 0) {
-                            drawCircle(primaryColor, radius = 3.dp.toPx(), center = pt(i))
+    var selected by remember(values.toList()) { mutableStateOf<Int?>(null) }
+    fun labelOf(i: Int): String = if (labels == null) "${i}时" else labels.getOrElse(i) { "" }
+    fun fracOf(v: Int): Float {
+        if (v <= 0) return 0f
+        val raw = (v.toFloat() / tickMax).coerceIn(0f, 1f)
+        return if (compressed) kotlin.math.sqrt(raw) else raw
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val totalWidth = maxWidth
+        Column(Modifier.fillMaxWidth()) {
+            // 气泡放在曲线上方统一区域，避免遮挡曲线；点击气泡本身可取消选中
+            ChartBubbleZone(
+                modifier = Modifier.fillMaxWidth(),
+                chartWidth = totalWidth,
+                bubbleZone = bubbleZone,
+                selected = selected,
+                slotWidth = totalWidth / values.size.coerceAtLeast(1),
+                testTag = "timeline_bubble",
+                onDismiss = { selected = null },
+            ) { i ->
+                ChartBubbleContent(
+                    firstLine = "${labelOf(i)} $valueLabel",
+                    secondLine = valueFormatter(values.getOrElse(i) { 0 }),
+                )
+            }
+            Row(Modifier.fillMaxWidth().height(chartHeight)) {
+                Column(
+                    Modifier.width(yAxisWidth).height(chartHeight),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(topLabel, style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+                    Text(midTick, style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+                    Text("0", style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+                }
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    ChartGrid(Modifier.matchParentSize())
+                    Canvas(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(values.size, compressed) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { off ->
+                                        val w = size.width.toFloat()
+                                        val padX = 8.dp.toPx()
+                                        val plotW = w - padX * 2f
+                                        if (plotW > 0f && values.isNotEmpty()) {
+                                            val f = ((off.x - padX) / plotW).coerceIn(0f, 1f)
+                                            selected = if (values.size <= 1) 0 else (f * (values.size - 1)).toInt().coerceIn(values.indices)
+                                        }
+                                    },
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        val w = size.width.toFloat()
+                                        val padX = 8.dp.toPx()
+                                        val plotW = w - padX * 2f
+                                        if (plotW > 0f && values.isNotEmpty()) {
+                                            val f = ((change.position.x - padX) / plotW).coerceIn(0f, 1f)
+                                            selected = if (values.size <= 1) 0 else kotlin.math.round(f * (values.size - 1)).toInt().coerceIn(values.indices)
+                                        }
+                                    },
+                                )
+                            }
+                            .pointerInput(values.size, compressed) {
+                                detectTapGestures { off ->
+                                    val w = size.width.toFloat()
+                                    val padX = 8.dp.toPx()
+                                    val plotW = w - padX * 2f
+                                    if (plotW > 0f && values.isNotEmpty()) {
+                                        val f = ((off.x - padX) / plotW).coerceIn(0f, 1f)
+                                        selected = if (values.size <= 1) 0 else kotlin.math.round(f * (values.size - 1)).toInt().coerceIn(values.indices)
+                                    }
+                                }
+                            }
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val padX = 8.dp.toPx()
+                        val plotW = w - padX * 2f
+                        val n = values.size
+                        val stepX = if (n <= 1) 0f else plotW / (n - 1)
+                        fun px(i: Int): Float = padX + i * stepX
+                        fun yOf(v: Int): Float = h - fracOf(v) * (h - 4.dp.toPx())
+                        fun pt(i: Int): Offset = Offset(px(i), yOf(values[i]))
+                        val linePath = Path()
+                        val areaPath = Path()
+                        linePath.moveTo(px(0), yOf(values[0]))
+                        areaPath.moveTo(px(0), yOf(values[0]))
+                        for (i in 0 until n - 1) {
+                            val p0 = if (i - 1 >= 0) pt(i - 1) else pt(0)
+                            val p1 = pt(i)
+                            val p2 = pt(i + 1)
+                            val p3 = if (i + 2 < n) pt(i + 2) else p2
+                            val cp1 = Offset(p1.x + (p2.x - p0.x) / 6f, (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, h))
+                            val cp2 = Offset(p2.x - (p3.x - p1.x) / 6f, (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, h))
+                            linePath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y)
+                            areaPath.cubicTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y)
+                        }
+                        areaPath.lineTo(w, h)
+                        areaPath.lineTo(padX, h)
+                        areaPath.close()
+                        drawPath(
+                            areaPath,
+                            Brush.verticalGradient(listOf(primaryColor.copy(alpha = 0.28f), primaryColor.copy(alpha = 0.02f)))
+                        )
+                        drawPath(
+                            linePath,
+                            primaryColor,
+                            style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        values.forEachIndexed { i, v ->
+                            if (v > 0) {
+                                drawCircle(primaryColor, radius = 3.dp.toPx(), center = pt(i))
+                            }
+                        }
+                        // 选中点：竖线 + 描边圆点，横向拖动时实时跟随
+                        val sel = selected
+                        if (sel != null && sel in values.indices) {
+                            val p = pt(sel)
+                            drawLine(
+                                primaryColor.copy(alpha = 0.35f),
+                                Offset(p.x, 0f),
+                                Offset(p.x, h),
+                                strokeWidth = 1.5.dp.toPx(),
+                            )
+                            drawCircle(Color.White, radius = 5.dp.toPx(), center = p)
+                            drawCircle(primaryColor, radius = 4.dp.toPx(), center = p)
                         }
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        // 横轴标签：与曲线区同宽同左留白，首尾标签对齐首尾数据点（不再贴最右）
-        Row(Modifier.fillMaxWidth().padding(start = yAxisWidth + 6.dp)) {
-            if (labels == null) {
-                listOf(0, 6, 12, 18, 23).forEach { h ->
-                    Text("$h 时", fontSize = 10.sp, color = TextFaint, modifier = Modifier.weight(1f))
+            Spacer(Modifier.height(6.dp))
+            // 横轴标签：与曲线区同宽同左留白，首尾标签对齐首尾数据点（不再贴最右）
+            Row(Modifier.fillMaxWidth().padding(start = yAxisWidth + 6.dp)) {
+                if (labels == null) {
+                    listOf(0, 6, 12, 18, 23).forEach { h ->
+                        Text("$h 时", fontSize = 10.sp, color = TextFaint, modifier = Modifier.weight(1f))
+                    }
+                } else {
+                    val idx = listOf(0, labels.size / 4, labels.size / 2, labels.size * 3 / 4, labels.size - 1)
+                        .distinct()
+                        .filter { it in labels.indices }
+                    idx.forEach { i ->
+                        Text(labels[i], fontSize = 10.sp, color = TextFaint, modifier = Modifier.weight(1f))
+                    }
                 }
-            } else {
-                val idx = listOf(0, labels.size / 4, labels.size / 2, labels.size * 3 / 4, labels.size - 1)
-                    .distinct()
-                    .filter { it in labels.indices }
-                idx.forEach { i ->
-                    Text(labels[i], fontSize = 10.sp, color = TextFaint, modifier = Modifier.weight(1f))
-                }
+            }
+            if (compressed) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "为便于比较，纵轴刻度已压缩显示，气泡内为真实数值。",
+                    fontSize = 10.sp, color = TextFaint,
+                    modifier = Modifier.padding(start = yAxisWidth + 6.dp),
+                )
             }
         }
     }
@@ -485,27 +591,37 @@ fun AppIcon(pkg: String, label: String, size: Dp = 48.dp) {
                 .clip(RoundedCornerShape(size / 5))
         )
     } else {
-        // 加载中保持中性占位，避免先闪彩色首字再跳真图标；只有确实取不到才显示首字占位
+        // 加载中保持中性占位；取不到图标时统一显示灰底安卓机器人占位，不再使用彩色首字
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(size / 5))
-                .background(if (failed) placeholderColor(pkg) else Line.copy(alpha = 0.45f)),
+                .background(if (failed) Field else Line.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center
         ) {
             if (failed) {
-                Text(label.take(1), color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+                val tint = TextSub
+                val bg = Field
+                Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val stroke = w * 0.075f
+                    drawLine(tint, Offset(w * 0.34f, h * 0.42f), Offset(w * 0.25f, h * 0.22f), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.66f, h * 0.42f), Offset(w * 0.75f, h * 0.22f), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawCircle(tint, w * 0.06f, Offset(w * 0.25f, h * 0.2f))
+                    drawCircle(tint, w * 0.06f, Offset(w * 0.75f, h * 0.2f))
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(w * 0.16f, h * 0.38f),
+                        size = Size(w * 0.68f, h * 0.56f),
+                        cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
+                    )
+                    drawCircle(bg, w * 0.075f, Offset(w * 0.37f, h * 0.62f))
+                    drawCircle(bg, w * 0.075f, Offset(w * 0.63f, h * 0.62f))
+                }
             }
         }
     }
-}
-
-private fun placeholderColor(pkg: String): Color {
-    val palette = listOf(
-        0xFF2962FF.toInt(), 0xFF07C160.toInt(), 0xFFFB7299.toInt(), 0xFFF5820B.toInt(),
-        0xFF8E4EC6.toInt(), 0xFF0E8E6C.toInt(), 0xFF5C6BC0.toInt(), 0xFFD9A406.toInt()
-    )
-    return Color(palette[Math.floorMod(pkg.hashCode(), palette.size)])
 }
 
 @Composable

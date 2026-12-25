@@ -27,14 +27,14 @@ class AppSourceTest {
         assertEquals("系统模块", appSourceOf(row("com.c", source = AppSource.SYSTEM_MODULE)))
         assertEquals("应用商店", appSourceOf(row("com.d", source = AppSource.APP_STORE)))
         assertEquals("自行安装", appSourceOf(row("com.e", source = AppSource.SIDELOADED)))
-        assertEquals("自行安装", appSourceOf(row("com.f", source = AppSource.OTHER))) // 「其他」并入自行安装，保证五桶之和=总数
+        assertEquals("来源未知", appSourceOf(row("com.f", source = AppSource.OTHER))) // 识别不了统一显示来源未知
     }
 
     @Test
-    fun `app source unknown row falls back to sideloaded`() {
-        // 无分类结果的行（已卸载历史应用/记录）统一归入「自行安装」，不再出现第 6 个「其他」桶
-        assertEquals("自行安装", appSourceOf(row("com.uninstalled", installer = "com.xiaomi.market")))
-        assertEquals("自行安装", appSourceOf(row("com.legacy", isSystem = true)))
+    fun `app source unknown row falls back to unknown`() {
+        // 无分类结果的行（已卸载历史应用/记录）统一显示「来源未知」，不强行归入自行安装
+        assertEquals("来源未知", appSourceOf(row("com.uninstalled", installer = "com.xiaomi.market")))
+        assertEquals("来源未知", appSourceOf(row("com.legacy", isSystem = true)))
     }
 
     @Test
@@ -62,10 +62,11 @@ class AppSourceTest {
         val all = MockUsageRepository().allApps(Range.TODAY)
         val counts = all.groupingBy { appSourceOf(it) }.eachCount()
         assertEquals(all.size, counts.values.sum())
-        // 演示数据覆盖：用户应用（自行安装）、系统预装、商店各至少一个
+        // 演示数据覆盖：商店/自行安装/系统预装，且未识别来源统一归入「来源未知」桶
         assertTrue((counts["自行安装"] ?: 0) > 0)
         assertTrue((counts["系统预装"] ?: 0) > 0)
         assertTrue((counts["应用商店"] ?: 0) > 0)
+        assertTrue(counts.keys.all { it != "其他" })
     }
 
     @Test

@@ -362,6 +362,9 @@ class SystemQuery(
                 ComponentRow(r.name, r.exported, r.enabled, bootReceiver = r.name in bootReceiverNames)
             } ?: emptyList()
 
+            val unifiedSourceLabel = snapshots().firstOrNull { it.pkg == pkg }?.source?.label
+                ?: AppSource.OTHER.label
+
             AppArchiveRow(
                 label = label,
                 versionName = info.versionName?.takeIf { it.isNotBlank() } ?: "",
@@ -370,7 +373,7 @@ class SystemQuery(
                 minSdk = ai.minSdkVersion,
                 installedAt = Instant.ofEpochMilli(info.firstInstallTime),
                 updatedAt = Instant.ofEpochMilli(info.lastUpdateTime),
-                sourceLabel = sourceLabel,
+                sourceLabel = unifiedSourceLabel,
                 sourcePkg = sourcePkg,
                 apkBytes = runCatching { File(ai.sourceDir).length() }.getOrDefault(0L),
                 storageTotal = storage?.let { it.first + it.second + it.third },

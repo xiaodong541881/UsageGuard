@@ -6,6 +6,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collect
 
@@ -33,12 +37,28 @@ internal fun rememberPersistentScrollState(key: String): ScrollState {
 }
 
 @Composable
-internal fun rememberPersistentLazyListState(key: String): LazyListState {
-    val saved = ScrollMemory.list(key)
+internal fun rememberPersistentLazyListState(key: String, ready: Boolean = true): LazyListState {
+    val saved = remember(key) { ScrollMemory.list(key) }
     val state = rememberLazyListState(saved?.first ?: 0, saved?.second ?: 0)
-    LaunchedEffect(key, state) {
-        snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
-            .collect { (i, o) -> ScrollMemory.saveList(key, i, o) }
+    var restored by remember(key) { mutableStateOf(false) }
+    // 等异步数据就绪后再恢复并开始保存，避免空列表先把保存的位置覆盖成 0
+    LaunchedEffect(key, ready, state) {
+        if (ready && !restored) {
+            val target = ScrollMemory.list(key)
+            if (target != null && (target.first > 0 || target.second > 0)) {
+                state.scrollToItem(target.first.coerceAtLeast(0), target.second.coerceAtLeast(0))
+            }
+            restored = true
+        }
+    }
+    LaunchedEffect(key, ready, state) {
+        snapshotFlow {
+            if (ready && state.layoutInfo.totalItemsCount > 0) {
+                state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset
+            } else null
+        }.collect { pos ->
+            if (pos != null) ScrollMemory.saveList(key, pos.first, pos.second)
+        }
     }
     return state
 }

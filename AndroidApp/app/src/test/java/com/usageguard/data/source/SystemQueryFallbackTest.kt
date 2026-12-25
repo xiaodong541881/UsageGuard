@@ -106,7 +106,7 @@ class SystemQueryFallbackTest {
 
         assertTrue(pm.called)
         assertEquals(2, snaps.size)
-        assertEquals(AppSource.SIDELOADED, snaps.first().source)
+        assertEquals(AppSource.OTHER, snaps.first().source) // 缺安装者元数据 → 来源未知
         assertEquals(AppSource.SYSTEM_PREINSTALLED, snaps[1].source)
     }
 

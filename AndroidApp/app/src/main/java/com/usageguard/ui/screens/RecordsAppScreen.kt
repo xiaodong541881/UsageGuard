@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.usageguard.data.repo.EventLogRow
 import com.usageguard.data.repo.UsageRepository
+import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.RangeSwitcher
 import com.usageguard.ui.common.UsageHeader
 import com.usageguard.util.Range
@@ -37,48 +38,58 @@ fun RecordsAppScreen(
     onBack: () -> Unit = {},
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit = { _, _, _, _ -> },
 ) {
-    var bgOnly by rememberSaveable { mutableStateOf(false) }
+    // 0=全部 1=前台 2=后台，与其他记录页统一
+    var fgMode by rememberSaveable { mutableStateOf(0) }
+    val fgFilter: Boolean? = when (fgMode) { 1 -> true; 2 -> false; else -> null }
+    val scopeText = when (fgMode) { 1 -> "前台"; 2 -> "后台"; else -> "" }
+    var expandedHour by rememberSaveable(pkg, range, fgMode) { mutableStateOf<String?>(null) }
     val zone = remember { ZoneId.systemDefault() }
     var fromMs by remember(range) { mutableStateOf(range.start(Instant.now(), zone).toEpochMilli()) }
     var title by remember { mutableStateOf(pkg) }
     var events by remember { mutableStateOf<List<EventLogRow>>(emptyList()) }
     var loadingEvents by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pkg, range, bgOnly) {
+    LaunchedEffect(pkg, range, fgMode) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
         title = repo.allApps(range, Instant.now()).firstOrNull { it.pkg == pkg }?.label ?: pkg
     }
 
     // 全量读取该应用在当前范围的记录，小时桶计数与列表保持一致
-    LaunchedEffect(pkg, range, bgOnly) {
+    LaunchedEffect(pkg, range, fgMode) {
         loadingEvents = true
         try {
             val toMs = System.currentTimeMillis()
-            events = repo.eventLogRange(pkg, fromMs, toMs, if (bgOnly) false else null, 0, Int.MAX_VALUE)
+            events = repo.eventLogRange(pkg, fromMs, toMs, fgFilter, 0, Int.MAX_VALUE)
         } finally {
             loadingEvents = false
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        UsageHeader(onBack, title = "$title 记录")
-        Column {
+    Column(Modifier.fillMaxSize()) {
+        // 标题与筛选统一 16dp 左右留白；下方时间线由内部按 16dp 留白，不再叠加成 32dp
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            UsageHeader(onBack, title = "$title 记录")
             Spacer(Modifier.height(10.dp))
             RangeSwitcher(range, onChange = onRangeChange)
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip("全部", selected = !bgOnly) { bgOnly = false }
-                FilterChip("后台", selected = bgOnly) { bgOnly = true }
-            }
-            Spacer(Modifier.height(12.dp))
+            AppSegmentedControl(
+                labels = listOf("全部", "前台", "后台"),
+                selectedIndex = fgMode,
+                onSelect = { fgMode = it },
+            )
+            Spacer(Modifier.height(10.dp))
         }
         RecordsTimelineFlow(
             events = events,
             hasMore = false,
             loadingMore = loadingEvents,
-            emptyText = if (bgOnly) "这段时间没有这个应用的后台记录。" else "这段时间没有这个应用的记录。",
+            emptyText = "这段时间没有这个应用的${scopeText}记录。",
             onLoadMore = {},
             onOpenEvent = onOpenEvent,
+            expandedHour = expandedHour,
+            onExpandedHourChange = { expandedHour = it },
+            stateKey = "RecordsAppScreen.${pkg}.${range.name}.$fgMode",
+            ready = !loadingEvents,
         )
     }
 }

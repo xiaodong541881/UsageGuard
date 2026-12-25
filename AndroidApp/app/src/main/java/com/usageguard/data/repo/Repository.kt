@@ -177,6 +177,8 @@ data class AppProfileRow(
     val installed: Boolean,
     val nativeLibs: List<String>,
     val requestedPermissions: List<String>,
+    /** 与列表页同一套来源分类器判定的来源。 */
+    val source: AppSource = AppSource.OTHER,
 )
 
 /** 应用档案组件一行。 */
@@ -274,7 +276,10 @@ data class AppTrafficRow(
     val label: String,
     val rxBytes: Long,
     val txBytes: Long,
+    /** 去重后的远端地址数（IP:端口）。 */
     val connections: Int,
+    /** 本地采集到的联网连接次数（按事件条数统计）。 */
+    val connectionEvents: Int = 0,
 )
 
 /** 记录页流量汇总；系统能力不可用/无权限时 rows 为空并带原因，不伪造 0。 */
@@ -371,6 +376,8 @@ data class AppPowerUsageDisplay(
     val fallbackFromFull: Boolean = false,
     /** true = 刚充满且仍插电（此时「自上次充满」本身尚无新耗电）。 */
     val justFullPlugged: Boolean = false,
+    /** 当前是否能解析到系统 batterystats 内容（用于区分通道不可用与当前周期暂无该应用记录）。 */
+    val channelAvailable: Boolean = false,
 )
 
 /** 电池健康（power_supply 节点真实读取；节点不可得字段为 null，整体不可得时接口返回 null）。 */
@@ -535,12 +542,13 @@ interface UsageRepository {
 
 // ---------- 行为分类（记录页分组 / 应用详情明细共用） ----------
 
-/** 行为分类固定顺序（全应用统一，共 21 类；其他只用于无法归类的操作兜底）。 */
+/** 行为分类固定顺序（全应用统一，共 24 类；其他只用于无法归类的操作兜底）。 */
 val BEHAVIOR_CATEGORIES = listOf(
     "定位", "摄像头", "麦克风", "通讯录", "短信", "通话记录",
     "电话", "日历", "剪贴板", "账户", "照片与视频", "音频",
     "文件与存储", "设备标识", "附近设备", "身体与运动",
-    "使用情况", "通知与无障碍", "悬浮窗与安装", "VPN", "其他",
+    "使用情况", "通知与无障碍", "悬浮窗与安装", "VPN",
+    "本地网络", "后台与唤醒", "系统扩展", "其他",
 )
 
 /** 把 appops 操作名（短名或 android: 全名）归类为行为类别。 */
@@ -572,7 +580,9 @@ fun behaviorCategory(op: String): String {
         "ACCESS_NOTIFICATIONS", "ACCESS_ACCESSIBILITY" -> "通知与无障碍"
         "SYSTEM_ALERT_WINDOW", "REQUEST_INSTALL_PACKAGES" -> "悬浮窗与安装"
         "ACTIVATE_VPN" -> "VPN"
-        else -> "其他"
+        "ACCESS_LOCAL_NETWORK" -> "本地网络"
+        "WAKE_LOCK", "START_FOREGROUND", "RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND" -> "后台与唤醒"
+        else -> if (o.startsWith("VENDOR:")) "系统扩展" else "其他"
     }
 }
 
@@ -614,8 +624,8 @@ fun matrixApps(grants: List<PermGrantRow>, disabled: List<String>, apps: List<St
  *  行无分类结果（如已卸载的历史应用）按「其他」显示。 */
 fun appSourceOf(row: AppRow): String {
     val src = row.source
-    // 已卸载/无元数据来源归入「自行安装」，确保五个来源统计之和等于「共 N 个应用」
-    val mapped = if (src == null || src == AppSource.OTHER) AppSource.SIDELOADED else src
+    // 识别不了统一显示「来源未知」，不再强行归入自行安装
+    val mapped = if (src == null || src == AppSource.OTHER) AppSource.OTHER else src
     return mapped.label
 }
 
@@ -913,6 +923,7 @@ open class MockUsageRepository : UsageRepository {
                 "android.permission.ACCESS_FINE_LOCATION", "android.permission.CAMERA",
                 "android.permission.RECORD_AUDIO", "android.permission.READ_CONTACTS",
             ),
+            source = row.source ?: AppSource.OTHER,
         )
     }
 

@@ -204,6 +204,9 @@ interface UsageDao {
         "AND (:pkg IS NULL OR pkg = :pkg) AND (:fg IS NULL OR foreground = :fg)")
     suspend fun permissionEventsCount(from: Long, to: Long, fg: Boolean?, pkg: String?): Long
 
+    @Query("SELECT COUNT(*) FROM permission_event WHERE timestamp >= :from AND timestamp <= :to AND foreground = 0")
+    suspend fun permissionEventsBackgroundCount(from: Long, to: Long): Long
+
     @Query("SELECT * FROM net_event WHERE startTime >= :from AND startTime <= :to " +
         "AND (:pkg IS NULL OR pkg = :pkg) AND (:fg IS NULL OR foreground = :fg) " +
         "ORDER BY startTime DESC LIMIT :limit OFFSET :offset")

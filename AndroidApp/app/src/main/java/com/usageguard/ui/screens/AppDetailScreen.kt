@@ -139,6 +139,8 @@ private data class AppDetailHeavy(
 private data class AppDetailBattery(
     val batteryDays: List<BatteryAppDayRow>,
     val batteryTodayMah: Long?,
+    /** true=能读到系统 batterystats；false=通道不可用/解析失败。 */
+    val channelAvailable: Boolean,
 )
 
 /** 上一期窗口 [startMs, endMs)（TODAY→昨日；WEEK→上周一~本周一；MONTH→上月；ALL 无上一期）。 */
@@ -164,13 +166,9 @@ private fun prevWindow(range: Range, now: Instant, zone: ZoneId): Pair<Long, Lon
 private fun dateStrOf(ms: Long, zone: ZoneId): String =
     Instant.ofEpochMilli(ms).atZone(zone).toLocalDate().toString()
 
-/** 来源标签（与画像页一致）：系统预装 / 商店安装 / 侧载安装；已卸载应用单独标注。 */
-private fun sourceLabelOf(p: AppProfileRow?): String = when {
-    p == null -> "本地安装（无商店来源）"
-    p.preinstalled -> "系统预装"
-    p.installer != null -> "商店安装"
-    else -> "侧载安装"
-}
+/** 来源标签：与列表/画像共用同一套分类器结果，识别不了统一显示「来源未知」。 */
+private fun sourceLabelOf(p: AppProfileRow?): String =
+    p?.source?.label ?: "来源未知"
 
 @Composable
 fun AppDetailScreen(
@@ -250,13 +248,13 @@ fun AppDetailScreen(
         val today = LocalDate.now(z)
         val todayStr = today.toString()
         val days = repo.batteryAppDaysBetween(pkg, today.minusDays(6).toString(), todayStr, now)
+        val powerCard = runCatching { repo.appPowerUsageCard(now) }.getOrNull()
         val todayMah = repo.batteryAppsBetween(todayStr, now).firstOrNull { it.pkg == pkg }?.totalMah
-            ?: runCatching {
-                repo.appPowerUsageCard(now).rows.firstOrNull { it.pkg == pkg || pkg in it.groupPkgs }?.totalMah
-            }.getOrNull()
+            ?: powerCard?.rows?.firstOrNull { it.pkg == pkg || pkg in it.groupPkgs }?.totalMah
         value = AppDetailBattery(
             batteryDays = days,
             batteryTodayMah = todayMah,
+            channelAvailable = powerCard?.channelAvailable == true,
         )
     }
     // 风险分快速路径：与 detail() 同口径，独立异步（徽章恒显，不等待 bundle/电池）
@@ -398,7 +396,7 @@ fun AppDetailScreen(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberPersistentScrollState("AppDetailScreen.AppDetailScreen.1"))
-                .padding(horizontal = 16.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
         ) {
             // 应用管理卡：进入详情页立即固定渲染（骨架/占位），异步数据回来原位填充；不迟到插入、不重叠、不跳动
             AppManageCard(
@@ -546,7 +544,12 @@ fun AppDetailScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         if (trendState.size == 24) {
-                            TimelineCurve(trendState.map { it.ms.toInt() }.toIntArray(), emptyText = "该时间范围暂无使用数据")
+                            TimelineCurve(
+                                trendState.map { it.ms.toInt() }.toIntArray(),
+                                emptyText = "该时间范围暂无使用数据",
+                                valueLabel = "使用时长",
+                                valueFormatter = { v -> fmtDuration(v.toLong()) },
+                            )
                         } else {
                             TrendBars(trendState)
                         }
@@ -757,6 +760,7 @@ fun AppDetailScreen(
                 // 耗电区块（第 3 批同源口径：当日估算（系统累计）+ 近 7 天 + 较平均；未知显示「未知」）
                 BatterySection(
                     battery = battery,
+                    advanced = advanced,
                     zone = zone,
                     onOpenBatteryApp = { onOpenBatteryApp(pkg) }
                 )
@@ -774,6 +778,8 @@ fun AppDetailScreen(
                                 riskTrend.map { it.score }.toIntArray(),
                                 labels = riskTrend.map { it.label },
                                 emptyText = "该时间范围暂无风险记录",
+                                valueLabel = "风险分",
+                                valueFormatter = { v -> "$v 分" },
                             )
                             Spacer(Modifier.height(8.dp))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1131,39 +1137,61 @@ private fun AppManageCard(
 
 /** 耗电区块：当日估算（系统累计） + 近 7 天柱状图 + 较平均 + 查看电池详情。 */
 @Composable
-private fun BatterySection(battery: AppDetailBattery?, zone: ZoneId, onOpenBatteryApp: () -> Unit) {
+private fun BatterySection(
+    battery: AppDetailBattery?,
+    advanced: Boolean,
+    zone: ZoneId,
+    onOpenBatteryApp: () -> Unit,
+) {
     Spacer(Modifier.height(12.dp))
     SectionTitle("电池用量")
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             val days = battery?.batteryDays
-            if (battery == null) {
-                EmptyState(text = "正在读取系统电池统计数据…")
-            } else if (days.isNullOrEmpty() && battery.batteryTodayMah == null) {
-                EmptyState(text = "系统暂未返回该应用的耗电明细（需无线调试或 Root 通道可读 dumpsys batterystats）")
-            } else {
-                if (!days.isNullOrEmpty()) {
-                    val labels = days.map { it.dayId.substring(5) }
-                    val values = days.map { it.totalMah?.toInt() }
-                    DayDrainBars(
-                        labels = labels,
-                        values = values,
-                        valueLabel = "耗电",
-                        valueOf = { v -> "$v mAh" }
-                    )
+            when {
+                !advanced -> {
+                    // 基础模式：明确提示需高级采集，不再停在“正在读取…”
+                    EmptyState(text = "基础模式下不采集应用耗电明细，需开启高级采集并保证无线调试或 Root 通道可用。")
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("当日估算（系统累计）", fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f))
-                    Text(battery?.batteryTodayMah?.let { "$it mAh" } ?: "系统未提供", style = tnum(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMain)))
+                battery == null -> {
+                    EmptyState(text = "正在读取系统电池统计数据…")
                 }
-                val avgMah = BatteryMath.averageOfLast(days?.map { it.totalMah?.toInt() } ?: emptyList())
-                if (avgMah != null) {
-                    val vs = BatteryMath.vsAverage(battery?.batteryTodayMah?.toInt(), avgMah)
-                    Spacer(Modifier.height(4.dp))
+                days.isNullOrEmpty() && battery.batteryTodayMah == null && !battery.channelAvailable -> {
+                    EmptyState(text = "电池统计通道当前不可用，无法读取系统 batterystats（需无线调试或 Root 通道可用）。")
+                }
+                days.isNullOrEmpty() && battery.batteryTodayMah == null -> {
+                    EmptyState(text = "系统当前耗电周期暂无该应用记录，近 7 天也暂无已保存的历史快照。")
+                }
+                else -> {
+                    if (!days.isNullOrEmpty()) {
+                        val labels = days.map { it.dayId.substring(5) }
+                        val values = days.map { it.totalMah?.toInt() }
+                        DayDrainBars(
+                            labels = labels,
+                            values = values,
+                            valueLabel = "耗电",
+                            valueOf = { v -> "$v mAh" }
+                        )
+                    } else {
+                        Text("近 7 天历史快照不足，暂无趋势图。", fontSize = 12.sp, color = TextSub)
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("较近 7 天平均", fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f))
-                        Text(vs.text, style = tnum(TextStyle(fontSize = 13.sp, color = TextMain)))
+                        Text("当日估算（系统累计）", fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f))
+                        val todayText = battery.batteryTodayMah?.let { "$it mAh" } ?: when {
+                            !battery.channelAvailable -> "通道不可用"
+                            else -> "当前周期暂无记录"
+                        }
+                        Text(todayText, style = tnum(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TextMain)))
+                    }
+                    val avgMah = BatteryMath.averageOfLast(days?.map { it.totalMah?.toInt() } ?: emptyList())
+                    if (avgMah != null && battery.batteryTodayMah != null) {
+                        val vs = BatteryMath.vsAverage(battery.batteryTodayMah.toInt(), avgMah)
+                        Spacer(Modifier.height(4.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("较近 7 天平均", fontSize = 13.sp, color = TextSub, modifier = Modifier.weight(1f))
+                            Text(vs.text, style = tnum(TextStyle(fontSize = 13.sp, color = TextMain)))
+                        }
                     }
                 }
             }

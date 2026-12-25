@@ -45,7 +45,13 @@ class BehaviorTest {
         assertEquals("定位", behaviorCategory("FINE_LOCATION"))
         assertEquals("附近设备", behaviorCategory("android:bluetooth_scan"))
         assertEquals("其他", behaviorCategory("VIBRATE"))
-        assertEquals(21, BEHAVIOR_CATEGORIES.size)
+        // 拆分后的三类行为分类
+        assertEquals("本地网络", behaviorCategory("android:access_local_network"))
+        assertEquals("后台与唤醒", behaviorCategory("android:wake_lock"))
+        assertEquals("后台与唤醒", behaviorCategory("android:start_foreground"))
+        assertEquals("系统扩展", behaviorCategory("VENDOR:MIUIOP"))
+        assertEquals("其他", behaviorCategory("android:some_unknown_op"))
+        assertEquals(24, BEHAVIOR_CATEGORIES.size)
     }
 
     @Test

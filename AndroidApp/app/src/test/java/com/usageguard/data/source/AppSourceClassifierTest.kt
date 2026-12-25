@@ -101,30 +101,51 @@ class AppSourceClassifierTest {
         }
     }
 
-    // ---- 5. 自行安装：非系统 + /data/app + 来源非商店 ----
+    // ---- 5. 自行安装 / 来源未知：非系统 + /data/app ----
 
     @Test
-    fun `data app without store installer is sideloaded`() {
-        // 未知来源
+    fun `data app with store package installer or missing installer is unknown`() {
+        // 未知来源（null）
         assertEquals(
-            AppSource.SIDELOADED,
+            AppSource.OTHER,
             AppSourceClassifier.classify(input(sourceDir = "/data/app/com.a-1/base.apk", installer = null)),
         )
-        // 包安装器
+        // 包安装器（含 HyperOS/MIUI 与 AOSP 包装链）无法区分商店/本地来源 → 来源未知
         assertEquals(
-            AppSource.SIDELOADED,
+            AppSource.OTHER,
             AppSourceClassifier.classify(input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.android.packageinstaller")),
         )
-        // adb
+        assertEquals(
+            AppSource.OTHER,
+            AppSourceClassifier.classify(input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.miui.packageinstaller")),
+        )
+        // 明确 adb/shell 来源 → 自行安装
         assertEquals(
             AppSource.SIDELOADED,
             AppSourceClassifier.classify(input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.android.shell")),
         )
-        // 非商店 installer（白名单外）
+        // 非商店 installer（白名单外，如文件管理器）
         assertEquals(
             AppSource.SIDELOADED,
             AppSourceClassifier.classify(input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.example.installer")),
         )
+    }
+
+    @Test
+    fun `hyperos store install is app store and miui package installer is unknown`() {
+        val store = AppSourceClassifier.classify(
+            input(sourceDir = "/data/app/~~abc==/com.example-1/base.apk", installer = "com.xiaomi.market")
+        )
+        assertEquals(AppSource.APP_STORE, store)
+        val unknown = AppSourceClassifier.classify(
+            input(
+                sourceDir = "/data/app/~~abc==/com.example-1/base.apk",
+                installer = "com.miui.packageinstaller",
+                systemFlags = false,
+            )
+        )
+        assertEquals(AppSource.OTHER, unknown)
+        assertEquals("来源未知", unknown.label)
     }
 
     // ---- 6. 其他：无法判定 ----
@@ -150,8 +171,10 @@ class AppSourceClassifierTest {
             input(sourceDir = "/system/app/Provider", systemFlags = true, hasLauncher = false) to AppSource.SYSTEM_COMPONENT,
             input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.xiaomi.market") to AppSource.APP_STORE,
             input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.android.vending") to AppSource.APP_STORE,
-            input(sourceDir = "/data/app/com.a-1/base.apk", installer = null) to AppSource.SIDELOADED,
-            input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.android.packageinstaller") to AppSource.SIDELOADED,
+            input(sourceDir = "/data/app/com.a-1/base.apk", installer = null) to AppSource.OTHER,
+            input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.android.packageinstaller") to AppSource.OTHER,
+            input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.miui.packageinstaller") to AppSource.OTHER,
+            input(sourceDir = "/data/app/com.a-1/base.apk", installer = "com.android.shell") to AppSource.SIDELOADED,
             input(sourceDir = "/mnt/expand/apps/com.a/base.apk") to AppSource.OTHER,
             input(sourceDir = null) to AppSource.OTHER,
         )

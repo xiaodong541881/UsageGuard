@@ -42,6 +42,7 @@ import com.usageguard.data.repo.AppRuntimeInfo
 import com.usageguard.data.repo.EventLogRow
 import com.usageguard.data.repo.UsageRepository
 import com.usageguard.data.repo.behaviorCategory
+import com.usageguard.data.source.opPurpose
 import com.usageguard.domain.EventGroupRow
 import com.usageguard.domain.eventKeyOf
 import com.usageguard.domain.fmtEventTime
@@ -141,7 +142,7 @@ private fun SectionLabel(text: String) {
 private fun OverviewCard(g: EventGroupRow, now: Instant, zone: ZoneId, onOpenApp: (String) -> Unit) {
     val isSystem = g.pkg.startsWith("system:")
     val desc = when (g.type) {
-        "permission" -> "应用在${if (g.foreground) "前台" else "后台"}调用权限「${g.detail}」"
+        "permission" -> opPurpose(g.op ?: g.detail)
         "network" -> "应用建立网络连接 ${g.detail}"
         else -> "检测到异常活动：${g.detail}"
     }
