@@ -135,12 +135,13 @@ object InventoryParser {
         packageDump: String,
         launcherList: String?,
         overlayList: String?,
+        uninstalledList: String? = null,
     ): List<AppSnapshot> {
         val entries = parsePmList(pmList)
         val metas = parsePackageDump(packageDump)
         val launchers = parseLauncherList(launcherList.orEmpty())
         val overlays = parseOverlayList(overlayList.orEmpty())
-        return entries.map { (pkg, entry) ->
+        val installed = entries.map { (pkg, entry) ->
             val meta = metas[pkg] ?: PkgMeta()
             AppSnapshot(
                 pkg = pkg,
@@ -158,5 +159,27 @@ object InventoryParser {
                 installed = meta.installed ?: true,
             )
         }
+        // -u 清单中已不在已安装集合里的包：保留数据/多用户的已卸载包（如私密空间、软件包安装程序）
+        val retained = parsePmList(uninstalledList.orEmpty())
+            .filterKeys { it !in entries }
+            .map { (pkg, entry) ->
+                val meta = metas[pkg] ?: PkgMeta()
+                AppSnapshot(
+                    pkg = pkg,
+                    uid = entry.first ?: -1,
+                    sourceDir = meta.codePath,
+                    system = meta.system,
+                    updatedSystemApp = meta.updatedSystemApp,
+                    overlayTarget = meta.overlayTarget,
+                    isOverlay = meta.overlayTarget != null || pkg in overlays,
+                    sharedUserId = meta.sharedUser,
+                    installer = entry.second,
+                    hasLauncher = pkg in launchers,
+                    enabled = meta.enabled ?: true,
+                    suspended = meta.suspended ?: false,
+                    installed = false,
+                )
+            }
+        return installed + retained
     }
 }

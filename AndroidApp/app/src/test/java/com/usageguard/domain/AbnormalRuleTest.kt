@@ -26,15 +26,15 @@ class AbnormalRuleTest {
     }
 
     @Test
-    fun `night sensitive call is abnormal regardless of foreground`() {
+    fun `night sensitive call is abnormal only when background`() {
         val events = listOf(
             evt("com.a", "RECORD_AUDIO", ts(2024, 5, 6, 3, 0), fg = false),
             evt("com.b", "FINE_LOCATION", ts(2024, 5, 6, 2, 59), fg = true),
         )
         val r = AbnormalRule.detect(events, zone)
-        // com.a 麦克风(后台+深夜) → BACKGROUND + NIGHT；com.b 定位(前台+深夜) → 仅 NIGHT
-        assertEquals(3, r.size)
-        assertEquals(2, r.count { it.type == AbnormalType.NIGHT })
+        // com.a 麦克风(后台+深夜) → BACKGROUND + NIGHT；com.b 定位(前台+深夜，用户主动使用) → 不再异常
+        assertEquals(2, r.size)
+        assertEquals(1, r.count { it.type == AbnormalType.NIGHT })
         assertEquals(1, r.count { it.type == AbnormalType.BACKGROUND })
     }
 
@@ -63,7 +63,7 @@ class AbnormalRuleTest {
         )
         val r = AbnormalRule.detect(events, zone)
         assertEquals(1, r.count { it.type == AbnormalType.HIGH_FREQUENCY })
-        assertEquals("5分钟内调用定位 3次", r.first { it.type == AbnormalType.HIGH_FREQUENCY }.detail)
+        assertEquals("5分钟内后台调用定位 3次", r.first { it.type == AbnormalType.HIGH_FREQUENCY }.detail)
     }
 
     @Test

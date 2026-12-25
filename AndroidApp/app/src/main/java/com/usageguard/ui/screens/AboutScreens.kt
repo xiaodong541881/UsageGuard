@@ -3,6 +3,7 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.clickable
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -78,7 +79,7 @@ fun AboutScreen(
         else -> "版本 $versionName"
     }
     val checkStatusColor = if (!updateState.checking && updateState.available != null) UpdateRed else TextFaint
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AboutScreens.AboutScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
@@ -201,7 +202,7 @@ private fun AboutLinkRow(
 /** 功能介绍独立页（静态详细说明）。 */
 @Composable
 fun FeaturesScreen(onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AboutScreens.FeaturesScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
@@ -324,7 +325,7 @@ fun ChangelogDetailScreen(
     onBack: () -> Unit,
 ) {
     val entry = ChangelogData.entries.firstOrNull { it.version == version }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AboutScreens.ChangelogDetailScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {

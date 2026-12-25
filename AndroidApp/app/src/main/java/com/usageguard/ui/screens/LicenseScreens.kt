@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.clickable
+import com.usageguard.ui.common.rememberPersistentLazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -204,7 +205,9 @@ private fun LicenseReader(
                 .padding(horizontal = 16.dp),
         ) {
             val lines = remember(content) { content.lines() }
-            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
+    state = rememberPersistentLazyListState("LicenseScreens.LicenseReader.1")
+) {
                 if (!note.isNullOrBlank()) {
                     item {
                         Text(note, fontSize = 13.sp, color = TextMain, lineHeight = 20.sp)

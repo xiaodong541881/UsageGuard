@@ -2,6 +2,7 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import com.usageguard.ui.common.rememberPersistentLazyListState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -105,6 +106,8 @@ fun SystemHistoryScreen(
             is HistoryUi.Loaded -> LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
+            ,
+                state = rememberPersistentLazyListState("SystemHistoryScreen.SystemHistoryScreen.1")
             ) {
                 items(s.slots, key = { it.from }) { slot ->
                     HistorySlotCard(slot, s.labels)

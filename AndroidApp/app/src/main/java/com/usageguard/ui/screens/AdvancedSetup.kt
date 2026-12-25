@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import android.Manifest
+import com.usageguard.ui.common.rememberPersistentScrollState
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -107,7 +108,7 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberPersistentScrollState("AdvancedSetup.OnboardScreen.1"))
                 .padding(horizontal = 24.dp)
         ) {
             Spacer(Modifier.height(42.dp))
@@ -693,7 +694,7 @@ fun AdvancedSetupScreen(monitor: MonitorManager, onBack: () -> Unit) {
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberPersistentScrollState("AdvancedSetup.AdvancedSetupScreen.1"))
                 .padding(horizontal = 16.dp)
         ) {
             Spacer(Modifier.height(8.dp))

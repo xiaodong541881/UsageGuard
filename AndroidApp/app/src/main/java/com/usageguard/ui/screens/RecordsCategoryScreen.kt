@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.clickable
+import com.usageguard.ui.common.rememberPersistentLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -147,6 +148,7 @@ fun RecordsCategoryScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
+            state = rememberPersistentLazyListState("RecordsCategoryScreen.RecordsCategoryScreen.1"),
         ) {
             if (noResult) {
                 item(key = "search-empty") {

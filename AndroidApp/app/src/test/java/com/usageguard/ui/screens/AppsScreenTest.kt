@@ -49,14 +49,14 @@ class AppsScreenTest {
     fun titleAndPackageCountRender() {
         setContent()
         compose.onNodeWithText("应用").assertIsDisplayed()
-        compose.onNodeWithText("12 个包").assertIsDisplayed() // 8 用户 + 4 系统
+        compose.onNodeWithText("已安装 12 · 已卸载 1").assertIsDisplayed() // 当前已安装 12；已卸载含事件历史包 1
     }
 
     @Test
     fun sourceFilterShowsSystemOnly() {
         setContent()
         compose.onAllNodesWithText("系统预装").onFirst().performClick() // 来源统计条联动
-        compose.onNodeWithText("共 3 个应用").assertIsDisplayed() // 系统设置/浏览器/日历（小米商城属应用商店）
+        compose.onNodeWithText("共 12 个应用").assertIsDisplayed() // 顶部总数恒为五桶之和，不随筛选变化
         compose.onNodeWithText("系统预装 · 3").assertExists() // 组头（列表内，随滚动可见）
     }
 

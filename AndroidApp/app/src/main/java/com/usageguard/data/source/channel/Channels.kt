@@ -162,6 +162,8 @@ class ChannelFallback(
     /** 仅通过 shell 通道读取的包清单；无可用通道或解析为空返回 null（不写入缓存）。 */
     suspend fun snapshotsFromChannels(): List<AppSnapshot>? {
         val pmList = run("pm list packages -U -i --user 0") ?: return null
+        // -u 同时带回保留数据的已卸载包（用于「已卸载」页与系统真实口径一致）
+        val pmAll = run("pm list packages -u --user 0")
         val dump = run("dumpsys package packages") ?: return null
         val launcher = run(
             "cmd package query-activities --components --user 0 " +
@@ -169,7 +171,7 @@ class ChannelFallback(
         )
         val overlay = run("cmd overlay list --user 0")
         val parsed = com.usageguard.data.source.InventoryParser.inventory(
-            pmList, dump, launcher, overlay,
+            pmList, dump, launcher, overlay, pmAll,
         )
         return parsed.takeIf { it.isNotEmpty() }
     }

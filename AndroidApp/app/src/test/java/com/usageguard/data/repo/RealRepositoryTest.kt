@@ -74,8 +74,8 @@ class RealRepositoryTest {
     fun `home over week aggregates usage and risk`() = runBlocking {
         val home = repo.home(Range.WEEK, now)
         assertEquals(2, home.appCount)
-        assertEquals(1, home.riskAppCount)
-        assertEquals(76, home.maxRiskScore)
+        assertEquals(0, home.riskAppCount) // 新模型：com.a 只有 55 分，未达 60 高风险线
+        assertEquals(55, home.maxRiskScore)
         assertEquals(6, home.permissionCalls)
         assertEquals(5, home.backgroundCalls)
         // 微信占位数字不参与 —— 真实库按 DB 数据统计
@@ -87,22 +87,22 @@ class RealRepositoryTest {
         val rows = repo.apps(Range.WEEK, AppSort.RISK, false, "", now)
         assertEquals(2, rows.size)
         assertEquals("com.a", rows[0].pkg)
-        assertEquals(76, rows[0].score)
+        assertEquals(55, rows[0].score)
         val b = rows.first { it.pkg == "com.b" }
-        assertEquals(10, b.score) // 仅前台相机(白天)不加分；但整机后台占比 0.857>0.7 且≥30min → 长期后台 +10
+        assertEquals(0, b.score) // 仅前台相机(白天)不加分；无真实后台时长不再按整机活跃推算长期后台
     }
 
     @Test
     fun `detail shows risk bill for com a over week`() = runBlocking {
         val detail = repo.detail("com.a", Range.WEEK, now)!!
-        assertEquals(76, detail.score)
-        // 账单按名称聚合（顺序不固定，按名断言）
+        assertEquals(55, detail.score)
+        // 账单按名称聚合：后台整日封顶 45 + 深夜后台 10；前台事件不计分
         val byName = detail.bill.associate { it.name to it.points }
         assertEquals(15, byName["后台调用定位"])
-        assertEquals(36, byName["后台调用通讯录"])
-        assertEquals(15, byName["后台调用麦克风"])
-        assertEquals(10, byName["深夜调用麦克风"]) // 05-05T19:00Z = 05-06 03:00 +08
-        assertEquals(3, detail.bill.first { it.name == "后台调用通讯录" }.count)
+        assertEquals(20, byName["后台调用通讯录"]) // 同权限单日封顶 20（3 次 36 折为 20）
+        assertEquals(10, byName["后台调用麦克风"]) // 后台整日合计封顶 45，剩余 10 分
+        assertEquals(10, byName["深夜后台调用麦克风"]) // 05-05T19:00Z = 05-06 03:00 +08
+        assertEquals(1, detail.bill.first { it.name == "后台调用通讯录" }.count) // 20 分对应封顶后 1 个计分单位
         assertEquals(5, detail.sensitiveCalls) // com.a 的 5 条敏感权限事件
     }
 

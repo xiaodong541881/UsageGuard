@@ -119,10 +119,10 @@ fun EventCard(
             // 右侧固定列：可选「后台」紧凑标签 → 单个时间（固定最小列宽、右边缘对齐）
             if (!g.foreground) {
                 BgEventBadge(
-                    fontSize = 7.sp,
-                    horizontalPadding = 2.5.dp,
-                    corner = 6.dp,
-                    height = 11.dp,
+                    fontSize = 9.sp,
+                    horizontalPadding = 4.dp,
+                    corner = 7.dp,
+                    height = 15.dp,
                 )
                 Spacer(Modifier.width(6.dp))
             }

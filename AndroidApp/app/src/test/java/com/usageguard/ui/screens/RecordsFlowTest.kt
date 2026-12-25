@@ -299,20 +299,17 @@ class RecordsFlowTest {
     // ---- 第 3 批第 3 项：记录页「加载更多」点一次立即加载下一批 ----
 
     @Test
-    fun `records load more appends next batch on single click`() {
+    fun `records loads all events at once without load more`() {
         val repo = PagedRepo()
         composeRule.setContent {
             UsageGuardTheme {
                 RecordsScreen(range = Range.ALL, repo = repo, onOpenApp = {}, onOpenEvent = { _, _, _, _ -> })
             }
         }
-        // 初始一批（limit=500，共 1200 条）后仍有更多 → 按钮可见
-        composeRule.onNodeWithText("加载更多").performScrollTo().assertIsDisplayed()
-        // 点一次：立即加载下一批（按钮仍在，未到底）
-        composeRule.onNodeWithText("加载更多").performClick()
-        composeRule.onNodeWithText("加载更多").assertIsDisplayed()
-        // 再点一次：已到全部 1200 条 → 没有更多 → 按钮消失
-        composeRule.onNodeWithText("加载更多").performClick()
+        // 一次性读取全量，不再有「加载更多」按钮；首屏展示最新事件
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("分页应用", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("加载更多").assertDoesNotExist()
     }
 }

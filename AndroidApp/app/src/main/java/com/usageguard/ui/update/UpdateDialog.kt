@@ -1,6 +1,7 @@
 package com.usageguard.ui.update
 
 import androidx.compose.foundation.layout.Arrangement
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -107,7 +108,7 @@ fun UpdateDialog(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(rememberPersistentScrollState("UpdateDialog.UpdateDialog.1")),
                     ) {
                         if (update.summary.isEmpty()) {
                             Text(

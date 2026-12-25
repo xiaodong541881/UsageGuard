@@ -1,6 +1,8 @@
 package com.usageguard.ui.screens
 
 import android.Manifest
+import com.usageguard.ui.common.rememberPersistentLazyListState
+import com.usageguard.ui.common.rememberPersistentScrollState
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -159,7 +161,7 @@ fun RulesScreen(onBack: () -> Unit) {
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberPersistentScrollState("MoreScreens.RulesScreen.1"))
                 .padding(horizontal = 16.dp)
         ) {
             Card(Modifier.fillMaxWidth()) {
@@ -189,21 +191,21 @@ fun RulesScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("加分项", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                    Text("加分项（总分封顶 100 分）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
                     Spacer(Modifier.height(8.dp))
-                    RuleLine("后台调用敏感权限", "定位/相机/麦克风 每次 +15 分", "通讯录/短信 每次 +12 分", "其他敏感权限 每次 +8 分")
+                    RuleLine("后台调用敏感权限", "定位/相机/麦克风 每次 +15 分", "通讯录/短信 每次 +12 分", "其他敏感权限 每次 +8 分", "同一权限每天封顶 +20 分，后台项合计封顶 +45 分")
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                    RuleLine("深夜调用（0:00 - 5:00）", "敏感权限 每次 +10 分")
+                    RuleLine("深夜无人后台调用（0:00 - 5:00）", "仅统计后台敏感调用，每次 +10 分", "每天封顶 +10 分，合计封顶 +20 分")
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                    RuleLine("高频调用", "同一权限 5 分钟内连续 3 次以上", "超出部分每次 +8 分")
+                    RuleLine("高频后台调用", "同一权限 5 分钟内后台连续 3 次以上", "每组 +4 分，每天封顶 +8 分，合计封顶 +12 分")
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                    RuleLine("长期后台运行", "总后台占比 > 70% 且超过 30 分钟", "+10 分")
+                    RuleLine("长期后台运行", "真实后台运行 ≥ 30 分钟且后台占比 > 70%", "+10 分（仅一次；无真实后台数据时不计分）")
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                    RuleLine("申请非常用权限", "短信 / 通话记录 / 身体传感器 / 管理所有文件", "每类 +5 分")
+                    RuleLine("申请非常用权限", "短信 / 通话记录 / 身体传感器 / 管理所有文件", "每类仅 +1 分，最多 +4 分（轻量提示）")
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -212,8 +214,9 @@ fun RulesScreen(onBack: () -> Unit) {
                     Text("说明", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
                     Spacer(Modifier.height(8.dp))
                     Text("· 系统应用不计入风险分", fontSize = 14.sp, color = TextMain)
-                    Text("· 前台常规使用与常见权限（定位/相机/存储等前台使用）不加分", fontSize = 14.sp, color = TextMain)
-                    Text("· 分数越高代表该应用的敏感行为越可疑，≥ 60 分计入\"风险应用\"", fontSize = 14.sp, color = TextMain)
+                    Text("· 正常前台使用、用户主动发起的相机/麦克风/定位等调用不加分", fontSize = 14.sp, color = TextMain)
+                    Text("· 同一访问记录去重，每项都有上限，总分最高 100 分", fontSize = 14.sp, color = TextMain)
+                    Text("· 分数越高代表该应用的后台敏感行为越可疑，≥ 60 分计入\"风险应用\"", fontSize = 14.sp, color = TextMain)
                     Text("· 每次同步会重新计算所有应用的分数", fontSize = 14.sp, color = TextMain)
                 }
             }
@@ -404,6 +407,8 @@ fun PermissionsScreen(
             LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
+            ,
+                state = rememberPersistentLazyListState("MoreScreens.PermissionsScreen.1")
             ) {
                 items(state, key = { it.pkg }) { g ->
                     Card(Modifier.fillMaxWidth()) {
@@ -541,7 +546,7 @@ fun PrivacyScreen(
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberPersistentScrollState("MoreScreens.restoreAll.1"))
                 .padding(horizontal = 16.dp)
         ) {
             Card(Modifier.fillMaxWidth()) {
@@ -789,7 +794,9 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
             EmptyState(text = "暂无匹配应用")
         } else {
             Card(Modifier.fillMaxWidth()) {
-                LazyColumn(Modifier.fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxWidth(),
+    state = rememberPersistentLazyListState("MoreScreens.ExclusionsScreen.1")
+) {
                     items(filtered, key = { it.pkg }) { app ->
                         Row(
                             Modifier
@@ -839,7 +846,7 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var captureAccess by remember { mutableStateOf(monitor.captureAccess) }
     var captureNet by remember { mutableStateOf(monitor.captureNet) }
     var captureAbnormal by remember { mutableStateOf(monitor.captureAbnormal) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.CaptureScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("采集开关", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -938,7 +945,7 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var persistent by remember { mutableStateOf(monitor.notifyPersistent) }
     var threshold by remember { mutableStateOf(monitor.notifyThreshold) }
     var dailyLimit by remember { mutableStateOf(monitor.notifyDailyLimit) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.NotificationsScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("提醒设置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -1033,7 +1040,7 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
     val backups by produceState<List<BackupRow>>(emptyList(), backupsTick) { value = repo.backups() }
     var confirmRestore by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.DataScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("数据管理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -1247,7 +1254,7 @@ fun DataScreen(repo: UsageRepository, onBack: () -> Unit, monitor: MonitorManage
 fun WeeklyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
     val weekly by produceState<WeeklyReport?>(null) { value = repo.weeklyReport() }
     val night by produceState<NightReport?>(null) { value = repo.nightReport() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.WeeklyReportScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("隐私周报", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)

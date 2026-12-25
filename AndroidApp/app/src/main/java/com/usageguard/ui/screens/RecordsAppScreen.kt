@@ -42,27 +42,21 @@ fun RecordsAppScreen(
     var fromMs by remember(range) { mutableStateOf(range.start(Instant.now(), zone).toEpochMilli()) }
     var title by remember { mutableStateOf(pkg) }
     var events by remember { mutableStateOf<List<EventLogRow>>(emptyList()) }
-    var limit by remember { mutableStateOf(500) }
-    var hasMore by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
+    var loadingEvents by remember { mutableStateOf(false) }
 
-    // 切范围/筛选/应用：重置分页计数与标题（不在此取列表，避免与下面的取数 effect 重复请求）
     LaunchedEffect(pkg, range, bgOnly) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
-        limit = 500
         title = repo.allApps(range, Instant.now()).firstOrNull { it.pkg == pkg }?.label ?: pkg
     }
 
-    // 列表数据跟随 limit/范围/筛选 State 重新计算（点「加载更多」只改 limit；异常/取消用 try/finally 复位）
-    LaunchedEffect(limit, pkg, range, bgOnly) {
-        loadingMore = true
+    // 全量读取该应用在当前范围的记录，小时桶计数与列表保持一致
+    LaunchedEffect(pkg, range, bgOnly) {
+        loadingEvents = true
         try {
             val toMs = System.currentTimeMillis()
-            val rows = repo.eventLogRange(pkg, fromMs, toMs, if (bgOnly) false else null, 0, limit)
-            events = rows
-            hasMore = rows.size >= limit
+            events = repo.eventLogRange(pkg, fromMs, toMs, if (bgOnly) false else null, 0, Int.MAX_VALUE)
         } finally {
-            loadingMore = false
+            loadingEvents = false
         }
     }
 
@@ -80,14 +74,10 @@ fun RecordsAppScreen(
         }
         RecordsTimelineFlow(
             events = events,
-            hasMore = hasMore,
-            loadingMore = loadingMore,
+            hasMore = false,
+            loadingMore = loadingEvents,
             emptyText = if (bgOnly) "这段时间没有这个应用的后台记录。" else "这段时间没有这个应用的记录。",
-            onLoadMore = {
-                if (!loadingMore && hasMore) {
-                    limit += 500
-                }
-            },
+            onLoadMore = {},
             onOpenEvent = onOpenEvent,
         )
     }

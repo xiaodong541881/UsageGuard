@@ -51,17 +51,25 @@ data class ScoreResult(
 
 /** 风险分与异常规则的全部常量（PRD 附：关键口径速查）。 */
 object RiskRules {
+    const val MAX_SCORE = 100                 // 总分封顶
     const val HIGH_SCORE_CUTOFF = 60          // ≥60 计入"风险应用数量"
     const val NIGHT_START_HOUR = 0
     const val NIGHT_END_HOUR = 5              // [0:00, 5:00)
     const val DUP_WINDOW_MS = 5 * 60_000L     // 高频判定窗口：5 分钟
     const val DUP_THRESHOLD = 3               // 窗口内 ≥3 次
-    const val HIGH_FREQ_BONUS = 8             // 第 3 次起每次 +8
-    const val NIGHT_BONUS = 10                // 深夜调用敏感权限每次 +10
-    const val BACKEND_RATIO_THRESHOLD = 0.7   // 长期后台 >70%
-    const val BACKEND_MIN_MS = 30 * 60_000L   // 后台时长下限 30 分钟
-    const val BACKEND_BONUS = 10              // 单应用单日封顶 +10
-    const val RARE_PERMISSION_BONUS = 5       // 每类非常用权限 +5
+    const val HIGH_FREQ_RUN_BONUS = 4         // 每组异常高频只 +4，不再按超出次数无限叠加
+    const val HIGH_FREQ_DAILY_CAP = 8         // 高频每天封顶 +8
+    const val HIGH_FREQ_CAP = 12              // 高频整段统计封顶 +12
+    const val NIGHT_BONUS = 10                // 深夜无人后台调用敏感权限 +10
+    const val NIGHT_DAILY_CAP = 10            // 深夜每天封顶 +10
+    const val NIGHT_CAP = 20                  // 深夜整段统计封顶 +20
+    const val OP_DAILY_CAP = 20               // 同一敏感权限每天封顶 +20
+    const val BACKGROUND_CAP = 45             // 后台敏感调用整段统计封顶 +45
+    const val BACKEND_RATIO_THRESHOLD = 0.7   // 真实后台占比 >70%
+    const val BACKEND_MIN_MS = 30 * 60_000L   // 真实后台时长下限 30 分钟
+    const val BACKEND_BONUS = 10              // 单应用封顶 +10；无真实后台数据不计分
+    const val RARE_PERMISSION_BONUS = 1       // 非常用权限只轻量提示
+    const val RARE_PERMISSION_CAP = 4         // 非常多权限合计最多 +4
 
     /** 后台调用敏感权限分值：定位/相机/麦克风 +15，通讯录/短信 +12，其他敏感 +8。 */
     val SENSITIVE_OP_POINTS: Map<String, Int> = mapOf(
@@ -76,7 +84,7 @@ object RiskRules {
         "USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER", "READ_DEVICE_IDENTIFIERS", "READ_PHONE_NUMBERS",
     )
 
-    /** 非常用权限（申请即 +5）：短信/通话记录/身体传感器/管理所有文件。 */
+    /** 非常用权限（仅作轻量提示：每类 +1，最多 +4）：短信/通话记录/身体传感器/管理所有文件。 */
     val RARE_PERMISSION_CATEGORIES: Map<String, String> = mapOf(
         "android.permission.READ_SMS" to "短信",
         "android.permission.RECEIVE_SMS" to "短信",
@@ -103,29 +111,26 @@ object AbnormalRule {
         zone: ZoneId = ZoneId.systemDefault(),
     ): List<AbnormalEvent> {
         val out = ArrayList<AbnormalEvent>()
-        for (e in events) {
-            if (!RiskRules.isSensitive(e.op)) continue
+        val clean = events.distinctBy { Triple(it.pkg, it.op, it.timestamp) }.sortedBy { it.timestamp }
+        val backgroundSensitive = clean.filter { !it.foreground && RiskRules.isSensitive(it.op) }
+        for (e in backgroundSensitive) {
             val name = RiskRules.opDisplayName(e.op)
-            if (!e.foreground) {
-                out += AbnormalEvent(e.pkg, AbnormalType.BACKGROUND, e.timestamp, "后台调用$name")
-            }
+            out += AbnormalEvent(e.pkg, AbnormalType.BACKGROUND, e.timestamp, "后台调用$name")
             val hour = Instant.ofEpochMilli(e.timestamp).atZone(zone).hour
+            // 只有无人时的后台深夜调用才记为异常；前台用户主动使用不算
             if (hour in RiskRules.NIGHT_START_HOUR until RiskRules.NIGHT_END_HOUR) {
-                out += AbnormalEvent(e.pkg, AbnormalType.NIGHT, e.timestamp, "深夜调用$name")
+                out += AbnormalEvent(e.pkg, AbnormalType.NIGHT, e.timestamp, "深夜后台调用$name")
             }
         }
-        // 高频：同一 pkg+op 相邻事件间隔 ≤ 窗口，成组 ≥3 次 → 每组记一条（仅敏感权限）
-        for ((key, group) in events
-            .sortedBy { it.timestamp }
-            .groupBy { it.pkg to it.op }) {
-            if (!RiskRules.isSensitive(key.second)) continue
+        // 高频：只统计后台敏感调用；同一 pkg+op 相邻事件间隔 ≤ 窗口，成组 ≥3 次 → 每组一条
+        for ((key, group) in backgroundSensitive.groupBy { it.pkg to it.op }) {
             val runs = splitRuns(group)
             for (run in runs) {
                 if (run.size >= RiskRules.DUP_THRESHOLD) {
                     val name = RiskRules.opDisplayName(key.second)
                     out += AbnormalEvent(
                         key.first, AbnormalType.HIGH_FREQUENCY, run.first().timestamp,
-                        "5分钟内调用$name ${run.size}次"
+                        "5分钟内后台调用$name ${run.size}次"
                     )
                 }
             }
@@ -155,7 +160,16 @@ object AbnormalRule {
  */
 object RiskEngine {
 
-    data class DailyUsage(val foregroundMs: Long, val totalDeviceMs: Long)
+    /**
+     * @param foregroundMs 应用前台使用时长
+     * @param totalDeviceMs 整机前台活跃时长（仅历史兼容，不再用于推算应用后台）
+     * @param backgroundMs 真实后台运行时长；null=无可靠数据，此时「长期后台运行」不计分
+     */
+    data class DailyUsage(
+        val foregroundMs: Long,
+        val totalDeviceMs: Long,
+        val backgroundMs: Long? = null,
+    )
 
     fun compute(
         events: List<AppOpsAccessEvent>,
@@ -166,57 +180,90 @@ object RiskEngine {
     ): ScoreResult {
         if (isSystemApp) return ScoreResult(0, RiskLevel.NORMAL, emptyList(), emptyList())
         var score = 0
-        // 账单按名称聚合：name -> (次数, 总分, 首次触发时间)
         val billAgg = LinkedHashMap<String, Triple<Int, Int, Long>>()
-        val abnormal = ArrayList<AbnormalEvent>()
 
         fun addBill(name: String, count: Int, points: Int, ts: Long) {
+            if (points <= 0) return
             score += points
             val cur = billAgg[name]
-            billAgg[name] = if (cur == null) Triple(count, points, ts) else Triple(cur.first + count, cur.second + points, cur.third)
+            billAgg[name] = if (cur == null) Triple(count, points, ts)
+            else Triple(cur.first + count, cur.second + points, cur.third)
         }
 
-        // 1) 后台调用敏感权限
-        for (e in events) {
-            if (!e.foreground && RiskRules.isSensitive(e.op)) {
-                val name = RiskRules.opDisplayName(e.op)
-                addBill("后台调用$name", 1, RiskRules.sensitivePoints(e.op), e.timestamp)
+        // 同一访问去重（同包同权限同时间只算一次）；正常前台、用户主动调用一律不计分
+        val backgroundSensitive = events
+            .distinctBy { Triple(it.pkg, it.op, it.timestamp) }
+            .filter { !it.foreground && RiskRules.isSensitive(it.op) }
+            .sortedBy { it.timestamp }
+        fun dayKey(ts: Long): java.time.LocalDate = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
+
+        // 1) 后台调用敏感权限：同一权限每天封顶 +20，后台项合计封顶 +45
+        var backgroundSpent = 0
+        val bgByOpDay = backgroundSensitive.groupBy { RiskRules.opDisplayName(it.op) to dayKey(it.timestamp) }
+        for ((key, list) in bgByOpDay.entries.sortedWith(compareBy({ it.key.second }, { it.key.first }))) {
+            if (backgroundSpent >= RiskRules.BACKGROUND_CAP) break
+            val opName = key.first
+            val perCall = RiskRules.sensitivePoints(list.first().op)
+            val opPoints = (list.size * perCall).coerceAtMost(RiskRules.OP_DAILY_CAP)
+            val allowed = opPoints.coerceAtMost(RiskRules.BACKGROUND_CAP - backgroundSpent)
+            val usedCount = if (perCall > 0) (allowed / perCall).coerceAtLeast(1).coerceAtMost(list.size) else 1
+            addBill("后台调用$opName", usedCount, allowed, list.first().timestamp)
+            backgroundSpent += allowed
+        }
+
+        // 2) 深夜无人后台调用（仅后台，且 0:00-5:00）：每天封顶 +10，合计封顶 +20
+        var nightSpent = 0
+        val nightByDay = backgroundSensitive.filter {
+            Instant.ofEpochMilli(it.timestamp).atZone(zone).hour in
+                RiskRules.NIGHT_START_HOUR until RiskRules.NIGHT_END_HOUR
+        }.groupBy { it.op to dayKey(it.timestamp) }
+        for ((key, list) in nightByDay.entries.sortedWith(compareBy({ it.key.second }, { it.key.first }))) {
+            if (nightSpent >= RiskRules.NIGHT_CAP) break
+            val dayCap = (list.size * RiskRules.NIGHT_BONUS).coerceAtMost(RiskRules.NIGHT_DAILY_CAP)
+            val allowed = dayCap.coerceAtMost(RiskRules.NIGHT_CAP - nightSpent)
+            addBill("深夜后台调用${RiskRules.opDisplayName(key.first)}", 1, allowed, list.first().timestamp)
+            nightSpent += allowed
+        }
+
+        // 3) 高频后台调用：5 分钟内 ≥3 次只按组加分（+4/组），每天封顶 +8，合计封顶 +12
+        var highSpent = 0
+        val highDaySpent = HashMap<java.time.LocalDate, Int>()
+        val runsByDay = backgroundSensitive.groupBy { it.op to dayKey(it.timestamp) }
+        for ((key, list) in runsByDay.entries.sortedWith(compareBy({ it.key.second }, { it.key.first }))) {
+            if (highSpent >= RiskRules.HIGH_FREQ_CAP) break
+            val day = key.second
+            for (run in AbnormalRule.splitRuns(list)) {
+                if (run.size < RiskRules.DUP_THRESHOLD) continue
+                val dayUsed = highDaySpent[day] ?: 0
+                if (dayUsed >= RiskRules.HIGH_FREQ_DAILY_CAP || highSpent >= RiskRules.HIGH_FREQ_CAP) break
+                val allowed = RiskRules.HIGH_FREQ_RUN_BONUS
+                    .coerceAtMost(RiskRules.HIGH_FREQ_DAILY_CAP - dayUsed)
+                    .coerceAtMost(RiskRules.HIGH_FREQ_CAP - highSpent)
+                addBill("高频后台调用${RiskRules.opDisplayName(run.first().op)}", 1, allowed, run.first().timestamp)
+                highSpent += allowed
+                highDaySpent[day] = dayUsed + allowed
             }
         }
-        // 2) 深夜调用敏感权限（前台/后台都算）
-        for (e in events) {
-            if (!RiskRules.isSensitive(e.op)) continue
-            val hour = Instant.ofEpochMilli(e.timestamp).atZone(zone).hour
-            if (hour in RiskRules.NIGHT_START_HOUR until RiskRules.NIGHT_END_HOUR) {
-                val name = RiskRules.opDisplayName(e.op)
-                addBill("深夜调用$name", 1, RiskRules.NIGHT_BONUS, e.timestamp)
-            }
-        }
-        // 3) 高频调用：窗口内 ≥3 次，第 3 次起每次 +8（仅敏感权限）
-        for ((key, group) in events.sortedBy { it.timestamp }.groupBy { it.pkg to it.op }) {
-            if (!RiskRules.isSensitive(key.second)) continue
-            val run = AbnormalRule.splitRuns(group).maxByOrNull { it.size } ?: continue
-            val extra = run.size - (RiskRules.DUP_THRESHOLD - 1)
-            if (extra > 0) {
-                val name = RiskRules.opDisplayName(key.second)
-                addBill("高频调用$name", run.size, extra * RiskRules.HIGH_FREQ_BONUS, run.first().timestamp)
-            }
-        }
-        // 4) 长期后台（近似：该应用不在前台的时间占整机活跃时间比例，>70% 且后台≥30min → +10，封顶一次）
-        if (dailyUsage != null) {
-            val backendMs = maxOf(0L, dailyUsage.totalDeviceMs - dailyUsage.foregroundMs)
-            val ratio = if (dailyUsage.totalDeviceMs > 0) backendMs.toDouble() / dailyUsage.totalDeviceMs else 0.0
-            if (ratio > RiskRules.BACKEND_RATIO_THRESHOLD && backendMs >= RiskRules.BACKEND_MIN_MS) {
+
+        // 4) 长期后台运行：只使用真实后台运行时长；无数据不计分
+        val bgMs = dailyUsage?.backgroundMs
+        if (bgMs != null && bgMs >= RiskRules.BACKEND_MIN_MS) {
+            val fgMs = (dailyUsage.foregroundMs).coerceAtLeast(0L)
+            val total = bgMs + fgMs
+            val ratio = if (total > 0) bgMs.toDouble() / total else 0.0
+            if (ratio > RiskRules.BACKEND_RATIO_THRESHOLD) {
                 addBill("长期后台运行", 1, RiskRules.BACKEND_BONUS, 0L)
             }
         }
-        // 5) 非常用权限申请（每类 +5）
-        for (cat in rarePermissionCategories) {
+
+        // 5) 非常用权限申请：仅作轻量提示（每类 +1，最多 +4），不与调用重复重罚
+        val rareCap = rarePermissionCategories.take(RiskRules.RARE_PERMISSION_CAP)
+        for (cat in rareCap) {
             addBill("申请非常用权限($cat)", 1, RiskRules.RARE_PERMISSION_BONUS, 0L)
         }
 
+        val finalScore = score.coerceIn(0, RiskRules.MAX_SCORE)
         val bill = billAgg.map { (name, t) -> RiskBillItem(name, t.first, t.second, listOf(t.third)) }
-        abnormal += AbnormalRule.detect(events, zone)
-        return ScoreResult(score, RiskLevel.of(score), bill, abnormal)
+        return ScoreResult(finalScore, RiskLevel.of(finalScore), bill, AbnormalRule.detect(events, zone))
     }
 }

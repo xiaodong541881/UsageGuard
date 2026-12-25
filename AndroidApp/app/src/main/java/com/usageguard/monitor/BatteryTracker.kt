@@ -80,9 +80,9 @@ class BatteryReceiver : BroadcastReceiver() {
     /** 插上充电器：抓 raw 存 pending + lastSeen；base / armed 不动。raw 失败不改任何状态。 */
     private suspend fun onPlugEvent(context: Context) {
         val store = BatteryFullChargeStore(context)
-        val raw = PowerDumpReader.rawByUid()
-        if (raw.isEmpty()) return
-        store.saveState(onPlug(store.fullState(), raw))
+        val snap = PowerDumpReader.snapshot()
+        if (snap.raw.isEmpty()) return
+        store.saveState(onPlug(store.fullState(), snap.raw, snap.statsByUid))
     }
 
     /** 拔掉充电器：记录拔电时间；level==100 清 base/pending；否则 pending（兜底 lastSeen）并入 base。 */
@@ -91,16 +91,22 @@ class BatteryReceiver : BroadcastReceiver() {
         val now = System.currentTimeMillis()
         store.saveLastUnplugMs(now)
         val level = currentLevel(context)
-        val raw = PowerDumpReader.rawByUid()
+        val snap = PowerDumpReader.snapshot()
+        val raw = snap.raw
         if (raw.isEmpty()) {
             // 读 raw 失败：只记拔电时间；level==100 仍按充满后拔电清状态（level 来自粘性广播，不依赖 raw）
             if (level >= 100) {
-                store.saveState(PowerState(base = emptyMap(), pending = null, lastSeen = store.lastSeen(), armed = false))
+                store.saveState(
+                    PowerState(
+                        base = emptyMap(), pending = null, lastSeen = store.lastSeen(), armed = false,
+                        baseStats = emptyMap(), pendingStats = null,
+                    )
+                )
                 if (store.read() == null) store.save(now)
             }
             return
         }
-        store.saveState(onUnplug(store.fullState(), raw, level))
+        store.saveState(onUnplug(store.fullState(), raw, level, snap.statsByUid))
         if (level >= 100 && store.read() == null) store.save(now)
     }
 

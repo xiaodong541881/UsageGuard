@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import android.widget.Toast
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -114,7 +115,7 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("AppProfileScreen.ProfileContent.1"))
             .padding(horizontal = 16.dp)
     ) {
         // ① 顶部卡片：图标 + 名称 + 包名（复制）+ 4 等分统计

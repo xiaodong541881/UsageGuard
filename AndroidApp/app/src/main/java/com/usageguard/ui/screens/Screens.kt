@@ -1,13 +1,14 @@
 package com.usageguard.ui.screens
 
 import android.Manifest
+import com.usageguard.ui.common.rememberPersistentLazyListState
+import com.usageguard.ui.common.rememberPersistentScrollState
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,8 +85,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.usageguard.data.repo.BEHAVIOR_CATEGORIES
+import com.usageguard.data.repo.AppTrafficRow
 import com.usageguard.data.repo.AppRow
 import com.usageguard.data.repo.AppSort
+import com.usageguard.data.repo.TrafficSummary
 import com.usageguard.data.repo.BatteryDayRow
 import com.usageguard.data.repo.BatteryStateRow
 import com.usageguard.data.repo.EventLogRow
@@ -218,6 +221,9 @@ fun HomeScreen(
     var batteryDays by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryDays) }
     var lastLoadedAt by remember(repo, range) { mutableStateOf(initialSnapshot?.savedAt ?: 0L) }
     var lastRefreshKey by remember(repo, range) { mutableStateOf(refreshKey) }
+    val zone = remember { ZoneId.systemDefault() }
+    // 时间基准跟随每次数据刷新统一更新，避免列表 item 重组时反复取 Instant.now 导致卡片频繁刷新
+    val homeNow = remember(range, refreshKey, lastLoadedAt) { Instant.now() }
     // 前台感知自动刷新：合并为一次后台刷新后统一提交；返回首页先展示缓存，转场约 280ms 后再查
     var foreground by remember { mutableStateOf(true) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -312,7 +318,9 @@ fun HomeScreen(
     var expandedRecent by remember(range) { mutableStateOf<Set<String>>(emptySet()) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         val ov = state
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp),
+    state = rememberPersistentLazyListState("Screens.Home.1")
+) {
                 item { Spacer(Modifier.height(10.dp)) }
                 item { HomeStatusBar(sync, monitor, advanced = advanced, onClick = onOpenSettings, onOpenAdvanced = onOpenAdvanced) }
                 item { RangeSwitcher(range, onChange = onRangeChange) }
@@ -432,10 +440,8 @@ fun HomeScreen(
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
-                            val zone = remember { ZoneId.systemDefault() }
-                            val now = Instant.now()
-                            val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
-                            val yesterdayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate().minusDays(1))
+                            val todayId = BatteryMath.DAY_FMT.format(homeNow.atZone(zone).toLocalDate())
+                            val yesterdayId = BatteryMath.DAY_FMT.format(homeNow.atZone(zone).toLocalDate().minusDays(1))
                             val cur = batteryDays?.firstOrNull { it.dayId == todayId }?.drainPercent
                             val prev = batteryDays?.firstOrNull { it.dayId == yesterdayId }?.drainPercent
                             val delta = BatteryMath.deltaPoints(cur, prev)
@@ -506,8 +512,8 @@ fun HomeScreen(
                         val key = "h-${g.type}-${g.pkg}-${g.firstTs}-${g.op ?: ""}"
                         HomeRecentCard(
                             g = g,
-                            now = Instant.now(),
-                            zone = ZoneId.systemDefault(),
+                            now = homeNow,
+                            zone = zone,
                             onClick = if (g.count > 1) {
                                 {
                                     android.util.Log.d("HomeToggle", "toggle key=$key in=${key in expandedRecent} size=${expandedRecent.size}")
@@ -565,8 +571,7 @@ private fun HomeRecentCard(
         colors = CardDefaults.cardColors(containerColor = CardColor),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .animateContentSize(tween(180)),
+            .clip(RoundedCornerShape(14.dp)),
     ) {
         Column {
         Row(
@@ -611,10 +616,10 @@ private fun HomeRecentCard(
             // 右侧固定列：后台紧凑胶囊（按首页字号比例略大）→ 单个时间（固定宽度、右对齐）
             if (!g.foreground) {
                 BgEventBadge(
-                    fontSize = 8.sp,
-                    horizontalPadding = 3.dp,
-                    corner = 6.5.dp,
-                    height = 12.5.dp,
+                    fontSize = 10.sp,
+                    horizontalPadding = 4.dp,
+                    corner = 7.5.dp,
+                    height = 16.dp,
                 )
                 Spacer(Modifier.width(4.dp))
             }
@@ -714,27 +719,8 @@ fun AppsScreen(
         value = repo.allApps(range, Instant.now())
     }
     val allPkgs = remember(all) { all.map { it.pkg } }
-    val uninstalled by produceState<List<AppRow>>(emptyList(), status, allPkgs, range, refreshKey) {
-        if (status != "UNINSTALLED") {
-            value = emptyList()
-            return@produceState
-        }
-        val now = Instant.now()
-        val fromMs = range.start(now, java.time.ZoneId.systemDefault()).toEpochMilli()
-        val installed = allPkgs.toSet()
-        value = repo.eventPkgs(fromMs, now.toEpochMilli(), null)
-            // 只展示真实已安装过的包名；AppOps 事件里的 audioserver / cameraserver / system:0 等系统身份不是应用
-            .filter { AppLabel.isPackageName(it) }
-            .filterNot { it in installed }
-            .map { pkg ->
-                AppRow(
-                    pkg = pkg, label = pkg, usageMs = 0L, launches = 0,
-                    score = 0, level = RiskLevel.NORMAL,
-                    installer = null, isSystem = false,
-                    isDisabled = false, isSuspended = false,
-                    lastUsedAt = 0L, source = null,
-                )
-            }
+    val uninstalled by produceState<List<AppRow>>(emptyList(), allPkgs, range, refreshKey) {
+        value = repo.uninstalledApps(range, Instant.now())
     }
     // 「已停用」筛选依据：实时 PackageManager 应用级停用集合（不依赖快照缓存的旧 enabled 字段）
     val disabledPkgs by produceState<Set<String>>(emptySet(), allPkgs, refreshKey, status) {
@@ -744,14 +730,18 @@ fun AppsScreen(
         }
         value = withContext(Dispatchers.IO) { repo.disabledAppPkgs(allPkgs) }
     }
-    val state = remember(all, uninstalled, disabledPkgs, status, sourceFilter, sort, query, advanced) {
-        var rows = all
+    // 来源统计只按「当前状态 Tab + 搜索条件」后的列表计算，不受来源筛选影响，五格之和 == 共 N 个应用
+    val baseRows = remember(all, uninstalled, disabledPkgs, status, query) {
+        var rows = if (status == "UNINSTALLED") uninstalled else all
         if (status == "DISABLED") rows = rows.filter { it.pkg in disabledPkgs }
-        if (status == "UNINSTALLED") rows = uninstalled
-        if (sourceFilter != null) rows = rows.filter { appSourceOf(it) == sourceFilter }
         if (query.isNotBlank()) {
             rows = rows.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
         }
+        rows
+    }
+    val state = remember(baseRows, sourceFilter, sort, advanced) {
+        var rows = baseRows
+        if (sourceFilter != null) rows = rows.filter { appSourceOf(it) == sourceFilter }
         val effectiveSort = if (!advanced && sort == AppSort.RISK) AppSort.USAGE else sort
         when (effectiveSort) {
             AppSort.USAGE -> rows.sortedByDescending { it.usageMs }
@@ -759,14 +749,12 @@ fun AppsScreen(
             AppSort.NAME -> rows.sortedBy { AppLabel.readable(it.label, it.pkg) }
         }
     }
-    val sourceCounts = remember(all) {
-        all.groupingBy { appSourceOf(it) }.eachCount()
+    val sourceCounts = remember(baseRows) {
+        baseRows.groupingBy { appSourceOf(it) }.eachCount()
     }
     val grouped = remember(state) { state.groupBy { appSourceOf(it) } }
     val sourceOrder = remember(grouped) {
-        val five = SOURCE_STATS_ORDER.map { it.label }.filter { grouped.containsKey(it) }
-        // 其他（未识别来源 / 已卸载记录）也参与分组展示，排在 5 列之后；统计条不显示「其他」列
-        if (grouped.containsKey(AppSource.OTHER.label)) five + AppSource.OTHER.label else five
+        SOURCE_STATS_ORDER.map { it.label }.filter { grouped.containsKey(it) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
@@ -774,7 +762,7 @@ fun AppsScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("应用", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
-            Text("${all.size} 个包", fontSize = 14.sp, color = TextSub)
+            Text("已安装 ${all.size} · 已卸载 ${uninstalled.size}", fontSize = 13.sp, color = TextSub)
         }
         Spacer(Modifier.height(8.dp))
         // 4. 状态切换：全宽三等分蓝白分段条（全部 / 已停用 / 已卸载）
@@ -791,7 +779,7 @@ fun AppsScreen(
         Text(
             when (status) {
                 "DISABLED" -> "已停用按系统当前状态统计"
-                "UNINSTALLED" -> "已卸载按当前日期范围统计"
+                "UNINSTALLED" -> "已卸载含系统保留数据、安装历史与本地事件记录"
                 else -> "来源按系统安装信息归类"
             },
             fontSize = 10.sp, color = TextFaint
@@ -832,7 +820,7 @@ fun AppsScreen(
         Spacer(Modifier.height(8.dp))
         // 8. 列表控制行：左「共 N 个应用」，右排序下拉入口（选中项蓝色高亮 + 对勾；点外部/返回键关闭）
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("共 ${state.size} 个应用", fontSize = 13.sp, color = TextFaint)
+            Text("共 ${baseRows.size} 个应用", fontSize = 13.sp, color = TextFaint)
             Spacer(Modifier.weight(1f))
             Box {
                 Row(
@@ -875,7 +863,9 @@ fun AppsScreen(
             EmptyState("暂无匹配应用", modifier = Modifier.fillMaxWidth())
         } else {
             Card(Modifier.fillMaxWidth()) {
-                LazyColumn(Modifier.fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxWidth(),
+    state = rememberPersistentLazyListState("Screens.AppsScreen.1")
+) {
                     var firstGroup = true
                     sourceOrder.forEach { src ->
                         val rows = grouped[src] ?: return@forEach
@@ -1004,9 +994,7 @@ fun RecordsScreen(
     var total by remember { mutableStateOf(0) }
     var totalLoaded by remember { mutableStateOf(false) }
     var events by remember { mutableStateOf<List<EventLogRow>>(emptyList()) }
-    var limit by remember { mutableStateOf(500) }
-    var hasMore by remember { mutableStateOf(false) }
-    var loadingMore by remember { mutableStateOf(false) }
+    var loadingEvents by remember { mutableStateOf(false) }
     var appShown by remember { mutableStateOf(20) }
     var tick by remember { mutableStateOf(0) }
 
@@ -1026,24 +1014,29 @@ fun RecordsScreen(
     }
     LaunchedEffect(range, bgOnly, tick) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
-        limit = 500
         appShown = 20
         total = repo.eventLogCount(null, fromMs, System.currentTimeMillis(), if (bgOnly) false else null)
         totalLoaded = true
     }
 
-    // 列表数据跟随 limit/范围/筛选 State 重新计算（点「加载更多」只改 limit，State 驱动取数即重组刷新；
-    // 切条件时旧协程自动取消，不重复加载同一批；loadingMore 用 try/finally 复位，异常/取消也不卡按钮）
-    LaunchedEffect(limit, range, bgOnly, tick) {
-        loadingMore = true
+    // 时间线全量读取当前范围记录：小时桶计数与顶部总数一致，不再固定 500 条截断
+    LaunchedEffect(range, bgOnly, tick) {
+        loadingEvents = true
         try {
             val toMs = System.currentTimeMillis()
-            val rows = repo.eventLogRange(null, fromMs, toMs, if (bgOnly) false else null, 0, limit)
-            events = rows
-            hasMore = rows.size >= limit
+            events = repo.eventLogRange(null, fromMs, toMs, if (bgOnly) false else null, 0, Int.MAX_VALUE)
         } finally {
-            loadingMore = false
+            loadingEvents = false
         }
+    }
+
+    // 流量视图：系统 NetworkStats 按应用汇总上传/下载 + 本地连接地址数
+    val traffic by produceState<TrafficSummary?>(null, range, tick, view) {
+        if (view != "TRAFFIC") {
+            value = null
+            return@produceState
+        }
+        value = repo.networkTraffic(range, Instant.now())
     }
 
     // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）
@@ -1137,18 +1130,20 @@ fun RecordsScreen(
                 }
                 if (totalLoaded || advanced) {
                     AppSegmentedControl(
-                        labels = listOf("时间线", "应用", "分类"),
-                        selectedIndex = when (view) { "APPS" -> 1; "CATEGORIES" -> 2; else -> 0 },
-                        onSelect = { view = listOf("TIMELINE", "APPS", "CATEGORIES")[it] },
+                        labels = listOf("时间线", "应用", "分类", "流量"),
+                        selectedIndex = when (view) { "APPS" -> 1; "CATEGORIES" -> 2; "TRAFFIC" -> 3; else -> 0 },
+                        onSelect = { view = listOf("TIMELINE", "APPS", "CATEGORIES", "TRAFFIC")[it] },
                     )
                     Spacer(Modifier.height(10.dp))
                     RangeSwitcher(range, onChange = onRangeChange)
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AppFilterChip("全部", selected = !bgOnly) { bgOnly = false }
-                        AppFilterChip("后台", selected = bgOnly) { bgOnly = true }
+                    if (view != "TRAFFIC") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppFilterChip("全部", selected = !bgOnly) { bgOnly = false }
+                            AppFilterChip("后台", selected = bgOnly) { bgOnly = true }
+                        }
+                        Spacer(Modifier.height(12.dp))
                     }
-                    Spacer(Modifier.height(12.dp))
                 }
             }
             if (totalLoaded || advanced) {
@@ -1165,16 +1160,13 @@ fun RecordsScreen(
                         emptyText = if (bgOnly) "该时间范围暂无后台分类记录" else "该时间范围暂无分类记录",
                         onOpenCategory = onOpenCategory,
                     )
+                    "TRAFFIC" -> RecordsTrafficView(traffic = traffic)
                     else -> RecordsTimelineFlow(
                         events = events,
-                        hasMore = hasMore,
-                        loadingMore = loadingMore,
+                        hasMore = false,
+                        loadingMore = loadingEvents,
                         emptyText = if (bgOnly) "该时间范围暂无后台记录" else "该时间范围暂无记录",
-                        onLoadMore = {
-                            if (!loadingMore && hasMore) {
-                                limit += 500
-                            }
-                        },
+                        onLoadMore = {},
                         onOpenEvent = onOpenEvent,
                     )
                 }
@@ -1316,9 +1308,121 @@ internal fun RecordsTimelineFlow(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
+        state = rememberPersistentLazyListState("Screens.RecordsTimelineFlow.1"),
     ) {
         timelineFlowItems(flow, expandedHour, { expandedHour = it }, hasMore, loadingMore, emptyText, onLoadMore, onOpenEvent)
     }
+}
+
+/** 流量视图：系统 NetworkStats 汇总上传/下载 + 本地联网记录的去重地址数；不可用时明确说明原因。 */
+@Composable
+internal fun RecordsTrafficView(traffic: TrafficSummary?) {
+    if (traffic == null) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("正在读取系统流量统计…", fontSize = 13.sp, color = TextSub)
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        state = rememberPersistentLazyListState("Screens.RecordsTrafficView.1"),
+    ) {
+        if (traffic.unavailableReason == null) {
+            item(key = "summary") {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Text("本区间流量合计", fontSize = 11.sp, color = TextFaint)
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                formatTrafficBytes(traffic.totalRxBytes + traffic.totalTxBytes),
+                                fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextMain
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                "下行 ${formatTrafficBytes(traffic.totalRxBytes)} · 上行 ${formatTrafficBytes(traffic.totalTxBytes)}",
+                                fontSize = 12.sp, color = TextSub, modifier = Modifier.padding(bottom = 3.dp)
+                            )
+                        }
+                        if (traffic.sourceNote.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(traffic.sourceNote, fontSize = 10.sp, color = TextFaint)
+                        }
+                    }
+                }
+            }
+        }
+        if (traffic.unavailableReason != null) {
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("流量统计暂不可用", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                        Spacer(Modifier.height(6.dp))
+                        Text(traffic.unavailableReason, fontSize = 12.sp, color = TextSub, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        } else if (traffic.rows.isEmpty()) {
+            item { EmptyState("该时间范围暂无流量记录", modifier = Modifier.fillMaxWidth()) }
+        } else {
+            items(traffic.rows, key = { it.pkg }) { row -> TrafficRowItem(row) }
+            item {
+                Text(
+                    "注：系统 NetworkStats 的流量统计可能不含本机回环/局域网直连流量，具体以系统记录为准。",
+                    fontSize = 10.sp, color = TextFaint, modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun TrafficRowItem(row: AppTrafficRow) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppIcon(pkg = row.pkg, label = row.label, size = 40.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    row.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "下行 ${formatTrafficBytes(row.rxBytes)} · 上行 ${formatTrafficBytes(row.txBytes)}",
+                    fontSize = 11.sp, color = TextSub
+                )
+                Text(
+                    if (row.connections > 0) "连接 ${row.connections} 个地址" else "连接地址数：未采集到本地连接记录",
+                    fontSize = 11.sp, color = TextFaint
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                formatTrafficBytes(row.rxBytes + row.txBytes),
+                fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Primary
+            )
+        }
+    }
+}
+
+internal fun formatTrafficBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var idx = -1
+    while (value >= 1024.0 && idx < units.size - 1) {
+        value /= 1024.0
+        idx++
+    }
+    return if (value >= 100.0) String.format(java.util.Locale.US, "%.0f %s", value, units[idx])
+    else String.format(java.util.Locale.US, "%.1f %s", value, units[idx])
 }
 
 /** 4B 记录页应用视图：按 pkg 聚合权限事件（Top 20 + 查看更多）。 */
@@ -1337,6 +1441,7 @@ internal fun RecordsAppView(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
+        state = rememberPersistentLazyListState("Screens.RecordsAppView.1"),
     ) {
         if (rows.isEmpty()) {
             item { EmptyState(emptyText, modifier = Modifier.fillMaxWidth()) }
@@ -1416,6 +1521,7 @@ internal fun RecordsCategoriesView(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
+        state = rememberPersistentLazyListState("Screens.RecordsCategoriesView.1"),
     ) {
         item(key = "hint") {
             Text(
@@ -1597,7 +1703,7 @@ fun SettingsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("Screens.SettingsScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
         Spacer(Modifier.height(8.dp))

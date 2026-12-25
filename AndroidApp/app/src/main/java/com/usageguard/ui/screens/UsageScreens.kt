@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.background
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -323,7 +324,7 @@ fun UsageOverviewScreen(
         Modifier
             .fillMaxSize()
             .background(Bg)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("UsageScreens.UsageOverviewScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(onBack, modeLabelOf(mode), periodTitle)
@@ -700,7 +701,7 @@ fun UsageAppsScreen(
         Modifier
             .fillMaxSize()
             .background(Bg)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("UsageScreens.UsageAppsScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(onBack, "应用统计", "${rangeLabel(range)}${if (mode == UsageMode.SCREEN) "使用时长" else "后台调用次数"}")
@@ -853,7 +854,7 @@ fun UsageCategoryDetailScreen(
         Modifier
             .fillMaxSize()
             .background(Bg)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("UsageScreens.UsageCategoryDetailScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(

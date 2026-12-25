@@ -2,6 +2,7 @@ package com.usageguard.ui.common
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -314,6 +316,7 @@ fun UsageBars(
                 }
             }
             // 24 列单列很窄：柱区任意位置点击按横坐标落到最近小时，扩大实际命中范围
+            val selectLatest by rememberUpdatedState(onSelect)
             Box(
                 Modifier
                     .matchParentSize()
@@ -321,7 +324,18 @@ fun UsageBars(
                         detectTapGestures { off ->
                             val slotPx = size.width / 24f
                             val idx = if (slotPx <= 0f) 0 else (off.x / slotPx).toInt().coerceIn(0, 23)
-                            onSelect(if (selectedHour == idx) null else idx)
+                            selectLatest(if (selectedHour == idx) null else idx)
+                        }
+                    }
+                    // 按住横向拖动连续切换小时（仅拦截横向手势，不影响页面纵向滚动）
+                    .pointerInput(values.size) {
+                        detectHorizontalDragGestures { change, _ ->
+                            change.consume()
+                            val slotPx = size.width / 24f
+                            if (slotPx > 0f) {
+                                val idx = (change.position.x / slotPx).toInt().coerceIn(0, 23)
+                                selectLatest(idx)
+                            }
                         }
                     }
             )

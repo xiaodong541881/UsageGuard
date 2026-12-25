@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -462,31 +465,37 @@ fun ListRow(
 @Composable
 fun AppIcon(pkg: String, label: String, size: Dp = 48.dp) {
     val ctx = LocalContext.current
-    var icon by remember(pkg) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
-    LaunchedEffect(pkg) {
-        icon = try {
-            val d = ctx.packageManager.getApplicationIcon(pkg)
-            d
-        } catch (e: Exception) { null }
+    val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(32, 192)
+    var icon by remember(pkg, px) { mutableStateOf(AppIconCache.peek(pkg, px)) }
+    var failed by remember(pkg, px) { mutableStateOf(false) }
+    LaunchedEffect(pkg, px) {
+        if (icon == null) {
+            val loaded = AppIconCache.load(ctx, pkg, px)
+            icon = loaded
+            failed = loaded == null
+        }
     }
-    val bitmap = icon?.let { d -> runCatching { d.toBitmap() }.getOrNull() }
-    if (bitmap != null) {
+    val bmp = icon
+    if (bmp != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = bmp,
             contentDescription = label,
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(size / 5))
         )
     } else {
+        // 加载中保持中性占位，避免先闪彩色首字再跳真图标；只有确实取不到才显示首字占位
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(size / 5))
-                .background(placeholderColor(pkg)),
+                .background(if (failed) placeholderColor(pkg) else Line.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center
         ) {
-            Text(label.take(1), color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+            if (failed) {
+                Text(label.take(1), color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -789,6 +798,34 @@ fun TrendBars(
                     }
                 }
             }
+            // 按住横向拖动连续选中柱子（仅横向手势，不抢页面纵向滚动）
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .pointerInput(points.size) {
+                        fun pick(x: Float): Int {
+                            val w = size.width
+                            if (w <= 0) return 0
+                            return ((x / w) * points.size).toInt().coerceIn(0, points.lastIndex)
+                        }
+                        detectHorizontalDragGestures(
+                            onDragStart = { off -> selected = pick(off.x) },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                selected = pick(change.position.x)
+                            },
+                        )
+                    }
+                    .pointerInput(points.size) {
+                        detectTapGestures { off ->
+                            val w = size.width
+                            if (w > 0) {
+                                val idx = ((off.x / w) * points.size).toInt().coerceIn(0, points.lastIndex)
+                                selected = if (selected == idx) null else idx
+                            }
+                        }
+                    }
+            )
         }
         // 横轴标签（周 7 根带日期；月 30 根抽样 5 个，不重叠）
         Row(

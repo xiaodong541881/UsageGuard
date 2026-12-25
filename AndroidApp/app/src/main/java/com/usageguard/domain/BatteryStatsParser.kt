@@ -1,5 +1,6 @@
 package com.usageguard.domain
 
+import com.usageguard.data.db.BatterySnapshot
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -198,6 +199,111 @@ object BatteryStatsParser {
      *  - 行匹配 (level) 状态串：状态串含 status=full，或 level==100 且 plug=(ac|usb|wireless|dock) → lastMs = baseMs + totalMs（后出现覆盖先出现）。
      * 没有 RESET 基准、没有充满记录、解析失败 → 返回 null，绝不抛异常；匹配不上的行跳过继续扫。
      */
+    /**
+     * 解析 Battery History 段为电量快照序列（用于补全进程被杀/未打开时段漏记的整日电量曲线与耗电）。
+     * 兼容 Android 14+/HyperOS 新格式（`MM-dd HH:mm:ss.SSS level status=... plug=...`，无年份按当前年推断）
+     * 与旧格式（RESET:TIME + `+5m (level) level status=...` 增量行）。只保留 <= nowMs 的点，按时间去重排序。
+     */
+    fun parseHistorySnapshots(dump: String, nowMs: Long = System.currentTimeMillis()): List<BatterySnapshot> {
+        val zone = ZoneId.systemDefault()
+        val nowLocal = java.time.Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDateTime()
+        val out = LinkedHashMap<Long, BatterySnapshot>()
+        var inHistory = false
+        var newFormat = false
+        var baseMs: Long? = null
+        var totalMs = 0L
+
+        fun plugTypeOf(status: String): Int = when {
+            status.contains("plug=ac") -> 1
+            status.contains("plug=usb") -> 2
+            status.contains("plug=wireless") -> 4
+            status.contains("plug=dock") -> 8
+            else -> 0
+        }
+        fun add(ts: Long, level: Int, status: String) {
+            if (ts > nowMs + 60_000L || level !in 0..100) return
+            val zdt = java.time.Instant.ofEpochMilli(ts).atZone(zone)
+            val plug = plugTypeOf(status)
+            val charging = status.contains("status=charging") || status.contains("status=full") || plug != 0
+            out[ts] = BatterySnapshot(
+                dayId = BatteryMath.DAY_FMT.format(zdt.toLocalDate()),
+                hourId = zdt.hour,
+                ts = ts,
+                level = level,
+                charging = charging,
+                plugType = plug,
+                computedMah = null,
+            )
+        }
+
+        for (line in dump.lineSequence()) {
+            if (!inHistory) {
+                if (line.startsWith("Battery History [")) {
+                    inHistory = true
+                    newFormat = true
+                } else if (HIST_HEAD.containsMatchIn(line)) {
+                    inHistory = true
+                    newFormat = false
+                    baseMs = null
+                    totalMs = 0L
+                }
+                continue
+            }
+            if (line.isBlank()) {
+                inHistory = false
+                newFormat = false
+                continue
+            }
+            if (newFormat) {
+                if (!DATED_TIME_PREFIX.containsMatchIn(line)) continue
+                val dated = DATED_HIST_ROW.find(line) ?: continue
+                val month = dated.groupValues[1].toIntOrNull() ?: continue
+                val day = dated.groupValues[2].toIntOrNull() ?: continue
+                val hour = dated.groupValues[3].toIntOrNull() ?: continue
+                val minute = dated.groupValues[4].toIntOrNull() ?: continue
+                val second = dated.groupValues[5].toIntOrNull() ?: continue
+                val level = dated.groupValues[6].toIntOrNull() ?: continue
+                val status = dated.groupValues[7]
+                var year = nowLocal.year
+                var dt = runCatching { LocalDateTime.of(year, month, day, hour, minute, second) }.getOrNull()
+                if (dt == null) {
+                    dt = runCatching { LocalDateTime.of(year - 1, month, day, hour, minute, second) }.getOrNull()
+                }
+                if (dt != null && dt.isAfter(nowLocal.plusDays(1))) {
+                    dt = runCatching { LocalDateTime.of(year - 1, month, day, hour, minute, second) }.getOrNull()
+                }
+                if (dt != null) add(dt.atZone(zone).toInstant().toEpochMilli(), level, status)
+                continue
+            }
+            val incr = INCR.find(line)
+            val reset = RESET_TIME.find(line)
+            val row = HIST_ROW.find(line)
+            if (incr == null && reset == null && row == null) {
+                // 兼容段内其他说明行（如 Time on battery 统计等），不立即结束整段
+                if (line.contains("Battery History")) {
+                    inHistory = true; newFormat = false
+                }
+                continue
+            }
+            if (incr != null) totalMs += parseIncr(incr.value)
+            if (reset != null) {
+                baseMs = runCatching {
+                    LocalDateTime.parse(reset.groupValues[1], HIST_DATE)
+                        .atZone(zone).toInstant().toEpochMilli()
+                }.getOrNull()
+                totalMs = 0L
+                continue
+            }
+            if (row != null) {
+                val level = row.groupValues[1].toIntOrNull() ?: continue
+                val status = row.groupValues[2]
+                val base = baseMs ?: continue
+                add(base + totalMs, level, status)
+            }
+        }
+        return out.values.sortedBy { it.ts }
+    }
+
     fun parseLastFullChargeTime(dump: String, nowMs: Long = System.currentTimeMillis()): Long? {
         var baseMs: Long? = null
         var totalMs = 0L

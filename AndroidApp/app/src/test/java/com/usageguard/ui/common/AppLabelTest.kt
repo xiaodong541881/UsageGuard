@@ -9,7 +9,7 @@ class AppLabelTest {
     fun mapsCommonSystemComponentsToChinese() {
         assertEquals("蓝牙扩展", AppLabel.readable("Bluetooth Extension", "com.android.bluetooth"))
         assertEquals("蓝牙", AppLabel.readable("Bluetooth", "com.android.bluetooth"))
-        assertEquals("Shell/外壳", AppLabel.readable("Shell", "com.android.shell"))
+        assertEquals("Shell 命令", AppLabel.readable("Shell", "com.android.shell"))
         assertEquals("系统设置", AppLabel.readable("Settings", "com.android.settings"))
         assertEquals("系统界面", AppLabel.readable("System UI", "com.android.systemui"))
         assertEquals("软件包安装程序", AppLabel.readable("Package Installer", "com.miui.packageinstaller"))

@@ -27,14 +27,14 @@ class AppSourceTest {
         assertEquals("系统模块", appSourceOf(row("com.c", source = AppSource.SYSTEM_MODULE)))
         assertEquals("应用商店", appSourceOf(row("com.d", source = AppSource.APP_STORE)))
         assertEquals("自行安装", appSourceOf(row("com.e", source = AppSource.SIDELOADED)))
-        assertEquals("其他", appSourceOf(row("com.f", source = AppSource.OTHER)))
+        assertEquals("自行安装", appSourceOf(row("com.f", source = AppSource.OTHER))) // 「其他」并入自行安装，保证五桶之和=总数
     }
 
     @Test
-    fun `app source unknown row falls back to other`() {
-        // 无分类结果的行（如已卸载的历史应用）不按旧规则猜来源。
-        assertEquals("其他", appSourceOf(row("com.uninstalled", installer = "com.xiaomi.market")))
-        assertEquals("其他", appSourceOf(row("com.legacy", isSystem = true)))
+    fun `app source unknown row falls back to sideloaded`() {
+        // 无分类结果的行（已卸载历史应用/记录）统一归入「自行安装」，不再出现第 6 个「其他」桶
+        assertEquals("自行安装", appSourceOf(row("com.uninstalled", installer = "com.xiaomi.market")))
+        assertEquals("自行安装", appSourceOf(row("com.legacy", isSystem = true)))
     }
 
     @Test

@@ -1,6 +1,10 @@
 package com.usageguard.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -195,7 +199,7 @@ fun BatteryHomeScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("BatteryScreens.BatteryHomeScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(10.dp))
@@ -578,7 +582,7 @@ fun BatteryUsageScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("BatteryScreens.BatteryUsageScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(
@@ -754,8 +758,8 @@ fun BatteryAppsScreen(
             uidPkgs = source?.uidPkgs ?: emptyMap(),
             labels = source?.labels ?: emptyMap(),
             foreground = source?.foreground ?: emptyMap(),
-            // 后台时长/WakeLock 仅 raw（自上次拔电）周期可对齐展示；full 跨周期不混用
-            statsByUid = if (effectiveCaliber == "unplug") source?.appStats ?: emptyMap() else emptyMap(),
+            // 后台时长/WakeLock 与当前展示口径同窗口：上次拔电用 raw，自上次充满用跨充电周期累计
+            statsByUid = source?.appStats ?: emptyMap(),
             systemTotalMah = if (effectiveCaliber == "unplug") source?.systemTotalMah else null,
             extraPkgs = source?.foreground?.keys ?: emptySet(),
             pkgToUid = source?.pkgToUid ?: emptyMap(),
@@ -770,7 +774,7 @@ fun BatteryAppsScreen(
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberPersistentScrollState("BatteryScreens.BatteryAppsScreen.1"))
         ) {
             if (!advanced) {
                 Spacer(Modifier.height(12.dp))
@@ -862,8 +866,7 @@ fun BatteryAppsScreen(
                                         val percent = row.totalPercent?.let { " · $pctLabel $it%" } ?: ""
                                         Text("总耗电 $mah$percent", style = tnum(MaterialTheme.typography.labelSmall), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val fgText = row.fgMs?.let { "屏幕活跃 ${fmtDuration(it)}" } ?: "屏幕活跃 系统未提供"
-                                        val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" }
-                                            ?: if (effectiveCaliber != "unplug") "后台明细需切到「自上次拔电」" else "系统未提供"
+                                        val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" } ?: "后台时长未采集"
                                         Text(
                                             "$fgText · 后台 $bgText",
                                             style = tnum(MaterialTheme.typography.labelSmall),
@@ -936,7 +939,7 @@ fun BatteryAppDetailScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("BatteryScreens.BatteryAppDetailScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(onBack = onBack, title = titleLabel, subtitle = pkg)
@@ -997,7 +1000,9 @@ fun BatteryAppDetailScreen(
                         BatteryMath.VsKind.INSUFFICIENT -> "暂无足够历史数据"
                     }
                     if (vs.kind == BatteryMath.VsKind.INSUFFICIENT) {
-                        EmptyState("暂无足够历史数据")
+                        val histDays = days?.count { it.dayId != today && it.totalMah != null } ?: 0
+                        val need = (3 - histDays).coerceAtLeast(1)
+                        EmptyState("暂无足够历史数据：已采集 $histDays 天，还需 $need 天（至少 3 天）")
                     } else {
                         Text(vsText, style = tnum(MaterialTheme.typography.labelMedium), color = TextSub)
                     }
@@ -1011,7 +1016,7 @@ fun BatteryAppDetailScreen(
                     val list = days
                     if (display == null) EmptyState("正在读取系统电池统计数据…")
                     else if (list == null || list.isEmpty() || list.none { it.totalMah != null }) {
-                        EmptyState("暂无历史日数据（系统只保留当前周期累计，逐应用日统计从今日开始采集，后续日期会逐步补齐）")
+                        EmptyState("暂无历史日数据（逐应用日统计从首次成功采集当天开始累计，缺失日期不补 0，至少 3 天后可用于对比）")
                     } else {
                         val dLabels = list.map { if (it.dayId == today) "今天" else it.dayId.takeLast(5) }
                         val dValues = list.map { it.totalMah?.toInt() }
@@ -1040,8 +1045,7 @@ fun BatteryAppDetailScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     val bgText = row?.bgMs?.let { "${fmtDuration(it)}（$calLabel）" }
-                        ?: if (effectiveCaliber != "unplug") "需切到「自上次拔电」口径查看"
-                        else if (display == null) "读取中…" else "系统未提供后台时长"
+                        ?: if (display == null) "读取中…" else "后台时长未采集"
                     Text("后台时长 $bgText", style = tnum(MaterialTheme.typography.bodyMedium), color = TextSub)
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -1059,7 +1063,7 @@ fun BatteryAppDetailScreen(
                     DetailRow("总耗电 mAh", row?.totalMah?.let { "$it mAh" } ?: "未计量")
                     DetailRow("$calLabel mAh", row?.sysTotalMah?.let { "$it mAh" } ?: "未计量")
                     DetailRow(if (row?.percentWholeDevice == false) "占已统计" else "占整机", row?.sysTotalPercent?.let { "$it%" } ?: "系统未计量")
-                    // 系统未提供 WakeLock 数据（如 full 跨周期或系统不输出）时收起，避免永远显示两行占位
+                    // 系统未提供 WakeLock 数据时收起，避免永远显示两行占位（自上次充满口径按充电周期累计）
                     if (row?.wakeLockCount != null || row?.wakeLockMs != null) {
                         DetailRow("WakeLock 次数", row?.wakeLockCount?.toString() ?: "系统未提供")
                         DetailRow("WakeLock 时长", row?.wakeLockMs?.let { fmtDuration(it) } ?: "系统未提供")
@@ -1169,6 +1173,33 @@ internal fun DayDrainBars(
                     }
                 }
             }
+            // 按住横向拖动连续切换日期（仅横向手势，不抢页面纵向滚动）；轻点仍可切换/取消
+            Box(
+                Modifier.matchParentSize()
+                    .pointerInput(values.size) {
+                        fun pick(x: Float): Int {
+                            val w = size.width
+                            if (w <= 0) return 0
+                            return ((x / w) * values.size).toInt().coerceIn(0, values.lastIndex)
+                        }
+                        detectHorizontalDragGestures(
+                            onDragStart = { off -> selected = pick(off.x) },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                selected = pick(change.position.x)
+                            },
+                        )
+                    }
+                    .pointerInput(values.size) {
+                        detectTapGestures { off ->
+                            val w = size.width
+                            if (w > 0) {
+                                val idx = ((off.x / w) * values.size).toInt().coerceIn(0, values.lastIndex)
+                                selected = if (selected == idx) null else idx
+                            }
+                        }
+                    }
+            )
         }
         // 横轴刻度：最多 5 个（首/尾必显），单行省略
         val tickIdx = if (labels.size <= 5) {

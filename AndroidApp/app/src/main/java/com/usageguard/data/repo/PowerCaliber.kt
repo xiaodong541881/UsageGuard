@@ -21,7 +21,59 @@ data class PowerState(
     val lastSeen: Map<String, Double>? = null,
     /** 检测到充满后的标记。 */
     val armed: Boolean = false,
+    /** 自上次充满以来、已结束充电周期的后台时长/WakeLock 累计基数（跨多次充电周期累计）。 */
+    val baseStats: Map<Int, UidBatteryStats> = emptyMap(),
+    /** 插上充电器那一刻抓到的后台时长/WakeLock 明细快照（与 pending 同周期）。 */
+    val pendingStats: Map<Int, UidBatteryStats>? = null,
 )
+
+private fun addLong(a: Long?, b: Long?): Long? =
+    if (a == null && b == null) null else (a ?: 0L) + (b ?: 0L)
+
+private fun addInt(a: Int?, b: Int?): Int? =
+    if (a == null && b == null) null else (a ?: 0) + (b ?: 0)
+
+private fun combineStat(a: UidBatteryStats?, b: UidBatteryStats?): UidBatteryStats? {
+    if (a == null) return b
+    if (b == null) return a
+    val uid = if (a.uid >= 10000) a.uid else b.uid
+    val merged = UidBatteryStats(
+        uid = uid,
+        totalMah = addLong(a.totalMah, b.totalMah),
+        fgMah = addLong(a.fgMah, b.fgMah),
+        bgMah = addLong(a.bgMah, b.bgMah),
+        fgMs = addLong(a.fgMs, b.fgMs),
+        bgMs = addLong(a.bgMs, b.bgMs),
+        wakeLockCount = addInt(a.wakeLockCount, b.wakeLockCount),
+        wakeLockMs = addLong(a.wakeLockMs, b.wakeLockMs),
+    )
+    return merged
+}
+
+/** 同一 UID 的后台时长 / WakeLock 明细跨充电周期相加。 */
+fun mergeStatMaps(
+    a: Map<Int, UidBatteryStats>,
+    b: Map<Int, UidBatteryStats>,
+): Map<Int, UidBatteryStats> {
+    if (a.isEmpty()) return b
+    if (b.isEmpty()) return a
+    val out = a.toMutableMap()
+    for ((uid, sb) in b) out[uid] = combineStat(out[uid], sb) ?: sb
+    return out
+}
+
+/** 当前展示口径应使用的活动明细：上次拔电/刚充满回退用 raw；自上次充满用 baseStats + raw。 */
+fun activityStatsFor(
+    caliber: String,
+    rawStats: Map<Int, UidBatteryStats>,
+    baseStats: Map<Int, UidBatteryStats>,
+    armed: Boolean = false,
+    plugged: Boolean = false,
+): Map<Int, UidBatteryStats> = when {
+    caliber == "unplug" -> rawStats
+    armed && plugged -> rawStats
+    else -> mergeStatMaps(baseStats, rawStats)
+}
 
 /** 同 UID 的 mAh 相加，返回新 Map（b 覆盖并入 a，一方没有按 0 算）。 */
 fun mergeMap(a: Map<String, Double>, b: Map<String, Double>): Map<String, Double> {
@@ -35,8 +87,12 @@ fun toFullMap(base: Map<String, Double>, raw: Map<String, Double>): Map<String, 
     mergeMap(base, raw)
 
 /** 插上充电器：抓 pending 快照 + 更新 lastSeen；base / armed 不动。 */
-fun onPlug(state: PowerState, raw: Map<String, Double>): PowerState =
-    state.copy(pending = raw, lastSeen = raw)
+fun onPlug(
+    state: PowerState,
+    raw: Map<String, Double>,
+    stats: Map<Int, UidBatteryStats> = emptyMap(),
+): PowerState =
+    state.copy(pending = raw, lastSeen = raw, pendingStats = stats.takeIf { it.isNotEmpty() })
 
 /**
  * 拔掉充电器：
@@ -44,17 +100,27 @@ fun onPlug(state: PowerState, raw: Map<String, Double>): PowerState =
  * - 否则：pending（没有则用 lastSeen 兜底，再没有则跳过）并入 base 后清空 pending；
  * 两种情况 armed 都清 false。
  */
-fun onUnplug(state: PowerState, raw: Map<String, Double>, level: Int): PowerState {
+fun onUnplug(
+    state: PowerState,
+    raw: Map<String, Double>,
+    level: Int,
+    stats: Map<Int, UidBatteryStats> = emptyMap(),
+): PowerState {
     val st = state.copy(lastSeen = raw)
-    if (level >= 100) return st.copy(base = emptyMap(), pending = null, armed = false)
+    if (level >= 100) return st.copy(base = emptyMap(), pending = null, armed = false, baseStats = emptyMap(), pendingStats = null)
     // 兜底取「插电时的 pending / 最近一次成功读取（本次 unplug 的 raw 不算，它是清零后的新一轮值）」
-    val pending = state.pending ?: state.lastSeen ?: return st.copy(pending = null, armed = false)
-    return st.copy(base = mergeMap(st.base, pending), pending = null, armed = false)
+    val pending = state.pending ?: state.lastSeen
+        ?: return st.copy(pending = null, pendingStats = null, armed = false)
+    val baseStats = state.pendingStats?.let { mergeStatMaps(st.baseStats, it) } ?: st.baseStats
+    return st.copy(
+        base = mergeMap(st.base, pending), pending = null, armed = false,
+        baseStats = baseStats, pendingStats = null,
+    )
 }
 
 /** 检测到充满：清空 base / pending，armed = true（lastSeen 保留）。 */
 fun onFull(state: PowerState): PowerState =
-    state.copy(base = emptyMap(), pending = null, armed = true)
+    state.copy(base = emptyMap(), pending = null, armed = true, baseStats = emptyMap(), pendingStats = null)
 
 /**
  * 漏事件兜底（页面读取时调用）：若当前没插电但 armed 为 true 或 pending 非空，
@@ -65,8 +131,12 @@ fun reconcileOnRead(state: PowerState, pluggedNow: Boolean, level: Int): PowerSt
     var st = state
     if (st.armed) st = st.copy(armed = false)
     if (st.pending != null) {
-        st = if (level >= 100) st.copy(base = emptyMap(), pending = null)
-        else st.copy(base = mergeMap(st.base, st.pending), pending = null)
+        st = if (level >= 100) st.copy(base = emptyMap(), pending = null, baseStats = emptyMap(), pendingStats = null)
+        else st.copy(
+            base = mergeMap(st.base, st.pending), pending = null,
+            baseStats = st.pendingStats?.let { mergeStatMaps(st.baseStats, it) } ?: st.baseStats,
+            pendingStats = null,
+        )
     }
     return st
 }

@@ -143,6 +143,17 @@ data class NotificationDaily(
     val lastSeenAt: Long,
 )
 
+/** 应用安装历史：记录曾安装过的包与卸载时间（用于「已卸载」列表在卸载后仍可追溯）。 */
+@Entity(tableName = "app_install_history")
+data class AppInstallHistory(
+    @PrimaryKey val pkg: String,
+    val label: String,
+    val source: String? = null,
+    @ColumnInfo(name = "installed_at") val installedAt: Long,
+    @ColumnInfo(name = "uninstalled_at") val uninstalledAt: Long? = null,
+    @ColumnInfo(name = "last_seen_at") val lastSeenAt: Long,
+)
+
 data class UsageAgg(
     val pkg: String,
     val foregroundMs: Long,
@@ -366,6 +377,19 @@ interface UsageDao {
 
     @Query("DELETE FROM notification_daily WHERE date < :cutoffDate")
     suspend fun deleteNotificationDailyOlderThan(cutoffDate: String)
+
+    // ---- 应用安装历史（已卸载追踪） ----
+
+    @Query("SELECT * FROM app_install_history")
+    suspend fun allInstallHistory(): List<AppInstallHistory>
+
+    @Upsert suspend fun upsertInstallHistory(row: AppInstallHistory)
+
+    @Query("UPDATE app_install_history SET uninstalled_at = :ts, last_seen_at = :ts WHERE pkg = :pkg")
+    suspend fun markUninstalled(pkg: String, ts: Long)
+
+    @Query("SELECT DISTINCT pkg FROM permission_event UNION SELECT DISTINCT pkg FROM net_event UNION SELECT DISTINCT pkg FROM abnormal_event")
+    suspend fun allEventPkgs(): List<String>
 }
 
 @Database(
@@ -373,9 +397,9 @@ interface UsageDao {
         AppDailyUsage::class, PermissionEvent::class, AbnormalEvent::class,
         NetEvent::class, RiskSnapshot::class, SyncStateRow::class,
         DailyCounter::class, BatterySnapshot::class, AppBatterySnapshot::class,
-        NotificationDaily::class
+        NotificationDaily::class, AppInstallHistory::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -434,6 +458,18 @@ abstract class AppDatabase : RoomDatabase() {
                         "`date` TEXT NOT NULL, `pkg` TEXT NOT NULL, " +
                         "`count` INTEGER NOT NULL, `last_seen_at` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`date`, `pkg`))"
+                )
+            }
+        }
+
+        /** v3 → v4：新增应用安装历史表（已卸载应用追溯，老数据不动）。 */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_install_history` (" +
+                        "`pkg` TEXT NOT NULL, `label` TEXT NOT NULL, `source` TEXT, " +
+                        "`installed_at` INTEGER NOT NULL, `uninstalled_at` INTEGER, `last_seen_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`pkg`))"
                 )
             }
         }

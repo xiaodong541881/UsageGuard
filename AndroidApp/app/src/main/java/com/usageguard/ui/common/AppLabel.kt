@@ -14,7 +14,15 @@ object AppLabel {
         // 系统组件 / 扩展
         "Bluetooth Extension" to "蓝牙扩展",
         "Bluetooth" to "蓝牙",
-        "Shell" to "Shell/外壳",
+        "Bluetooth MIDI Service" to "蓝牙 MIDI 服务",
+        "LTE Broadcast Manager" to "LTE 广播管理",
+        "LTE Broadcast" to "LTE 广播",
+        "Cell Broadcast" to "小区广播",
+        "SIM Toolkit" to "SIM 卡工具",
+        "NFC" to "NFC 服务",
+        "Secure Element Service" to "安全元件服务",
+        "MTP Host" to "MTP 主机",
+        "Shell" to "Shell 命令",
         "Android System" to "安卓系统",
         "Android" to "安卓系统",
         "System UI" to "系统界面",
@@ -142,6 +150,9 @@ object AppLabel {
     /** 子串匹配（仅纯 ASCII 长标签，避免误伤短词；按键长降序优先）。 */
     private val CONTAINS: List<Pair<String, String>> = listOf(
         "bluetooth extension" to "蓝牙扩展",
+        "lte broadcast" to "LTE 广播管理",
+        "cell broadcast" to "小区广播",
+        "sim toolkit" to "SIM 卡工具",
         "google play services" to "谷歌 Play 服务",
         "google services framework" to "谷歌服务框架",
         "google play store" to "应用商店",

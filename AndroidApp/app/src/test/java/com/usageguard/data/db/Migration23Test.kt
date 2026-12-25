@@ -30,10 +30,10 @@ class Migration23Test {
 
         // Room 打开 v2 库 → 自动执行 MIGRATION_2_3 升到 v3
         val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .build()
         val db = roomDb.openHelper.writableDatabase
-        assertEquals(3, db.version)
+        assertEquals(4, db.version)
         try {
             // 1) 旧数据完整保留
             db.query("SELECT pkg, date, foregroundMs, launches FROM app_daily_usage ORDER BY pkg").use { c ->
@@ -81,7 +81,8 @@ class Migration23Test {
 
             // 3) 新表全部就位
             for (table in listOf(
-                "daily_counter", "battery_snapshot", "app_battery_snapshot", "notification_daily"
+                "daily_counter", "battery_snapshot", "app_battery_snapshot", "notification_daily",
+                "app_install_history",
             )) {
                 db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '$table'").use { c ->
                     assertTrue("表 $table 应存在", c.moveToFirst())

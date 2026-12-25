@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import android.content.ClipData
+import com.usageguard.ui.common.rememberPersistentScrollState
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
@@ -106,7 +107,7 @@ fun EventDetailScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("EventDetailScreen.EventDetailScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(onBack, title = if (g != null) g.detail else "事件详情")

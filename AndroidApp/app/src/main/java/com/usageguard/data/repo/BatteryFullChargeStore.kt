@@ -2,6 +2,7 @@ package com.usageguard.data.repo
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.usageguard.domain.UidBatteryStats
 import org.json.JSONObject
 
 /**
@@ -79,12 +80,14 @@ class BatteryFullChargeStore(context: Context) {
         prefs.edit().putLong(KEY_UNPLUG_MS, ms).commit()
     }.getOrDefault(false)
 
-    /** 整体读写 PowerState（base/pending/lastSeen/armed 一次提交）。 */
+    /** 整体读写 PowerState（mAh + 活动明细累计一次提交）。 */
     fun fullState(): PowerState = PowerState(
         base = base(),
         pending = pending(),
         lastSeen = lastSeen(),
         armed = armed(),
+        baseStats = readStats(KEY_BASE_STATS),
+        pendingStats = readStatsOrNull(KEY_PENDING_STATS),
     )
 
     fun saveState(st: PowerState): Boolean = runCatching {
@@ -93,6 +96,8 @@ class BatteryFullChargeStore(context: Context) {
         e.putString(KEY_PENDING, st.pending?.let { encodeMap(it) } ?: "")
         e.putString(KEY_LAST_SEEN, st.lastSeen?.let { encodeMap(it) } ?: "")
         e.putBoolean(KEY_ARMED, st.armed)
+        e.putString(KEY_BASE_STATS, encodeStats(st.baseStats))
+        e.putString(KEY_PENDING_STATS, st.pendingStats?.let { encodeStats(it) } ?: "")
         e.commit()
     }.getOrDefault(false)
 
@@ -120,6 +125,53 @@ class BatteryFullChargeStore(context: Context) {
         return obj.toString()
     }
 
+    private fun readStats(key: String): Map<Int, UidBatteryStats> =
+        readStatsOrNull(key) ?: emptyMap()
+
+    private fun readStatsOrNull(key: String): Map<Int, UidBatteryStats>? = runCatching {
+        val s = prefs.getString(key, null) ?: return@runCatching null
+        if (s.isBlank()) return@runCatching null
+        val obj = JSONObject(s)
+        val out = HashMap<Int, UidBatteryStats>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val uid = k.toIntOrNull() ?: continue
+            val o = obj.optJSONObject(k) ?: continue
+            fun longOrNull(name: String): Long? =
+                if (!o.has(name) || o.isNull(name)) null else o.optLong(name)
+            fun intOrNull(name: String): Int? =
+                if (!o.has(name) || o.isNull(name)) null else o.optInt(name)
+            out[uid] = UidBatteryStats(
+                uid = uid,
+                totalMah = longOrNull("totalMah"),
+                fgMah = longOrNull("fgMah"),
+                bgMah = longOrNull("bgMah"),
+                fgMs = longOrNull("fgMs"),
+                bgMs = longOrNull("bgMs"),
+                wakeLockCount = intOrNull("wakeLockCount"),
+                wakeLockMs = longOrNull("wakeLockMs"),
+            )
+        }
+        out
+    }.getOrNull()
+
+    private fun encodeStats(m: Map<Int, UidBatteryStats>): String {
+        val obj = JSONObject()
+        for ((uid, st) in m) {
+            val o = JSONObject()
+            o.put("totalMah", st.totalMah ?: JSONObject.NULL)
+            o.put("fgMah", st.fgMah ?: JSONObject.NULL)
+            o.put("bgMah", st.bgMah ?: JSONObject.NULL)
+            o.put("fgMs", st.fgMs ?: JSONObject.NULL)
+            o.put("bgMs", st.bgMs ?: JSONObject.NULL)
+            o.put("wakeLockCount", st.wakeLockCount ?: JSONObject.NULL)
+            o.put("wakeLockMs", st.wakeLockMs ?: JSONObject.NULL)
+            obj.put(uid.toString(), o)
+        }
+        return obj.toString()
+    }
+
     private companion object {
         const val KEY_FULL_MS = "last_full_charge_ms"
         const val KEY_FULL_TIME_REPAIRED = "full_time_repeat_write_repaired_v1"
@@ -129,5 +181,7 @@ class BatteryFullChargeStore(context: Context) {
         const val KEY_CALIBER = "power_caliber"
         const val KEY_UNPLUG_MS = "power_last_unplug_ms"
         const val KEY_ARMED = "power_full_armed"
+        const val KEY_BASE_STATS = "power_base_stats_json"
+        const val KEY_PENDING_STATS = "power_pending_stats_json"
     }
 }

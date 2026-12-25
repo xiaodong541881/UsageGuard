@@ -1,5 +1,7 @@
 package com.usageguard.data.repo
 
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -7,7 +9,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import com.usageguard.data.source.channel.installerPackageName
+import com.usageguard.ui.common.AppLabel
 import android.os.BatteryManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -195,7 +199,7 @@ class RealUsageRepository(
     private val appContext = context.applicationContext
     private val zone: ZoneId = ZoneId.systemDefault()
     val database: AppDatabase = database ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "usage_guard.db")
-        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
         .build()
     private val dao = this.database.usageDao()
     private val pm = appContext.packageManager
@@ -313,13 +317,46 @@ class RealUsageRepository(
             .toSet()
     } catch (e: Exception) { emptySet() }
 
-    private fun labelOf(pkg: String): String = try {
-        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-    } catch (e: Exception) { pkg }
+    private val labelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun labelOf(pkg: String): String {
+        if (pkg.startsWith("system:")) return "系统进程"
+        labelCache[pkg]?.let { return it }
+        val raw = try {
+            @Suppress("DEPRECATION")
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)).toString()
+        } catch (e: Exception) { null }
+        val readable = AppLabel.readable(raw ?: pkg, pkg)
+        labelCache[pkg] = readable
+        return readable
+    }
 
     /** 归一化 op 名：探针实时事件为 appops 全名（android:xxx），dumpsys 为短名（FINE_LOCATION）。 */
     private fun toDomain(evs: List<PermissionEvent>): List<AppOpsAccessEvent> =
         evs.map { AppOpsAccessEvent(it.pkg, it.op.removePrefix("android:").uppercase(), it.timestamp, it.foreground) }
+
+    @Volatile private var riskStatsAt = 0L
+    @Volatile private var riskStatsCache: Map<Int, UidBatteryStats> = emptyMap()
+
+    /** 风险分用的真实后台时长（今日取系统 batterystats 各 UID 后台运行时长，5 分钟缓存；基础模式/失败返回 null）。 */
+    private suspend fun riskBackgroundMs(pkg: String, range: Range): Long? {
+        if (range != Range.TODAY) return null
+        val nowMs = System.currentTimeMillis()
+        val stats = if (nowMs - riskStatsAt in 0 until 300_000L) riskStatsCache else {
+            val fresh = if (!advanced()) emptyMap() else runCatching { PowerDumpReader.snapshot().statsByUid }.getOrNull() ?: emptyMap()
+            riskStatsCache = fresh
+            riskStatsAt = nowMs
+            fresh
+        }
+        if (stats.isEmpty()) return null
+        val uid = runCatching {
+            pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES).uid
+        }.getOrNull() ?: return null
+        return stats[uid]?.bgMs
+    }
+
+    private fun riskDaily(agg: com.usageguard.data.db.UsageAgg?, deviceFg: Long, backgroundMs: Long?): RiskEngine.DailyUsage? =
+        agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs), backgroundMs) }
 
     /** 页面应用集合 = 有用量 ∪ 有权限事件（避免纯后台 App 从列表消失）；
      *  元数据（来源分类/安装者/系统/禁用/冻结）统一取自系统快照（三通道 + PM 回退，缓存）。 */
@@ -337,7 +374,7 @@ class RealUsageRepository(
         pkgs.map { pkg ->
             val agg = usageByPkg[pkg]
             val evs = toDomain(eventsByPkg[pkg].orEmpty())
-            val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
+            val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pkg, range))
             val res = RiskEngine.compute(evs, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
             val s = meta[pkg]
             AppRow(
@@ -375,7 +412,8 @@ class RealUsageRepository(
             permissionCalls = dao.permissionEventsCount(fromMs, now.toEpochMilli(), null, null)
                 .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
             backgroundCalls = dao.permissionEventsBetween(fromMs, now.toEpochMilli()).count { !it.foreground },
-            riskAppCount = risk.size, maxRiskScore = risk.maxOfOrNull { it.score } ?: 0,
+            riskAppCount = risk.size,
+            maxRiskScore = rows.maxOfOrNull { it.score } ?: 0,
             top5 = top5, recentAbnormal = abnormal, hourly = hourly,
         )
     }
@@ -394,7 +432,63 @@ class RealUsageRepository(
 
     /** 全部已安装应用（含已停用）：包集合与元数据统一取自系统快照（三通道 + PM 回退，缓存），
      *  保证来源分类卡六桶之和 == 已安装总数（含已停用）。 */
+    private suspend fun syncInstallHistory(nowMs: Long) {
+        val snaps = systemQuery.snapshots()
+        val installed = snaps.filter { it.installed }.associateBy { it.pkg }
+        val old = dao.allInstallHistory().associateBy { it.pkg }
+        for (s in installed.values) {
+            val prev = old[s.pkg]
+            if (prev == null || prev.uninstalledAt != null) {
+                dao.upsertInstallHistory(
+                    com.usageguard.data.db.AppInstallHistory(
+                        pkg = s.pkg, label = labelOf(s.pkg), source = s.source.label,
+                        installedAt = nowMs, uninstalledAt = null, lastSeenAt = nowMs,
+                    )
+                )
+            }
+        }
+        for (prev in old.values) {
+            if (prev.pkg !in installed && prev.uninstalledAt == null) {
+                dao.markUninstalled(prev.pkg, nowMs)
+            }
+        }
+    }
+
+    override suspend fun uninstalledApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
+        syncInstallHistory(now.toEpochMilli())
+        val snaps = systemQuery.snapshots()
+        val installedPkgs = snaps.filter { it.installed }.map { it.pkg }.toSet()
+        val out = LinkedHashMap<String, AppRow>()
+        // 1) 系统仍保留数据的已卸载包（-u / 其它用户）
+        for (s in snaps.filter { !it.installed }) {
+            out[s.pkg] = AppRow(
+                pkg = s.pkg, label = labelOf(s.pkg), usageMs = 0L, launches = 0,
+                score = 0, level = RiskLevel.NORMAL, installer = s.installer,
+                isSystem = s.system, source = s.source,
+            )
+        }
+        // 2) 安装历史中已卸载的包
+        for (h in dao.allInstallHistory()) {
+            if (h.uninstalledAt == null || h.pkg in installedPkgs || h.pkg in out) continue
+            val src = com.usageguard.data.source.AppSource.entries.firstOrNull { it.label == h.source }
+            out[h.pkg] = AppRow(
+                pkg = h.pkg, label = AppLabel.readable(h.label, h.pkg), usageMs = 0L, launches = 0,
+                score = 0, level = RiskLevel.NORMAL, source = src,
+            )
+        }
+        // 3) 事件历史中出现过、当前未安装的包
+        for (pkg in dao.allEventPkgs()) {
+            if (pkg in installedPkgs || pkg in out || !AppLabel.isPackageName(pkg)) continue
+            out[pkg] = AppRow(
+                pkg = pkg, label = labelOf(pkg), usageMs = 0L, launches = 0,
+                score = 0, level = RiskLevel.NORMAL, source = com.usageguard.data.source.AppSource.SIDELOADED,
+            )
+        }
+        out.values.sortedBy { it.label }
+    }
+
     override suspend fun allApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
+        syncInstallHistory(now.toEpochMilli())
         val fromMs = range.start(now, zone).toEpochMilli()
         val fromDate = java.time.Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().format(fmt)
         val toDate = now.atZone(zone).toLocalDate().format(fmt)
@@ -408,12 +502,12 @@ class RealUsageRepository(
             .filter { !it.foreground }
             .groupingBy { it.pkg }
             .eachCount()
-        systemQuery.snapshots().map { s ->
+        systemQuery.snapshots().filter { it.installed }.map { s ->
             val pkg = s.pkg
             val agg = usageByPkg[pkg]
             val pkgEvents = eventsByPkg[pkg].orEmpty()
             val evs = toDomain(pkgEvents)
-            val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
+            val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pkg, range))
             val res = RiskEngine.compute(evs, daily, rareCategoriesOf(pkg), s.system, zone)
             AppRow(
                 pkg = pkg,
@@ -475,7 +569,7 @@ class RealUsageRepository(
         val agg = usageRows.firstOrNull { it.pkg == pkg }
         val events = dao.permissionEventsBetween(fromMs, toMs).filter { it.pkg == pkg }.sortedBy { it.timestamp }
         val deviceFg = usageRows.sumOf { it.foregroundMs }
-        val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
+        val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pkg, range))
         val dom = toDomain(events)
         val res = RiskEngine.compute(dom, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
 
@@ -514,7 +608,7 @@ class RealUsageRepository(
             val agg = usageRows.firstOrNull { it.pkg == pkg }
             val events = dao.permissionEventsBetween(fromMs, toMs).filter { it.pkg == pkg }.sortedBy { it.timestamp }
             val deviceFg = usageRows.sumOf { it.foregroundMs }
-            val daily = agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs)) }
+            val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pkg, range))
             val res = RiskEngine.compute(toDomain(events), daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
             RiskScoreRow(res.score, res.level)
         }
@@ -558,7 +652,91 @@ class RealUsageRepository(
         return (0..23).map { h -> TrendPoint("${h}时", minutes.getOrElse(h) { 0 } * 60_000L) }
     }
 
-    override suspend fun refresh(): SyncResult = syncManager.run()
+    override suspend fun refresh(): SyncResult {
+        syncInstallHistory(System.currentTimeMillis())
+        return syncManager.run()
+    }
+
+    override suspend fun networkTraffic(range: Range, now: Instant): TrafficSummary = withContext(Dispatchers.IO) {
+        val startMs = maxOf(range.start(now, zone).toEpochMilli(), now.minusSeconds(365L * 24 * 3600).toEpochMilli())
+        val endMs = now.toEpochMilli()
+        val pm = appContext.packageManager
+        val usm = appContext.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
+            ?: return@withContext TrafficSummary(emptyList(), unavailableReason = "当前系统不支持 NetworkStatsManager")
+        val byUid = HashMap<Int, LongArray>() // [rx, tx]
+        var okCount = 0
+        val types = listOf(
+            ConnectivityManager.TYPE_WIFI,
+            ConnectivityManager.TYPE_MOBILE,
+            ConnectivityManager.TYPE_ETHERNET,
+        )
+        val failMsgs = ArrayList<String>()
+        for (type in types) {
+            try {
+                val stats = usm.querySummary(type, null, startMs, endMs)
+                try {
+                    val bucket = NetworkStats.Bucket()
+                    while (stats.hasNextBucket()) {
+                        stats.getNextBucket(bucket)
+                        val arr = byUid.getOrPut(bucket.uid) { LongArray(2) }
+                        arr[0] += bucket.rxBytes
+                        arr[1] += bucket.txBytes
+                    }
+                } finally {
+                    stats.close()
+                }
+                okCount++
+            } catch (e: SecurityException) {
+                failMsgs.add("缺少「使用情况访问」权限")
+            } catch (e: Exception) {
+                failMsgs.add(e.javaClass.simpleName)
+            }
+        }
+        if (okCount == 0) {
+            return@withContext TrafficSummary(
+                emptyList(),
+                unavailableReason = "无法读取系统流量统计：${failMsgs.distinct().joinToString("；").ifBlank { "系统限制" }}",
+            )
+        }
+        val connections = HashMap<String, Int>()
+        try {
+            dao.netEventsBetween(startMs, endMs).forEach { ev ->
+                connections.merge("${ev.pkg}|${ev.remoteAddr}:${ev.port}", 1, Int::plus)
+            }
+        } catch (_: Exception) { }
+        val connCountByPkg = connections.entries.groupBy({ it.key.substringBefore('|') }, { true }).mapValues { it.value.size }
+        val rows = LinkedHashMap<String, AppTrafficRow>()
+        for ((uid, bytes) in byUid) {
+            if (bytes[0] == 0L && bytes[1] == 0L) continue
+            val pkg = pm.getPackagesForUid(uid)?.firstOrNull() ?: continue
+            val old = rows[pkg]
+            rows[pkg] = AppTrafficRow(
+                pkg = pkg, label = labelOf(pkg),
+                rxBytes = (old?.rxBytes ?: 0L) + bytes[0],
+                txBytes = (old?.txBytes ?: 0L) + bytes[1],
+                connections = connCountByPkg[pkg] ?: 0,
+            )
+        }
+        // 本地连接记录中出现但系统流量为 0（如仅局域网/连接被拦截）的包也展示真实连接数
+        for ((pkg, count) in connCountByPkg) {
+            if (rows.containsKey(pkg) || !pkg.contains('.')) continue
+            rows[pkg] = AppTrafficRow(pkg, labelOf(pkg), 0L, 0L, count)
+        }
+        val list = rows.values.sortedByDescending { it.rxBytes + it.txBytes }.map { r ->
+            r.copy(connections = connCountByPkg[r.pkg] ?: r.connections)
+        }
+        val note = buildString {
+            append("来自系统 NetworkStats（Wi-Fi / 移动网络 / 以太网按 UID 汇总）")
+            if (failMsgs.isNotEmpty()) append("；部分类型不可用：${failMsgs.distinct().joinToString("、")}")
+            append("；连接地址数来自本地已采集的联网记录（去重 IP:端口）")
+        }
+        TrafficSummary(
+            rows = list,
+            totalRxBytes = list.sumOf { it.rxBytes },
+            totalTxBytes = list.sumOf { it.txBytes },
+            sourceNote = note,
+        )
+    }
 
     override suspend fun syncInfo(): SyncInfo = withContext(Dispatchers.IO) {
         // 实时采集直接写入事件表，sync_state 只在整库同步时更新；以事件表最新时间为准，
@@ -1003,13 +1181,17 @@ class RealUsageRepository(
 
     override suspend fun eventLogRange(pkg: String?, fromMs: Long, toMs: Long, foreground: Boolean?, offset: Int, limit: Int): List<EventLogRow> =
         withContext(Dispatchers.IO) {
-            val permRows = dao.permissionEventsPage(fromMs, toMs, foreground, pkg, limit, offset).map {
+            val permRows = dao.permissionEventsBetween(fromMs, toMs)
+                .filter { (pkg == null || it.pkg == pkg) && (foreground == null || it.foreground == foreground) }
+                .map {
                 EventLogRow(
                     type = "permission", ts = it.timestamp, pkg = it.pkg, label = labelOf(it.pkg),
                     op = it.op, detail = com.usageguard.monitor.opShortLabel(it.op), foreground = it.foreground,
                 )
             }
-            val netRows = dao.netEventsPage(fromMs, toMs, foreground, pkg, limit, offset).map {
+            val netRows = dao.netEventsBetween(fromMs, toMs)
+                .filter { (pkg == null || it.pkg == pkg) && (foreground == null || it.foreground == foreground) }
+                .map {
                 EventLogRow(
                     type = "network", ts = it.startTime, pkg = it.pkg, label = labelOf(it.pkg),
                     op = it.proto, detail = "${it.proto.uppercase()} · ${it.remoteAddr}:${it.port}", foreground = it.foreground,
@@ -1024,8 +1206,8 @@ class RealUsageRepository(
                         op = null, detail = typeLabel, foreground = false,
                     )
                 }
-            // 三表各自分页后合并按时间倒序；UI 统一以 offset=0、增大 limit 的方式懒加载（合并排序后跨表偏移为近似语义）
-            (permRows + abnRows + netRows).sortedByDescending { it.ts }
+            // 三表全量区间合并后再精确分页，保证时间线小时计数/统计不因各表独立分页而漏计
+            (permRows + abnRows + netRows).sortedByDescending { it.ts }.drop(offset).take(limit)
         }
 
     override suspend fun eventLogCount(pkg: String?, fromMs: Long, toMs: Long, foreground: Boolean?): Int =
@@ -1301,18 +1483,52 @@ class RealUsageRepository(
         }
 
     /** 某天亮屏/息屏/解锁计数器汇总（daily_counter，pkg=_system）。 */
-    override suspend fun counterDay(date: String): CounterDay =
-        withContext(Dispatchers.IO) {
+    override suspend fun counterDay(date: String): CounterDay = withContext(Dispatchers.IO) {
             val rows = dao.dailyCountersBetween(date, date)
-            fun count(type: String) = rows.filter { it.type == type }.sumOf { it.count }
-            fun firstTs(type: String) = rows.filter { it.type == type }.minOfOrNull { it.firstTs } ?: 0L
-            CounterDay(
+            fun localCount(type: String) = rows.filter { it.type == type }.sumOf { it.count }
+            fun localFirst(type: String) = rows.filter { it.type == type }.minOfOrNull { it.firstTs } ?: 0L
+            val local = CounterDay(
                 date = date,
-                screenOn = count(TYPE_SCREEN_ON),
-                screenOff = count(TYPE_SCREEN_OFF),
-                unlock = count(TYPE_UNLOCK),
-                firstScreenOnAt = firstTs(TYPE_SCREEN_ON),
-                firstUnlockAt = firstTs(TYPE_UNLOCK),
+                screenOn = localCount(TYPE_SCREEN_ON),
+                screenOff = localCount(TYPE_SCREEN_OFF),
+                unlock = localCount(TYPE_UNLOCK),
+                firstScreenOnAt = localFirst(TYPE_SCREEN_ON),
+                firstUnlockAt = localFirst(TYPE_UNLOCK),
+            )
+            val day = runCatching { LocalDate.parse(date) }.getOrNull() ?: return@withContext local
+            val fromMs = day.atStartOfDay(zone).toInstant().toEpochMilli()
+            val endMs = minOf(
+                day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                System.currentTimeMillis(),
+            )
+            if (endMs <= fromMs) return@withContext local
+            val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                ?: return@withContext local
+            val events = runCatching { usm.queryEvents(fromMs, endMs) }.getOrNull() ?: return@withContext local
+            var on = 0
+            var off = 0
+            var unlock = 0
+            var firstOn = 0L
+            var firstUnlock = 0L
+            val e = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(e)
+                when (e.eventType) {
+                    UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                        on++
+                        if (firstOn == 0L || e.timeStamp < firstOn) firstOn = e.timeStamp
+                    }
+                    UsageEvents.Event.SCREEN_NON_INTERACTIVE -> off++
+                    UsageEvents.Event.KEYGUARD_HIDDEN -> {
+                        unlock++
+                        if (firstUnlock == 0L || e.timeStamp < firstUnlock) firstUnlock = e.timeStamp
+                    }
+                }
+            }
+            // 系统事件服务有记录时以系统 UsageStats 为准（进程被杀/重启也不丢），否则回退本地采集
+            if (on + off + unlock == 0) local else CounterDay(
+                date = date, screenOn = on, screenOff = off, unlock = unlock,
+                firstScreenOnAt = firstOn, firstUnlockAt = firstUnlock,
             )
         }
 
@@ -1360,6 +1576,31 @@ class RealUsageRepository(
     // ---- 第三批：电池统计 ----
     private val batteryBaseline by lazy { BatteryBaselineStore(appContext) }
     private val fullChargeStore by lazy { BatteryFullChargeStore(appContext) }
+    @Volatile private var sysBatteryHistoryAt = 0L
+    @Volatile private var sysBatteryHistory: List<BatterySnapshot> = emptyList()
+
+    /** 系统 Battery History 全天电量点（5 分钟缓存；无 Root/高级通道时返回空，不伪造）。 */
+    private suspend fun systemBatterySnapshots(nowMs: Long): List<BatterySnapshot> {
+        if (nowMs - sysBatteryHistoryAt in 0 until 300_000L) return sysBatteryHistory
+        val dump = runCatching { systemQuery.batteryHistoryDump() }.getOrNull()
+        val parsed = if (dump.isNullOrBlank()) emptyList()
+        else runCatching { BatteryStatsParser.parseHistorySnapshots(dump, nowMs) }.getOrDefault(emptyList())
+        sysBatteryHistory = parsed
+        sysBatteryHistoryAt = nowMs
+        return parsed
+    }
+
+    /** 合并系统 Battery History 与本地已采集快照：系统点优先，本地 90 秒内重复点去重。 */
+    private suspend fun mergedBatterySnapshots(fromDay: String, toDay: String, nowMs: Long): List<BatterySnapshot> {
+        val local = dao.batterySnapshotsBetween(fromDay, toDay)
+        val sys = systemBatterySnapshots(nowMs).filter { it.dayId in fromDay..toDay }
+        if (sys.isEmpty()) return local.sortedBy { it.ts }
+        val merged = sys.toMutableList()
+        for (l in local) {
+            if (merged.none { kotlin.math.abs(it.ts - l.ts) < 90_000L }) merged.add(l)
+        }
+        return merged.sortedBy { it.ts }
+    }
 
     override suspend fun currentBatteryState(now: Instant): BatteryStateRow = withContext(Dispatchers.IO) {
         runCatching {
@@ -1429,7 +1670,7 @@ class RealUsageRepository(
 
     override suspend fun batteryDaysBetween(from: String, to: String, now: Instant): List<BatteryDayRow> =
         withContext(Dispatchers.IO) {
-            val snaps = dao.batterySnapshotsBetween(from, to)
+            val snaps = mergedBatterySnapshots(from, to, now.toEpochMilli())
             if (snaps.isEmpty()) return@withContext emptyList()
             snaps.groupBy { it.dayId }
                 .map { (day, rows) ->
@@ -1450,7 +1691,8 @@ class RealUsageRepository(
 
     override suspend fun batteryHourRows(dayId: String, now: Instant): List<BatteryMath.HourDrain> =
         withContext(Dispatchers.IO) {
-            BatteryMath.hourDrains(dao.batterySnapshotsOfDay(dayId), now.toEpochMilli())
+            val snaps = mergedBatterySnapshots(dayId, dayId, now.toEpochMilli())
+            BatteryMath.hourDrains(snaps, now.toEpochMilli())
         }
 
     /**
@@ -1594,8 +1836,14 @@ class RealUsageRepository(
         st = st.copy(lastSeen = raw)
         fullChargeStore.saveState(st)
         val display = resolveAppActivityDisplay(caliber, raw, st.base, st.armed, plugged)
-        // 后台时长 / WakeLock 明细只属于 raw（自上次拔电）周期；full 跨多次充电周期无法直接相加，保持未知不造假
-        val stats = if (display.caliber == "unplug") snap.statsByUid else emptyMap()
+        // 活动明细（后台时长 / WakeLock）跨充电周期累计：自上次充满 = 历史已结束周期累计 + 本周期 raw；刚充满回退/上次拔电用 raw
+        val stats = activityStatsFor(
+            caliber = display.caliber,
+            rawStats = snap.statsByUid,
+            baseStats = st.baseStats,
+            armed = caliber == "full" && st.armed && plugged,
+            plugged = plugged,
+        )
         // 屏幕活跃与当前展示口径同一时间窗口（首页卡片/列表/单应用详情共用，避免各算各的）
         val lastFull = ensureLastFullChargeBackfilled()
         val lastUnplug = fullChargeStore.lastUnplugMs()
@@ -1699,7 +1947,8 @@ class RealUsageRepository(
         fullChargeStore.saveState(st)
         // 候选应用 = raw UID ∪ base UID（上次充满历史周期）∪ 系统明细 UID ∪ 窗口内真实使用应用：
         // 修复「上次充满」只遍历 raw 导致 base-only 应用被丢弃、两页签应用列表几乎一样的问题。
-        val candidateUids = (raw.keys.asSequence() + st.base.keys.asSequence() + snap.statsByUid.keys.map { it.toString() }.asSequence())
+        val candidateUids = (raw.keys.asSequence() + st.base.keys.asSequence() + snap.statsByUid.keys.map { it.toString() }.asSequence()
+            + st.baseStats.keys.map { it.toString() }.asSequence())
             .mapNotNull { it.toIntOrNull() }
             .filter { it >= 10000 }
             .toSet()
@@ -1726,7 +1975,13 @@ class RealUsageRepository(
             uidPkgs = uidPkgs,
             labels = labels,
             foreground = foreground,
-            appStats = snap.statsByUid,
+            appStats = activityStatsFor(
+                caliber = effectiveCaliber,
+                rawStats = snap.statsByUid,
+                baseStats = st.baseStats,
+                armed = caliber == "full" && st.armed && plugged,
+                plugged = plugged,
+            ),
             systemTotalMah = if (effectiveCaliber == "unplug") snap.totalMah else null,
             pkgToUid = pkgToUid,
         )
@@ -1744,6 +1999,9 @@ class RealUsageRepository(
 
     override suspend fun batteryAppDaysBetween(pkg: String, from: String, to: String, now: Instant): List<BatteryAppDayRow> =
         withContext(Dispatchers.IO) {
+            // 打开应用电池详情时补采今日归因，保证历史日序列每天至少触发一次采集
+            val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+            if (to >= todayId) runCatching { ensureAppBatterySnapshots(todayId, now) }
             dao.appBatterySnapshotsBetween(from, to)
                 .filter { it.pkg == pkg }
                 .map { BatteryAppDayRow(pkg = it.pkg, dayId = it.dayId, totalMah = it.totalMah) }

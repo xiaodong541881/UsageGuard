@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import android.content.Intent
+import com.usageguard.ui.common.rememberPersistentScrollState
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -129,7 +130,7 @@ fun ExportScreen(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AppActionsScreen.doExport.1")).padding(horizontal = 16.dp)) {
             Text("导出记录", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.height(6.dp))
             Text("按所选时间范围与格式导出该应用的相关记录，保存到系统下载目录。", fontSize = 12.sp, color = TextFaint)
@@ -337,7 +338,7 @@ fun BackupAppScreen(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AppActionsScreen.openDir.1")).padding(horizontal = 16.dp)) {
             Text("备份 APK", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.height(6.dp))
             Text("将当前安装包备份到本地，卸载后可通过本页或探针通道恢复。", fontSize = 12.sp, color = TextFaint)

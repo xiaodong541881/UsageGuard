@@ -268,6 +268,24 @@ data class CounterDay(
     val firstUnlockAt: Long,
 )
 
+/** 记录页「流量」视图行：系统 NetworkStats 按 UID 汇总的上传/下载流量 + 本地连接记录的去重地址数。 */
+data class AppTrafficRow(
+    val pkg: String,
+    val label: String,
+    val rxBytes: Long,
+    val txBytes: Long,
+    val connections: Int,
+)
+
+/** 记录页流量汇总；系统能力不可用/无权限时 rows 为空并带原因，不伪造 0。 */
+data class TrafficSummary(
+    val rows: List<AppTrafficRow>,
+    val totalRxBytes: Long = 0L,
+    val totalTxBytes: Long = 0L,
+    val unavailableReason: String? = null,
+    val sourceNote: String = "",
+)
+
 /** 区间内通知次数摘要（notification_daily 按包统计；仅日期/包名/次数，无内容）。 */
 data class NotificationCountRow(val pkg: String, val label: String, val count: Int)
 
@@ -387,6 +405,8 @@ interface UsageRepository {
     suspend fun apps(range: Range, sort: AppSort, riskOnly: Boolean, query: String, now: Instant = Instant.now()): List<AppRow>
     /** 全部已安装应用（含系统应用，带安装来源/禁用/冻结/最近使用信息）。 */
     suspend fun allApps(range: Range, now: Instant = Instant.now()): List<AppRow>
+    /** 已卸载/保留数据的应用（系统 -u + 安装历史 + 本地事件中出现过但当前未安装）。 */
+    suspend fun uninstalledApps(range: Range, now: Instant = Instant.now()): List<AppRow> = emptyList()
     /** 实时应用级停用包集合（PackageManager 当前设置；返回入参中真正被停用的包）。 */
     suspend fun disabledAppPkgs(pkgs: List<String>): Set<String>
     suspend fun permissionRecords(range: Range, now: Instant = Instant.now()): List<PermissionRecordRow>
@@ -474,6 +494,9 @@ interface UsageRepository {
     suspend fun counterDay(date: String): CounterDay
     /** 指定日期每小时解锁次数（24 格，来源系统 UsageStats 的解锁事件）。 */
     suspend fun unlockByHourOf(date: String, now: Instant = Instant.now()): IntArray
+    /** 区间内联网流量（按应用汇总上传/下载字节数与连接地址数）。 */
+    suspend fun networkTraffic(range: Range, now: Instant = Instant.now()): TrafficSummary =
+        TrafficSummary(emptyList(), unavailableReason = "当前数据源不支持流量统计")
     /** 区间内通知次数摘要（按包聚合；未授权时为空列表，UI 显示「未授权」入口而非 0）。 */
     suspend fun notificationCountsBetween(from: String, to: String, now: Instant = Instant.now()): List<NotificationCountRow>
     /** 读取应用使用限制配置（无配置返回默认关闭）。 */
@@ -589,7 +612,12 @@ fun matrixApps(grants: List<PermGrantRow>, disabled: List<String>, apps: List<St
 /** 应用安装来源（v1.6.0 要求 2：应用页来源分类卡）。
  *  标签来自六桶分类器（AppSourceClassifier，见 data/source/AppSource.kt）；
  *  行无分类结果（如已卸载的历史应用）按「其他」显示。 */
-fun appSourceOf(row: AppRow): String = row.source?.label ?: AppSource.OTHER.label
+fun appSourceOf(row: AppRow): String {
+    val src = row.source
+    // 已卸载/无元数据来源归入「自行安装」，确保五个来源统计之和等于「共 N 个应用」
+    val mapped = if (src == null || src == AppSource.OTHER) AppSource.SIDELOADED else src
+    return mapped.label
+}
 
 /** 冷应用：最近 days 天内有使用记录但最近未使用（lastUsedAt 距今超过 days 天）。 */
 fun isCold(row: AppRow, now: Long, days: Int = 7): Boolean =
@@ -733,6 +761,16 @@ open class MockUsageRepository : UsageRepository {
 
     override suspend fun disabledAppPkgs(pkgs: List<String>): Set<String> =
         pkgs.filter { disabledOverrides[it] == true || it == "com.android.notes" }.toSet()
+
+    override suspend fun uninstalledApps(range: Range, now: Instant): List<AppRow> {
+        val installed = allApps(range, now).map { it.pkg }.toSet()
+        val from = range.start(now, java.time.ZoneId.systemDefault()).toEpochMilli()
+        return eventPkgs(from, now.toEpochMilli(), null)
+            .filter { com.usageguard.ui.common.AppLabel.isPackageName(it) && it !in installed }
+            .map { pkg ->
+                AppRow(pkg, pkg, 0L, 0, 0, RiskLevel.NORMAL, source = AppSource.SIDELOADED)
+            }
+    }
 
     override suspend fun permissionRecords(range: Range, now: Instant): List<PermissionRecordRow> =
         permissionRecords.sortedByDescending { it.timestamp }

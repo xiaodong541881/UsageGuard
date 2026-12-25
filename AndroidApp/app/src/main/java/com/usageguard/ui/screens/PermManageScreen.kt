@@ -1,6 +1,7 @@
 package com.usageguard.ui.screens
 
 import android.widget.Toast
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -128,7 +129,7 @@ fun PermManageScreen(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("PermManageScreen.PermManageScreen.1")).padding(horizontal = 16.dp)) {
             Text("权限管理", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.height(6.dp))
             Text("按行为类别一键禁用或允许敏感权限；试用 15 分钟到期自动恢复。", fontSize = 12.sp, color = TextFaint)

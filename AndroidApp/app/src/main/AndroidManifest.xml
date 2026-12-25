@@ -83,6 +83,15 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".monitor.AppChangeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REMOVED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
         <!-- 阶段二：通知统计（隐私：只记日期/包名/次数；用户未授权时服务不运行，页面显示「未授权」） -->
         <service
             android:name=".monitor.NotificationListener"
