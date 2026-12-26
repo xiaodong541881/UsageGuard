@@ -1,5 +1,10 @@
 package com.usageguard.ui.screens
+import com.usageguard.ui.common.InsetDivider
 
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
+
+import com.usageguard.ui.common.appTextFieldColors
 import android.Manifest
 import com.usageguard.ui.common.rememberPersistentLazyListState
 import com.usageguard.ui.common.rememberPersistentScrollState
@@ -26,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -47,7 +53,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,7 +88,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.usageguard.data.repo.BEHAVIOR_CATEGORIES
@@ -94,6 +98,7 @@ import com.usageguard.data.repo.AppTrafficRow
 import com.usageguard.data.repo.AppRow
 import com.usageguard.data.repo.AppSort
 import com.usageguard.data.repo.TrafficSummary
+import com.usageguard.data.repo.trafficAxisTickIndices
 import com.usageguard.data.repo.BatteryDayRow
 import com.usageguard.data.repo.BatteryStateRow
 import com.usageguard.data.repo.EventLogRow
@@ -173,7 +178,6 @@ import java.time.Instant
 import java.time.ZoneId
 
 // ---------- 首页 ----------
-
 /** 首页上次成功数据快照：返回首页先展示完整旧数据，转场结束后再后台刷新，避免首帧空白与查询抖动。 */
 private data class HomeSnapshot(
     val range: Range,
@@ -185,22 +189,18 @@ private data class HomeSnapshot(
     val batteryDays: List<BatteryDayRow>? = null,
     val savedAt: Long = 0L,
 )
-
 private object HomeSnapshotCache {
     // 按「仓库 + 时间范围」分别缓存，切到总共再切回不用重新等待
     private val cache = java.util.WeakHashMap<UsageRepository, MutableMap<Range, HomeSnapshot>>()
-
     @Synchronized
     fun get(repo: UsageRepository, range: Range): HomeSnapshot? =
         cache[repo]?.get(range)
-
     @Synchronized
     fun put(repo: UsageRepository, snapshot: HomeSnapshot) {
         val map = cache.getOrPut(repo) { HashMap() }
         map[snapshot.range] = snapshot
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -612,7 +612,6 @@ fun HomeScreen(
             }
     }
 }
-
 /**
  * 首页「最近活动」专用事件卡（仅首页使用；记录页时间线仍用 EventCard，不受影响）。
  * 第 2 批第 3 项调整：
@@ -715,7 +714,7 @@ private fun HomeRecentCard(
         }
             // 合并卡片展开明细：逐条完整副标题 + 右侧 HH:mm:ss，每条可点进事件详情（同列表项内，不跳页）
             if (expanded && detailRows.isNotEmpty()) {
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                InsetDivider()
                 detailRows.forEach { r ->
                     val detail = when (r.type) {
                         "network" -> if (r.detail.startsWith("${r.op?.uppercase()} · ")) r.detail
@@ -746,9 +745,7 @@ private fun HomeRecentCard(
         }
     }
 }
-
 // ---------- 应用列表 ----------
-
 @Composable
 fun AppsScreen(
     range: Range,
@@ -1009,7 +1006,7 @@ fun AppsScreen(
                         val rows = grouped[src] ?: return@forEach
                         if (!firstGroup) {
                             item(key = "div-hdr-$src") {
-                                HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                                InsetDivider()
                             }
                         }
                         firstGroup = false
@@ -1023,7 +1020,7 @@ fun AppsScreen(
                         rows.forEachIndexed { i, a ->
                             if (i > 0) {
                                 item(key = "div-${a.pkg}") {
-                                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                                    InsetDivider()
                                 }
                             }
                             item(key = a.pkg) {
@@ -1053,7 +1050,6 @@ fun AppsScreen(
         )
     }
 }
-
 /** 排序项显示名。 */
 private object AppsSnapshotCache {
     private var key: String = ""
@@ -1061,13 +1057,11 @@ private object AppsSnapshotCache {
     @Synchronized fun get(k: String): Pair<List<AppRow>, List<AppRow>>? = if (key == k) data else null
     @Synchronized fun put(k: String, v: Pair<List<AppRow>, List<AppRow>>) { key = k; data = v }
 }
-
 private fun sortLabel(s: AppSort): String = when (s) {
     AppSort.USAGE -> "使用时长"
     AppSort.RISK -> "风险分"
     AppSort.NAME -> "名称"
 }
-
 /** 来源统计固定 6 项（应用商店/自行安装/系统预装/系统组件/系统模块/来源未知；六格之和 == 共 N 个应用）。 */
 private val SOURCE_STATS_ORDER: List<AppSource> = listOf(
     AppSource.APP_STORE,
@@ -1077,7 +1071,6 @@ private val SOURCE_STATS_ORDER: List<AppSource> = listOf(
     AppSource.SYSTEM_MODULE,
     AppSource.OTHER,
 )
-
 /** 来源小色点配色（复用主题变量，不写死色值）。 */
 @Composable
 private fun sourceColor(src: AppSource): Color = when (src) {
@@ -1088,7 +1081,6 @@ private fun sourceColor(src: AppSource): Color = when (src) {
     AppSource.SYSTEM_MODULE -> EventAbnormalStrip
     AppSource.OTHER -> TextFaint
 }
-
 /** 4A-1 返工：应用列表项（图标 + 两行文字 + 箭头；无右侧来源胶囊与多余摘要；整行热区 ≥44dp）。 */
 @Composable
 private fun AppListRow(
@@ -1129,7 +1121,6 @@ private fun AppListRow(
         Chevron()
     }
 }
-
 @Composable
 fun FilterChip(text: String, selected: Boolean, onToggle: () -> Unit) {
     Row(
@@ -1148,9 +1139,7 @@ fun FilterChip(text: String, selected: Boolean, onToggle: () -> Unit) {
         )
     }
 }
-
 // ---------- 记录 ----------
-
 /** v2.3.0：时间线事件内存缓存（返回记录页立即显示旧数据，配合滚动位置恢复）。
  * v2.5.0：同时缓存已合并好的小时桶（后台线程完成）、应用/分类聚合与流量，切回记录页首帧直接渲染，不重新计算。 */
 private object RecordsEventCache {
@@ -1160,7 +1149,6 @@ private object RecordsEventCache {
     val catRows = HashMap<String, List<CatViewRow>>()
     val traffic = HashMap<String, TrafficSummary>()
 }
-
 @Composable
 fun RecordsScreen(
     range: Range,
@@ -1195,7 +1183,6 @@ fun RecordsScreen(
     var traffic by remember { mutableStateOf<TrafficSummary?>(RecordsEventCache.traffic[range.name]) }
     var appShown by remember { mutableStateOf(20) }
     var tick by remember { mutableStateOf(0) }
-
     // 返回前台立即刷新（从二级页/应用详情返回时即时取数，不等 ticker）
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1205,7 +1192,6 @@ fun RecordsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
     // 切范围/筛选/模式：重置“查看更多”分页计数与总数（不随 ON_RESUME 的 tick 重置）
     LaunchedEffect(range, fgMode, advanced) {
         appShown = 20
@@ -1242,7 +1228,6 @@ fun RecordsScreen(
         total = withContext(Dispatchers.IO) { repo.eventLogCount(null, fromMs, System.currentTimeMillis(), fgFilter) }
         totalLoaded = true
     }
-
     // 时间线全量读取当前范围记录：小时桶计数与顶部总数一致，不再固定 500 条截断；
     // 刷新期间保留旧列表；合并与分桶全部在后台线程完成并缓存，切回记录页不再在主线程重算。
     LaunchedEffect(range, fgMode, advanced, tick) {
@@ -1271,7 +1256,6 @@ fun RecordsScreen(
             loadingEvents = false
         }
     }
-
     // 流量视图：系统 NetworkStats 按应用汇总上传/下载 + 本地连接地址数；保留缓存静默刷新
     LaunchedEffect(range, tick, view) {
         if (view != "TRAFFIC") return@LaunchedEffect
@@ -1281,7 +1265,6 @@ fun RecordsScreen(
             RecordsEventCache.traffic[range.name] = loaded
         }
     }
-
     // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）；保留缓存静默刷新
     LaunchedEffect(range, fgMode, tick, view, advanced) {
         if (view != "APPS") return@LaunchedEffect
@@ -1315,7 +1298,6 @@ fun RecordsScreen(
         RecordsEventCache.appRows[cacheKey] = computed
         appLoaded = true
     }
-
     // 分类视图：权限事件按行为大类聚合；保留缓存静默刷新
     LaunchedEffect(range, fgMode, tick, view, advanced) {
         if (view != "CATEGORIES") return@LaunchedEffect
@@ -1336,10 +1318,8 @@ fun RecordsScreen(
         RecordsEventCache.catRows[cacheKey] = computed
         catLoaded = true
     }
-
     var timelineExpandedHour by rememberSaveable(range, fgMode) { mutableStateOf<String?>(null) }
     val emptyScope = when (fgMode) { 1 -> "前台"; 2 -> "后台"; else -> "" }
-
     Column(Modifier.fillMaxSize()) {
         Spacer(Modifier.height(10.dp))
         // 底部一级页统一为大标题 + 右侧灰字统计，无返回箭头；子页面仍保留返回箭头
@@ -1445,7 +1425,6 @@ fun RecordsScreen(
         }
     }
 }
-
 /** 应用视图行数据（4B：记录页按 pkg 聚合权限事件）。 */
 internal data class AppViewRow(
     val pkg: String,
@@ -1456,7 +1435,6 @@ internal data class AppViewRow(
     val topCount: Int,
     val catSummary: List<String>,
 )
-
 /** 分类视图行数据（4B：记录页按行为大类聚合权限事件）。 */
 internal data class CatViewRow(
     val cat: String,
@@ -1465,7 +1443,6 @@ internal data class CatViewRow(
     val bg: Int,
     val lastTs: Long,
 )
-
 /** 记录页分类视图聚合：固定输出 24 类；有记录的按总次数降序在前，0 次按固定分类顺序排后。 */
 internal fun buildCategoryViewRows(rows: List<EventLogRow>): List<CatViewRow> {
     val grouped = rows.groupBy { behaviorCategory(it.op ?: "其他") }
@@ -1486,7 +1463,6 @@ internal fun buildCategoryViewRows(rows: List<EventLogRow>): List<CatViewRow> {
     }
     return active + emptyCats
 }
-
 /** 2C 时间线卡片流的合并组与小时桶状态（宿主需为 @Composable）。 */
 @Composable
 internal fun rememberRecordFlowState(events: List<EventLogRow>): RecordFlowState {
@@ -1503,12 +1479,10 @@ internal fun rememberRecordFlowState(events: List<EventLogRow>): RecordFlowState
     }
     return RecordFlowState(buckets)
 }
-
 /** 时间线卡片流的状态载体。 */
 internal class RecordFlowState(
     val buckets: List<Pair<String, List<EventGroupRow>>>,
 )
-
 /** 2C 时间线卡片流的 LazyList 内容（小时折叠 + 加载更多 + 空态），供记录页/单应用/单分类共用，行为与 2C 完全一致。 */
 internal fun LazyListScope.timelineFlowItems(
     state: RecordFlowState,
@@ -1560,7 +1534,6 @@ internal fun LazyListScope.timelineFlowItems(
         item { Spacer(Modifier.height(24.dp)) }
     }
 }
-
 /** 记录页/单应用/单分类共用的 2C 时间线卡片流包装（行为与 2C 完全一致）。 */
 @Composable
 internal fun RecordsTimelineFlow(
@@ -1588,7 +1561,6 @@ internal fun RecordsTimelineFlow(
         timelineFlowItems(flow, expandedHour, onExpandedHourChange, hasMore, loadingMore, emptyText, onLoadMore, onOpenEvent)
     }
 }
-
 /** 流量视图：系统 NetworkStats 汇总上传/下载 + 本地联网记录的去重地址数；不可用时明确说明原因。 */
 @Composable
 internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) -> Unit = {}, stateKey: String = "Screens.RecordsTrafficView.1", range: Range = Range.TODAY) {
@@ -1672,34 +1644,41 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
                         )
                         Spacer(Modifier.height(6.dp))
                         if (traffic.trend.isEmpty()) {
-                            Text("系统未返回带时间戳的流量桶，无法按小时/天拆分趋势。", fontSize = 11.sp, color = TextFaint)
+                            Text("该时间范围暂无流量记录。", fontSize = 11.sp, color = TextFaint)
                         } else {
-                            val maxV = traffic.trend.maxOfOrNull { it.rxBytes + it.txBytes }?.coerceAtLeast(1L) ?: 1L
-                            val shown = traffic.trend.takeLast(24)
+                            val shown = traffic.trend
+                            val maxV = shown.maxOfOrNull { it.rxBytes + it.txBytes }?.coerceAtLeast(1L) ?: 1L
+                            Text(
+                                "峰值 ${formatTrafficBytes(maxV)}",
+                                fontSize = 10.sp, color = TextFaint,
+                                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End,
+                            )
+                            Spacer(Modifier.height(2.dp))
                             Row(
                                 Modifier.fillMaxWidth().height(100.dp),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.Bottom,
                             ) {
                                 shown.forEach { p ->
-                                    val frac = ((p.rxBytes + p.txBytes).toFloat() / maxV).coerceIn(0.02f, 1f)
-                                    Column(
-                                        Modifier.weight(1f).fillMaxHeight(),
-                                        verticalArrangement = Arrangement.Bottom,
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        Box(
-                                            Modifier.fillMaxWidth(0.72f).fillMaxHeight(frac)
-                                                .background(Primary, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                        )
+                                    val total = p.rxBytes + p.txBytes
+                                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
+                                        val barW = (maxWidth * 0.72f).coerceAtMost(18.dp)
+                                        if (total > 0L) {
+                                            val frac = (total.toFloat() / maxV).coerceIn(0.03f, 1f)
+                                            Box(
+                                                Modifier.width(barW).fillMaxHeight(frac)
+                                                    .background(Primary, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                            )
+                                        }
                                     }
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
+                            val ticks = trafficAxisTickIndices(shown.size)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(shown.firstOrNull()?.label ?: "", fontSize = 10.sp, color = TextFaint)
-                                Text("峰值 ${formatTrafficBytes(maxV)}", fontSize = 10.sp, color = TextFaint)
-                                Text(shown.lastOrNull()?.label ?: "", fontSize = 10.sp, color = TextFaint)
+                                ticks.forEach { idx ->
+                                    Text(shown.getOrNull(idx)?.label ?: "", fontSize = 9.sp, color = TextFaint)
+                                }
                             }
                         }
                     }
@@ -1740,7 +1719,6 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
         }
     }
 }
-
 @Composable
 private fun TrafficRowItem(row: AppTrafficRow, sortMode: Int, onClick: () -> Unit) {
     // v2.3.0：卡片按当前排序项只显示对应指标，不夹带其他指标
@@ -1775,7 +1753,6 @@ private fun TrafficRowItem(row: AppTrafficRow, sortMode: Int, onClick: () -> Uni
         }
     }
 }
-
 internal fun formatTrafficBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
     val units = arrayOf("KB", "MB", "GB", "TB")
@@ -1788,7 +1765,6 @@ internal fun formatTrafficBytes(bytes: Long): String {
     return if (value >= 100.0) String.format(java.util.Locale.US, "%.0f %s", value, units[idx])
     else String.format(java.util.Locale.US, "%.1f %s", value, units[idx])
 }
-
 /** 4B 记录页应用视图：按 pkg 聚合权限事件（Top 20 + 查看更多）。 */
 @Composable
 internal fun RecordsAppView(
@@ -1830,7 +1806,6 @@ internal fun RecordsAppView(
         }
     }
 }
-
 /** 4B 记录页应用视图行：序号 / 图标 / 名称 / 权限摘要 / 总次数 / 进度条 / 后台次数 / Top 事件 / 箭头。 */
 @Composable
 private fun AppViewRowItem(rank: Int, row: AppViewRow, maxTotal: Int, onOpenApp: (String) -> Unit) {
@@ -1873,7 +1848,6 @@ private fun AppViewRowItem(rank: Int, row: AppViewRow, maxTotal: Int, onOpenApp:
         }
     }
 }
-
 /** 4B 记录页分类视图：按 categoryOpsShort 行为大类聚合权限事件。 */
 @Composable
 internal fun RecordsCategoriesView(
@@ -1907,7 +1881,6 @@ internal fun RecordsCategoriesView(
         }
     }
 }
-
 /** 4B 记录页分类视图行：主题色首字图标 / 分类名 / 覆盖应用数 / 总次数 / 进度条 / 后台次数 / 最近时间 / 箭头。 */
 @Composable
 private fun CatViewRowItem(row: CatViewRow, maxTotal: Int, onOpenCategory: (String) -> Unit) {
@@ -1958,7 +1931,6 @@ private fun CatViewRowItem(row: CatViewRow, maxTotal: Int, onOpenCategory: (Stri
         }
     }
 }
-
 /** 分类图标：浅主题色圆角底 + 蓝色单色类别图标（不硬编码色值）。 */
 @Composable
 private fun CatCharIcon(cat: String) {
@@ -1972,7 +1944,6 @@ private fun CatCharIcon(cat: String) {
         CategoryIcon(cat, Modifier.size(22.dp), Primary)
     }
 }
-
 private fun eventClick(
     g: EventGroupRow,
     onOpenEvent: (type: String, pkg: String, opKey: String, ts: Long) -> Unit,
@@ -1987,7 +1958,6 @@ private fun eventClick(
             )
         }
     }
-
 /** 记录页小时折叠摘要条：时段 / 记录数 / 主要应用事件摘要；展开只影响当前时段。 */
 @Composable
 private fun HourSummaryRow(
@@ -2019,7 +1989,6 @@ private fun HourSummaryRow(
         }
     }
 }
-
 @Composable
 fun FgBgBadge(foreground: Boolean) {
     val (bg, fg, txt) = if (foreground) {
@@ -2036,9 +2005,7 @@ fun FgBgBadge(foreground: Boolean) {
         Text(txt, fontSize = 11.sp, color = fg, fontWeight = FontWeight.Bold)
     }
 }
-
 // ---------- 设置 ----------
-
 @Composable
 fun SettingsScreen(
     repo: UsageRepository,
@@ -2266,8 +2233,7 @@ fun SettingsScreen(
                     label = "语言",
                     secondLine = when (language) {
                         "zh" -> "简体中文"
-                        "en" -> "English"
-                        else -> "跟随系统"
+                        else -> "跟随系统（简体中文）"
                     },
                     onClick = onLanguage,
                 )
@@ -2286,7 +2252,7 @@ fun SettingsScreen(
             Column {
                 Text("关于", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
                     modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
-                SettingsSectionRow(label = "风险分怎么算", secondLine = "查看完整加分规则", onClick = onRules)
+                SettingsSectionRow(label = "风险分计算规则", secondLine = "查看完整加分规则", onClick = onRules)
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "关于本应用",
@@ -2310,23 +2276,13 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp))
     }
-
 }
-
 /** 设置分组内分隔线：与组标题/行文字左缘对齐，左右各留 16dp。 */
 @Composable
 private fun SettingsDivider() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .height(1.dp)
-            .background(Line)
-    )
+    InsetDivider()
 }
-
 // ---------- 无线调试配对 ----------
-
 @Composable
 fun PairingScreen(
     monitor: MonitorManager,
@@ -2343,14 +2299,12 @@ fun PairingScreen(
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* 授权结果在用户下一次点击「开始配对」时生效 */ }
-
     val inFlow = state == PairingState.DISCOVERING || state == PairingState.AWAITING_CODE || state == PairingState.PAIRING
     val connectionFailed = failure in setOf(
         AirPairingFailure.LOCAL_ADB_CONNECTION_FAILED, AirPairingFailure.ADB_CONNECTION_FAILED,
         AirPairingFailure.ADB_ENDPOINT_UNREACHABLE, AirPairingFailure.WIRELESS_DEBUGGING_OFF,
         AirPairingFailure.WIFI_UNAVAILABLE
     )
-
     // 自动配对：应用在后台排队提交，规避 MIUI 切页杀配对会话。
     LaunchedEffect(state, code, failure, trust) {
         if (code.length == 6 && trust != PairingTrustState.PAIRED) {
@@ -2368,7 +2322,6 @@ fun PairingScreen(
             }
         }
     }
-
     fun openDeveloperOptions() {
         runCatching {
             val highlight = "toggle_adb_wireless"
@@ -2381,7 +2334,6 @@ fun PairingScreen(
             )
         }
     }
-
     fun startNotificationPairing() {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -2396,7 +2348,6 @@ fun PairingScreen(
             openDeveloperOptions()
         }
     }
-
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -2449,7 +2400,7 @@ fun PairingScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 // 手动输入入口（备用）：与自动提交互补
-                OutlinedTextField(
+                OutlinedTextField(colors = appTextFieldColors(),
                     value = code,
                     onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) code = it },
                     label = { Text("配对码（备用）") },
@@ -2481,12 +2432,10 @@ fun PairingScreen(
                 onClick = { monitor.cancelPairing() },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("取消配对", fontSize = 15.sp) }
-
             connectionFailed && trust != PairingTrustState.PAIRED -> Button(
                 onClick = { monitor.retryWirelessConnection() },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("重试连接", fontSize = 15.sp) }
-
             trust == PairingTrustState.PAIRED -> {
                 Button(
                     onClick = onBack,
@@ -2498,7 +2447,6 @@ fun PairingScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("解除配对", fontSize = 14.sp, color = PrimaryDark) }
             }
-
             else -> Button(
                 onClick = { startNotificationPairing() },
                 modifier = Modifier.fillMaxWidth()
@@ -2506,7 +2454,6 @@ fun PairingScreen(
         }
         Spacer(Modifier.height(24.dp))
     }
-
     if (confirmUnpair) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmUnpair = false },
@@ -2526,9 +2473,7 @@ fun PairingScreen(
         )
     }
 }
-
 // ---------- 主页辅助（v1.5.1） ----------
-
 /** 监控状态条：有数据=运行中（绿点+上次同步），无数据=未运行（灰点，点击去设置）。 */
 @Composable
 private fun HomeStatusBar(
@@ -2677,14 +2622,12 @@ private fun HomeStatusBar(
         )
     }
 }
-
 private fun methodLabel(m: MonitorManager.Method?): String = when (m) {
     MonitorManager.Method.ROOT -> "Root"
     MonitorManager.Method.WIRELESS -> "无线调试"
     MonitorManager.Method.SHIZUKU -> "Shizuku"
     else -> "未选择"
 }
-
 /** 主页三数据小统计（应用 / 权限调用 / 风险应用）。 */
 @Composable
 private fun MiniStat(
@@ -2706,14 +2649,12 @@ private fun MiniStat(
         }
     }
 }
-
 @Composable
 private fun plugShort(charging: Boolean?): String = when (charging) {
     true -> "充电中"
     false -> "未充电"
     else -> "读取中…"
 }
-
 private fun plugTypeName(plugType: Int?): String = when (plugType) {
     1 -> "交流"
     2 -> "USB"
@@ -2721,4 +2662,3 @@ private fun plugTypeName(plugType: Int?): String = when (plugType) {
     8 -> "底座"
     else -> "充电"
 }
-

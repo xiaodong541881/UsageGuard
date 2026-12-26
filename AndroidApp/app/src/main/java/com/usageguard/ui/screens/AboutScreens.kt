@@ -2,6 +2,7 @@
 // 更新日志数据源：ChangelogData（从 releases/ 各版本 CHANGELOG.md 打包，离线读取）。
 package com.usageguard.ui.screens
 
+import com.usageguard.ui.common.AppSwitch
 import androidx.compose.foundation.clickable
 import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
-import com.usageguard.ui.common.Text
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -99,7 +100,6 @@ fun AboutScreen(
             Text("开发者：董胖不胖", fontSize = 12.sp, color = TextFaint)
         }
         Spacer(Modifier.height(16.dp))
-
         // 检查更新 / 自动检查更新
         Card(Modifier.fillMaxWidth()) {
             Column {
@@ -124,7 +124,7 @@ fun AboutScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("自动检查更新", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                    Switch(
+                    AppSwitch(
                         checked = updateState.autoCheck,
                         onCheckedChange = onAutoCheckChange,
                     )
@@ -132,7 +132,6 @@ fun AboutScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
-
         // 功能与项目入口
         Card(Modifier.fillMaxWidth()) {
             Column {
@@ -148,20 +147,6 @@ fun AboutScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
-
-        // 软件简介
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("软件简介", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "用量管家是一款本地优先的使用统计、权限与隐私监控、应用管理和电池统计工具，所有监控数据都只保存在本机。",
-                    fontSize = 13.sp, color = TextSub
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
         // 隐私承诺
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
@@ -176,7 +161,6 @@ fun AboutScreen(
         Spacer(Modifier.height(24.dp))
     }
 }
-
 @Composable
 private fun AboutLinkRow(
     label: String,
@@ -198,7 +182,6 @@ private fun AboutLinkRow(
         Chevron()
     }
 }
-
 /** 功能介绍独立页（静态详细说明）。 */
 @Composable
 fun FeaturesScreen(onBack: () -> Unit) {
@@ -210,7 +193,13 @@ fun FeaturesScreen(onBack: () -> Unit) {
             }
             Text("功能介绍", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "用量管家（UsageGuard）是一款本地优先的安卓使用统计、权限与隐私监控、应用管理和电池统计工具：支持屏幕与后台使用时长、应用分类、权限调用与网络连接记录、风险提醒、电池与耗电诊断、待机监测，以及流量、通知统计和本地数据导出。所有监控数据只保存在本机，不上传隐私。",
+            fontSize = 13.sp, color = TextSub, lineHeight = 20.sp,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Spacer(Modifier.height(12.dp))
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 FeatureBlock(
@@ -258,7 +247,6 @@ fun FeaturesScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(24.dp))
     }
 }
-
 @Composable
 private fun FeatureBlock(title: String, lines: List<String>) {
     Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
@@ -270,7 +258,6 @@ private fun FeatureBlock(title: String, lines: List<String>) {
         }
     }
 }
-
 /** 更新日志列表页（从新到旧，行间细分割线，整行可点击进入详情）。 */
 @Composable
 fun ChangelogListScreen(
@@ -317,7 +304,6 @@ fun ChangelogListScreen(
         Spacer(Modifier.height(24.dp))
     }
 }
-
 /** 更新日志详情页（独立二级页：返回 + 标题 + 日期 + 该版本 CHANGELOG 正文）。 */
 @Composable
 fun ChangelogDetailScreen(
@@ -352,7 +338,6 @@ fun ChangelogDetailScreen(
         Spacer(Modifier.height(24.dp))
     }
 }
-
 /** 按行渲染 CHANGELOG 正文（## 分段标题加粗；**加粗**标记去掉；列表行原样展示，不编造）。 */
 @Composable
 private fun ChangelogBody(body: String) {

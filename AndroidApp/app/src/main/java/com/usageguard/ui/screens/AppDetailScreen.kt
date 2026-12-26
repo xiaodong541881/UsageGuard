@@ -1,5 +1,9 @@
 package com.usageguard.ui.screens
 
+import androidx.compose.material3.Text
+
+import com.usageguard.ui.common.appTextFieldColors
+import com.usageguard.ui.common.AppSwitch
 import android.content.Intent
 import com.usageguard.ui.common.rememberPersistentScrollState
 import android.net.Uri
@@ -33,7 +37,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
@@ -116,7 +119,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // ---------- 4A-2：统一应用详情页（替代原 DetailScreen 与 usage/app/{pkg}） ----------
-
 /** 轻量束：概览/趋势/按小时/明细/使用限制（先渲染页面框架用）。 */
 private data class AppDetailBundle(
     val d: com.usageguard.data.repo.AppDetail?,
@@ -128,13 +130,11 @@ private data class AppDetailBundle(
     val hourlyBg: IntArray,
     val limit: UsageLimitConfig,
 )
-
 /** 重束：画像/运行时（异步到达后填充对应区块；停用/启用后经 mgmtTick 快速重查）。 */
 private data class AppDetailHeavy(
     val profile: AppProfileRow?,
     val runtime: AppRuntimeInfo?,
 )
-
 /** 电池束：当日耗电 + 近 7 天（独立异步，不拖累画像/徽章/管理卡）。 */
 private data class AppDetailBattery(
     val batteryDays: List<BatteryAppDayRow>,
@@ -142,7 +142,6 @@ private data class AppDetailBattery(
     /** true=能读到系统 batterystats；false=通道不可用/解析失败。 */
     val channelAvailable: Boolean,
 )
-
 /** 上一期窗口 [startMs, endMs)（TODAY→昨日；WEEK→上周一~本周一；MONTH→上月；ALL 无上一期）。 */
 private fun prevWindow(range: Range, now: Instant, zone: ZoneId): Pair<Long, Long>? {
     val today = LocalDate.now(zone)
@@ -162,14 +161,11 @@ private fun prevWindow(range: Range, now: Instant, zone: ZoneId): Pair<Long, Lon
         Range.ALL -> null
     }
 }
-
 private fun dateStrOf(ms: Long, zone: ZoneId): String =
     Instant.ofEpochMilli(ms).atZone(zone).toLocalDate().toString()
-
 /** 来源标签：与列表/画像共用同一套分类器结果，识别不了统一显示「来源未知」。 */
 private fun sourceLabelOf(p: AppProfileRow?): String =
     p?.source?.label ?: "来源未知"
-
 @Composable
 fun AppDetailScreen(
     pkg: String,
@@ -199,7 +195,6 @@ fun AppDetailScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val zone = remember { ZoneId.systemDefault() }
-
     // 返回前台立即刷新（二级页/管理操作后回到本页即时取数，不等 3 秒 ticker）
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -209,7 +204,6 @@ fun AppDetailScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-
     val bundle by produceState<AppDetailBundle?>(null, pkg, range, refreshKey, tick) {
         val now = Instant.now()
         val z = ZoneId.systemDefault()
@@ -275,7 +269,6 @@ fun AppDetailScreen(
     var showCategorySheet by remember { mutableStateOf(false) }
     var onlineBusy by remember { mutableStateOf(false) }
     var onlineMsg by remember { mutableStateOf<String?>(null) }
-
     // 标签筛选区数据
     var tab by rememberSaveable { mutableStateOf("TIMELINE") }
     var bgOnly by remember { mutableStateOf(false) }
@@ -318,7 +311,6 @@ fun AppDetailScreen(
                 .sortedByDescending { it.count }
         }
     }
-
     // 使用限制弹窗
     var showLimitDialog by remember { mutableStateOf(false) }
     var dailyStr by rememberSaveable { mutableStateOf("") }
@@ -327,9 +319,7 @@ fun AppDetailScreen(
     // 保存/切换开关后立即以本地配置为准刷新卡片，并触发 tick 重读，避免沿用旧 bundle 丢设置
     var limitOverride by remember(pkg) { mutableStateOf<UsageLimitConfig?>(null) }
     val curLimit = limitOverride ?: bundle?.limit ?: UsageLimitConfig()
-
     // 应用管理刷新
-
     Column(Modifier.fillMaxSize()) {
         // 顶栏：返回 + 图标 + 两行文字（完整应用名 + 可复制包名）；来源/风险/状态移到下方独立小标签行，不挤在应用名右侧
         val b = bundle
@@ -400,7 +390,6 @@ fun AppDetailScreen(
             }
             Spacer(Modifier.height(4.dp))
         }
-
         val bd = bundle
         Column(
             Modifier
@@ -494,7 +483,7 @@ fun AppDetailScreen(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Switch(
+                        AppSwitch(
                             checked = inExcl,
                             onCheckedChange = null,
                             enabled = whitelistEnabled
@@ -565,7 +554,6 @@ fun AppDetailScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-
                 // 趋势 + 按小时分布（仅今日显示按小时柱状图，气泡格式与第 2 批统一）
                 val trendState by produceState<List<TrendPoint>>(emptyList(), pkg, trendRange, tick) {
                     value = repo.detail(pkg, trendRange, Instant.now())?.trend ?: emptyList()
@@ -688,7 +676,6 @@ fun AppDetailScreen(
                         }
                     }
                 }
-
                 // 标签筛选区：时间线 / 联网 / 分类 + 全部/后台
                 Spacer(Modifier.height(12.dp))
                 Card(Modifier.fillMaxWidth()) {
@@ -777,7 +764,6 @@ fun AppDetailScreen(
                         }
                     }
                 }
-
                 // 使用限制（沿用第二批：本地 SharedPreferences，不执行拦截）
                 Spacer(Modifier.height(12.dp))
                 UsageLimitCard(
@@ -797,7 +783,6 @@ fun AppDetailScreen(
                         showLimitDialog = true
                     }
                 )
-
                 // 耗电区块（第 3 批同源口径：当日估算（系统累计）+ 近 7 天 + 较平均；未知显示「未知」）
                 BatterySection(
                     battery = battery,
@@ -805,7 +790,6 @@ fun AppDetailScreen(
                     zone = zone,
                     onOpenBatteryApp = { onOpenBatteryApp(pkg) }
                 )
-
                 // 风险分趋势 + 明细账单（保留页尾）
                 val riskTrend by produceState<List<RiskTrendPoint>>(emptyList(), pkg, tick) {
                     value = repo.riskTrend(pkg)
@@ -910,7 +894,6 @@ fun AppDetailScreen(
             }
         }
     }
-
     // 使用限制编辑弹窗
     if (showLimitDialog) {
         AlertDialog(
@@ -920,11 +903,11 @@ fun AppDetailScreen(
                 Column {
                     Text("留空表示不设置该项；超过设定时长后会发送通知提醒，不会强制拦截应用。", fontSize = 12.sp, color = TextFaint)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = dailyStr, onValueChange = { dailyStr = it }, label = { Text("每日可用时长（分钟）") }, singleLine = true)
+                    OutlinedTextField(colors = appTextFieldColors(),value = dailyStr, onValueChange = { dailyStr = it }, label = { Text("每日可用时长（分钟）") }, singleLine = true)
                     Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(value = workdayStr, onValueChange = { workdayStr = it }, label = { Text("工作日可用时长（分钟）") }, singleLine = true)
+                    OutlinedTextField(colors = appTextFieldColors(),value = workdayStr, onValueChange = { workdayStr = it }, label = { Text("工作日可用时长（分钟）") }, singleLine = true)
                     Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(value = holidayStr, onValueChange = { holidayStr = it }, label = { Text("节假日可用时长（分钟）") }, singleLine = true)
+                    OutlinedTextField(colors = appTextFieldColors(),value = holidayStr, onValueChange = { holidayStr = it }, label = { Text("节假日可用时长（分钟）") }, singleLine = true)
                 }
             },
             confirmButton = {
@@ -960,11 +943,8 @@ fun AppDetailScreen(
         )
     }
 }
-
 // ---------- 私有组件 ----------
-
 private data class CatStatRow(val cat: String, val count: Int, val bgCount: Int)
-
 /** 基础模式应用详情的高级采集说明卡（禁用态：不提供点击入口）。 */
 @Composable
 private fun AppDetailAdvancedGuideCard() {
@@ -981,7 +961,6 @@ private fun AppDetailAdvancedGuideCard() {
         }
     }
 }
-
 @Composable
 private fun DetailFeatureRow(
     title: String,
@@ -1006,7 +985,6 @@ private fun DetailFeatureRow(
         Chevron()
     }
 }
-
 @Composable
 private fun DetailBadge(text: String, bg: Color, fg: Color) {
     Text(
@@ -1020,7 +998,6 @@ private fun DetailBadge(text: String, bg: Color, fg: Color) {
             .padding(horizontal = 9.dp, vertical = 5.dp)
     )
 }
-
 /** 时间线卡片流（2C 统一卡片流；按小时桶折叠，组标题含条数，展开后 EventCard 逐条，点击进独立事件详情页）。 */
 @Composable
 private fun TimelineFlow(
@@ -1061,7 +1038,6 @@ private fun TimelineFlow(
         }
     }
 }
-
 @Composable
 private fun OverviewStat(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier) {
@@ -1070,7 +1046,6 @@ private fun OverviewStat(label: String, value: String, modifier: Modifier = Modi
         Text(value, style = tnum(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain)))
     }
 }
-
 /** 使用限制卡（沿用第二批 UI：开关 + 每日/工作日/节假日三行 + 编辑弹窗）。 */
 @Composable
 private fun UsageLimitCard(limit: UsageLimitConfig, onToggle: (Boolean) -> Unit, onEdit: () -> Unit) {
@@ -1078,7 +1053,7 @@ private fun UsageLimitCard(limit: UsageLimitConfig, onToggle: (Boolean) -> Unit,
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("应用使用限制", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub, modifier = Modifier.weight(1f))
-                Switch(checked = limit.enabled, onCheckedChange = onToggle)
+                AppSwitch(checked = limit.enabled, onCheckedChange = onToggle)
             }
             Spacer(Modifier.height(4.dp))
             Text("超过设定时长后发送通知提醒（只提醒，不会强制拦截应用）；周末按节假日规则计算。", fontSize = 12.sp, color = TextFaint)
@@ -1089,7 +1064,6 @@ private fun UsageLimitCard(limit: UsageLimitConfig, onToggle: (Boolean) -> Unit,
         }
     }
 }
-
 @Composable
 private fun LimitRow(label: String, value: String, onClick: () -> Unit) {
     Row(
@@ -1107,7 +1081,6 @@ private fun LimitRow(label: String, value: String, onClick: () -> Unit) {
         Chevron()
     }
 }
-
 /** 应用管理卡（进入详情页立即固定渲染骨架，异步数据原位填充；操作按钮严格三个：强行停止 / 停用 / 卸载）。 */
 @Composable
 private fun AppManageCard(
@@ -1222,7 +1195,6 @@ private fun AppManageCard(
         }
     }
 }
-
 /** 耗电区块：当日估算（系统累计） + 近 7 天柱状图 + 较平均 + 查看电池详情。 */
 @Composable
 private fun BatterySection(
@@ -1290,14 +1262,12 @@ private fun BatterySection(
         }
     }
 }
-
 private fun fmtBytes(b: Long): String = when {
     b >= 1L shl 30 -> String.format("%.1f GB", b.toDouble() / (1L shl 30))
     b >= 1L shl 20 -> String.format("%.1f MB", b.toDouble() / (1L shl 20))
     b >= 1L shl 10 -> String.format("%.1f KB", b.toDouble() / (1L shl 10))
     else -> "$b B"
 }
-
 private fun manageActionLabel(action: String): String = when (action) {
     "disable" -> "停用"
     "enable" -> "启用"

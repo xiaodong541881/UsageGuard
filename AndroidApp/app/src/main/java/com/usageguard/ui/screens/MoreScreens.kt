@@ -1,5 +1,9 @@
 package com.usageguard.ui.screens
 
+import androidx.compose.material3.Text
+
+import com.usageguard.ui.common.appTextFieldColors
+import com.usageguard.ui.common.AppSwitch
 import android.Manifest
 import com.usageguard.ui.common.rememberPersistentLazyListState
 import com.usageguard.ui.common.rememberPersistentScrollState
@@ -51,7 +55,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -142,10 +145,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val DENIED_MODES = setOf("ignore", "deny", "errored")
-
-
 // ---------- 风险分说明 ----------
-
 @Composable
 fun RulesScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
@@ -156,7 +156,7 @@ fun RulesScreen(onBack: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
-            Text("风险分怎么算", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextMain)
+            Text("风险分计算规则", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextMain)
         }
         Column(
             Modifier
@@ -224,7 +224,6 @@ fun RulesScreen(onBack: () -> Unit) {
         }
     }
 }
-
 @Composable
 private fun RuleLine(title: String, vararg detail: String) {
     Column(Modifier.padding(vertical = 7.dp)) {
@@ -234,7 +233,6 @@ private fun RuleLine(title: String, vararg detail: String) {
         }
     }
 }
-
 /** 第一步到第 N 步：圆点 + 标题 + 描述；完成打勾，当前步高亮，点击展开详情。 */
 @Composable
 internal fun FirstRunStep(
@@ -297,13 +295,11 @@ internal fun FirstRunStep(
         }
     }
 }
-
 internal fun isDeveloperOptionsEnabled(context: Context): Boolean = try {
     Settings.Global.getInt(context.contentResolver, "development_settings_enabled", 0) == 1
 } catch (_: Exception) {
     false
 }
-
 /** 打开开发者选项，并尝试把「无线调试」开关高亮（MIUI 可能忽略高亮参数，至少能到达该页）。 */
 internal fun openWirelessDebugging(context: Context) {
     runCatching {
@@ -318,7 +314,6 @@ internal fun openWirelessDebugging(context: Context) {
         )
     }
 }
-
 internal fun openAboutPhone(context: Context) {
     runCatching {
         context.startActivity(
@@ -327,7 +322,6 @@ internal fun openAboutPhone(context: Context) {
         )
     }
 }
-
 internal fun openAppSettings(context: Context) {
     runCatching {
         context.startActivity(
@@ -338,7 +332,6 @@ internal fun openAppSettings(context: Context) {
         )
     }
 }
-
 /** 尝试打开已安装的 Root 管理器（KernelSU/SukiSU/Magisk/MMRL）；未找到时提示用户手动前往。
  *  复测问题二-1：授权被拒/无响应后给出一条可操作路径，而不是只停留在文案。 */
 internal fun openRootManager(context: Context) {
@@ -367,15 +360,12 @@ internal fun openRootManager(context: Context) {
         ).show()
     }
 }
-
 internal fun copyPairingDiagnostics(context: Context, monitor: MonitorManager) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     cm?.setPrimaryClip(ClipData.newPlainText("pairing-diagnostics", monitor.pairingDiagnostics()))
     Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
 }
-
 // ---------- 权限管理 ----------
-
 @Composable
 fun PermissionsScreen(
     repo: UsageRepository,
@@ -445,9 +435,7 @@ fun PermissionsScreen(
         }
     }
 }
-
 // ---------- 隐私仪表盘 ----------
-
 /** 按行为类别总览今日权限访问与被禁情况，支持单应用开关与全部恢复（经探针 Binder，需监控运行）。 */
 @Composable
 fun PrivacyScreen(
@@ -458,7 +446,6 @@ fun PrivacyScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pm = context.packageManager
-
     var records by remember { mutableStateOf<List<PermissionRecordRow>>(emptyList()) }
     var grants by remember { mutableStateOf<List<PermGrantRow>>(emptyList()) }
     var overview by remember(monitor) { mutableStateOf<Map<String, List<String>>?>(null) }
@@ -468,7 +455,6 @@ fun PrivacyScreen(
     var busy by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
     val monitorRunning by (monitor?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(MonitorManager.UiState()) }).collectAsState()
-
     suspend fun reload() {
         overviewLoading = true
         val ov = withContext(Dispatchers.IO) { monitor?.appOpsOverview() }
@@ -480,7 +466,6 @@ fun PrivacyScreen(
         grants = grs
         overviewLoading = false
     }
-
     // 停留在本页时定时刷新：权限试用到期自动恢复、外部系统开关变化、今日调用次数增长都能及时反映。
     LaunchedEffect(monitor) {
         while (true) {
@@ -488,7 +473,6 @@ fun PrivacyScreen(
             delay(15_000)
         }
     }
-
     val catStats = remember(records) {
         val map = categoryOpsShort.keys.associateWith { cat ->
             val rows = records.filter { behaviorCategory(it.op) == cat }
@@ -499,7 +483,6 @@ fun PrivacyScreen(
         map["其他"] = other.size to other.map { it.pkg }.distinct()
         map
     }
-
     suspend fun setAppCategory(pkg: String, ops: List<String>, deny: Boolean) {
         val m = monitor ?: return
         val uid = withContext(Dispatchers.IO) { runCatching { pm.getPackageUid(pkg, 0) }.getOrNull() } ?: return
@@ -513,7 +496,6 @@ fun PrivacyScreen(
         if (failed) Toast.makeText(context, "部分权限受系统限制，无法修改", Toast.LENGTH_SHORT).show()
         reload()
     }
-
     suspend fun restoreAll() {
         val m = monitor ?: return
         val all = overview ?: return
@@ -527,7 +509,6 @@ fun PrivacyScreen(
         if (failed) Toast.makeText(context, "部分权限受系统限制，无法恢复", Toast.LENGTH_SHORT).show()
         reload()
     }
-
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -755,9 +736,7 @@ fun PrivacyScreen(
         }
     }
 }
-
 // ---------- 设置子页：监控白名单 ----------
-
 @Composable
 fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -820,7 +799,7 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            Switch(
+                            AppSwitch(
                                 checked = app.pkg in exclusions,
                                 onCheckedChange = { on ->
                                     val next = if (on) exclusions + app.pkg else exclusions - app.pkg
@@ -829,7 +808,7 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
                                 }
                             )
                         }
-                        HorizontalDivider(Modifier.padding(horizontal = 12.dp), thickness = 0.5.dp, color = Line)
+                        InsetDivider()
                     }
                     item { Spacer(Modifier.height(24.dp)) }
                 }
@@ -838,9 +817,7 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ---------- 设置子页：采集开关 ----------
-
 @Composable
 fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var captureAccess by remember { mutableStateOf(monitor.captureAccess) }
@@ -935,9 +912,7 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
     }
 }
-
 // ---------- 设置子页：提醒设置 ----------
-
 @Composable
 fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var dndStart by rememberSaveable { mutableStateOf(monitor.dndStart) }
@@ -997,7 +972,7 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
                 Text("该时段内不弹异常提醒（常驻通知仍显示）", fontSize = 12.sp, color = TextFaint,
                     modifier = Modifier.padding(start = 16.dp, top = 2.dp))
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
+                    OutlinedTextField(colors = appTextFieldColors(),
                         value = dndStart, onValueChange = {
                             dndStart = it
                             if (it.matches(Regex("\\d{1,2}:\\d{2}"))) monitor.dndStart = it
@@ -1006,7 +981,7 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
                         singleLine = true, modifier = Modifier.weight(1f),
                         placeholder = { Text("23:00", style = tnum(TextStyle(fontSize = 14.sp))) }
                     )
-                    OutlinedTextField(
+                    OutlinedTextField(colors = appTextFieldColors(),
                         value = dndEnd, onValueChange = {
                             dndEnd = it
                             if (it.matches(Regex("\\d{1,2}:\\d{2}"))) monitor.dndEnd = it
@@ -1022,9 +997,7 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
     }
 }
-
 // ---------- 设置子页：数据管理 ----------
-
 @Composable
 fun DataScreen(
     repo: UsageRepository,
@@ -1318,9 +1291,7 @@ fun DataScreen(
         )
     }
 }
-
 // ---------- 设置子页：隐私周报 ----------
-
 @Composable
 fun WeeklyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
     val weekly by produceState<WeeklyReport?>(null) { value = repo.weeklyReport() }
@@ -1390,7 +1361,6 @@ fun WeeklyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
         Spacer(Modifier.height(24.dp))
     }
 }
-
 @Composable
 private fun StatBox(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1398,9 +1368,7 @@ private fun StatBox(label: String, value: String) {
         Text(label, fontSize = 11.sp, color = TextFaint)
     }
 }
-
 // ---------- 详情页辅助 ----------
-
 @Composable
 private fun ProfileLine(key: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
@@ -1408,15 +1376,12 @@ private fun ProfileLine(key: String, value: String) {
         Text(value, fontSize = 13.sp, color = TextMain)
     }
 }
-
 private fun fmtBytes(b: Long): String = when {
     b >= 1024L * 1024 * 1024 -> String.format("%.1f GB", b / 1024f / 1024 / 1024)
     b >= 1024L * 1024 -> String.format("%.1f MB", b / 1024f / 1024)
     b >= 1024L -> "${b / 1024} KB"
     else -> "$b B"
 }
-
-
 private fun shareText(context: Context, title: String, text: String) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
@@ -1425,9 +1390,7 @@ private fun shareText(context: Context, title: String, text: String) {
     }
     context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
-
 // ---------- 设置子页：隐私风险扫描（v2.4.0，基础/高级两档都可用） ----------
-
 private data class PrivacyScanRow(
     val pkg: String,
     val label: String,
@@ -1436,7 +1399,6 @@ private data class PrivacyScanRow(
     val score: Int,
     val bgCalls: Int,
 )
-
 @Composable
 fun PrivacyRiskScanScreen(repo: UsageRepository, monitor: MonitorManager?, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -1521,5 +1483,3 @@ fun PrivacyRiskScanScreen(repo: UsageRepository, monitor: MonitorManager?, onBac
         }
     }
 }
-
-

@@ -1,6 +1,8 @@
 package com.usageguard.ui.screens
 
+import com.usageguard.ui.common.AppSwitch
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
-import com.usageguard.ui.common.Text
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,8 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE) }
     var sub by remember { mutableStateOf<String?>(null) }
+    // 系统返回键/返回手势先回到提醒与目标列表，再返回才退出本页
+    BackHandler(enabled = sub != null) { sub = null }
     var tick by remember { mutableStateOf(0) }
     val items = listOf(
         Triple("screen_goal", "每日屏幕时间目标", "默认 2 小时"),
@@ -109,7 +113,7 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
                             Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                             Text(if (enabled) "已开启" else "已关闭（默认）", fontSize = 12.sp, color = TextSub)
                         }
-                        Switch(checked = enabled, onCheckedChange = {
+                        AppSwitch(checked = enabled, onCheckedChange = {
                             enabled = it
                             prefs.edit().putBoolean("reminder_$key", it).apply()
                         })
@@ -139,7 +143,6 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
         }
     }
 }
-
 private fun defaultReminderValue(key: String): Int = when (key) {
     "screen_goal" -> 120
     "night" -> 23

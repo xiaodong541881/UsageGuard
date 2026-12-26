@@ -64,7 +64,6 @@ import org.json.JSONObject
 private const val TYPE_SCREEN_ON = "screen_on"
 private const val TYPE_SCREEN_OFF = "screen_off"
 private const val TYPE_UNLOCK = "unlock"
-
 /**
  * 同步处理器（P2）：纯逻辑，可单测。
  * 输入 dumpsys appops 文本 → 解析 → 去重入库 → 重算异常与风险快照 → 推进游标。
@@ -93,7 +92,6 @@ class SyncProcessor(
         val newEvents = events.filterIndexed { i, _ -> (ids.getOrNull(i) ?: -1L) >= 0L }
         dao.upsertSyncState(SyncStateRow("last_event_ts", events.maxOf { it.timestamp }))
         if (newEvents.isEmpty() || !abnormalEnabled()) return newEvents.size
-
         // 只重算「本次新增事件触及的包 + 事件所在自然日」，保留其他日期、其他包的历史快照与异常。
         // 按日窗口计算（当天事件 + 当天用量），与首页/详情页的风险口径一致；不再整表清空。
         val newByPkg = newEvents.groupBy { it.pkg }
@@ -127,7 +125,6 @@ class SyncProcessor(
         return newEvents.size
     }
 }
-
 /** 同步管理器：UsageStats + 通道 AppOps → 本地库；任一步失败返回 Failure，旧数据原样保留。 */
 class SyncManager(
     private val dao: com.usageguard.data.db.UsageDao,
@@ -145,7 +142,6 @@ class SyncManager(
     companion object {
         const val KEY_LAST_DAY_ID = "last_day_id"
     }
-
     suspend fun run(): SyncResult {
         return try {
             // 0) 切日幂等：只把 last_day_id 推进到“实际可得”的今天（不伪造缺失日、不补历史快照）。
@@ -156,7 +152,6 @@ class SyncManager(
             if (dao.syncValue(KEY_LAST_DAY_ID) != todayId) {
                 dao.upsertSyncState(SyncStateRow(KEY_LAST_DAY_ID, todayId))
             }
-
             // 1) UsageStats（使用情况访问已授予时）
             val usage = UsageStatsCollector(context).collectDailyUsage(7)
             dao.upsertDailyUsage(usage)
@@ -164,7 +159,6 @@ class SyncManager(
             // 基础模式：不调用 AppOps / shell 通道，不使用情况也不报同步失败
             if (!advanced()) return SyncResult.Success(0)
             if (!captureAccess()) return SyncResult.Success(0)
-
             // 2) 通道 AppOps（当前选中通道 → 其余已就绪通道；无通道判失败，不写脏数据）
             val dump = AppOpsCollector(systemQuery).collectDump()
                 ?: throw IllegalStateException("appops 通道不可用")
@@ -175,7 +169,6 @@ class SyncManager(
         }
     }
 }
-
 /** 真实仓库：页面数据全部来自本地库 + 领域层。 */
 class RealUsageRepository(
     context: Context,
@@ -205,7 +198,6 @@ class RealUsageRepository(
     private val dao = this.database.usageDao()
     private val pm = appContext.packageManager
     private val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-
     /** 实时探针事件入库存档：唯一索引 (pkg,op,timestamp,foreground) 天然去重。
      *  入库前把探针的 appops 全名（android:xxx）归一化为短名（与 dumpsys 口径一致），
      *  保证与历史短名事件同表同口径（否则同一操作会以两种 op 值重复计分）。 */
@@ -230,7 +222,6 @@ class RealUsageRepository(
             )
         }
     }
-
     /** 探针网络连接事件入库存档：探针只报 uid（pkg 为 "uid:<uid>" 占位），
      *  入库前解析为真实应用包名（uid<10000 或解析失败标 "system:<uid>"），
      *  保证唯一索引 (pkg,remoteAddr,port,proto,startTime) 口径一致。
@@ -245,14 +236,12 @@ class RealUsageRepository(
             }.filter { it.pkg !in ex }
         )
     }
-
     /** uid → 应用包名；uid<10000 是系统/共享 uid，统一标为 "system:<uid>"。 */
     private fun uidToPkg(uid: Int): String {
         if (uid < 10000) return "system:$uid"
         val pkgs = try { pm.getPackagesForUid(uid) } catch (e: Exception) { null }
         return if (pkgs.isNullOrEmpty()) "system:$uid" else pkgs[0]
     }
-
     /** P2：实时事件增量重算风险快照与异常记录（按触及包、今日窗口）。
      *  探针上报的是 appops 全名（android:xxx），重算前归一化为短名（与 dumpsys 口径一致）。
      *  返回新产生的异常与其所在风险分（供提醒阈值判断）。 */
@@ -290,7 +279,6 @@ class RealUsageRepository(
         }
         return alerted
     }
-
     private val processor = SyncProcessor(
         dao,
         isSystemApp = { pkg -> isSystemPackage(pkg) },
@@ -305,21 +293,17 @@ class RealUsageRepository(
         dao, appContext, processor, systemQuery, advanced, captureAccess,
         onUsageSynced = { UsageLimitReminder.checkAndNotify(appContext, quietNow = quietNow) },
     )
-
     private fun isSystemPackage(pkg: String): Boolean = try {
         val ai = pm.getApplicationInfo(pkg, 0)
         (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
     } catch (e: Exception) { false }
-
     private fun rareCategoriesOf(pkg: String): Set<String> = try {
         val info = pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
         info.requestedPermissions.orEmpty()
             .mapNotNull { RiskRules.RARE_PERMISSION_CATEGORIES[it] }
             .toSet()
     } catch (e: Exception) { emptySet() }
-
     private val labelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-
     private fun labelOf(pkg: String): String {
         if (pkg.startsWith("system:")) return "系统进程"
         labelCache[pkg]?.let { return it }
@@ -331,14 +315,11 @@ class RealUsageRepository(
         labelCache[pkg] = readable
         return readable
     }
-
     /** 归一化 op 名：探针实时事件为 appops 全名（android:xxx），dumpsys 为短名（FINE_LOCATION）。 */
     private fun toDomain(evs: List<PermissionEvent>): List<AppOpsAccessEvent> =
         evs.map { AppOpsAccessEvent(it.pkg, it.op.removePrefix("android:").uppercase(), it.timestamp, it.foreground) }
-
     @Volatile private var riskStatsAt = 0L
     @Volatile private var riskStatsCache: Map<Int, UidBatteryStats> = emptyMap()
-
     /** 风险分用的真实后台时长（今日取系统 batterystats 各 UID 后台运行时长，5 分钟缓存；基础模式/失败返回 null）。 */
     private suspend fun riskBackgroundMs(pkg: String, range: Range): Long? {
         if (range != Range.TODAY) return null
@@ -355,10 +336,8 @@ class RealUsageRepository(
         }.getOrNull() ?: return null
         return stats[uid]?.bgMs
     }
-
     private fun riskDaily(agg: com.usageguard.data.db.UsageAgg?, deviceFg: Long, backgroundMs: Long?): RiskEngine.DailyUsage? =
         agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs), backgroundMs) }
-
     /** 页面应用集合 = 有用量 ∪ 有权限事件（避免纯后台 App 从列表消失）；
      *  元数据（来源分类/安装者/系统/禁用/冻结）统一取自系统快照（三通道 + PM 回退，缓存）。 */
     private suspend fun pageRows(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
@@ -387,7 +366,6 @@ class RealUsageRepository(
             )
         }
     }
-
     override suspend fun home(range: Range, now: Instant): HomeOverview = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
         android.util.Log.w("UsageGuardPerf", "home() start $t0 range=${range.name}")
@@ -432,7 +410,6 @@ class RealUsageRepository(
             top5 = top5, recentAbnormal = abnormal, hourly = hourly,
         )
     }
-
     override suspend fun apps(range: Range, sort: AppSort, riskOnly: Boolean, query: String, now: Instant): List<AppRow> =
         withContext(Dispatchers.IO) {
             var result = pageRows(range, now)
@@ -444,7 +421,6 @@ class RealUsageRepository(
                 AppSort.NAME -> result.sortedBy { it.label }
             }
         }
-
     /** 全部已安装应用（含已停用）：包集合与元数据统一取自系统快照（三通道 + PM 回退，缓存），
      *  保证来源分类卡六桶之和 == 已安装总数（含已停用）。 */
     private suspend fun syncInstallHistory(nowMs: Long) {
@@ -480,13 +456,11 @@ class RealUsageRepository(
             }
         }
     }
-
     override suspend fun uninstalledApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
         val nowMs = now.toEpochMilli()
         syncInstallHistory(nowMs)
         buildUninstalled(systemQuery.snapshots())
     }
-
     private suspend fun buildUninstalled(snaps: List<com.usageguard.data.source.AppSnapshot>): List<AppRow> {
         val installedPkgs = snaps.filter { it.installed }.map { it.pkg }.toSet()
         val out = LinkedHashMap<String, AppRow>()
@@ -517,13 +491,11 @@ class RealUsageRepository(
         }
         return out.values.sortedBy { it.label }
     }
-
     override suspend fun allApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
         val nowMs = now.toEpochMilli()
         syncInstallHistory(nowMs)
         buildInstalled(range, now, systemQuery.snapshots())
     }
-
     private suspend fun buildInstalled(range: Range, now: Instant, snaps: List<com.usageguard.data.source.AppSnapshot>): List<AppRow> {
         val nowMs = now.toEpochMilli()
         val fromMs = range.start(now, zone).toEpochMilli()
@@ -562,33 +534,28 @@ class RealUsageRepository(
             )
         }
     }
-
     override suspend fun appsOverview(range: Range, now: Instant): Pair<List<AppRow>, List<AppRow>> = withContext(Dispatchers.IO) {
         val nowMs = now.toEpochMilli()
         syncInstallHistory(nowMs)
         val snaps = systemQuery.snapshots()
         buildInstalled(range, now, snaps) to buildUninstalled(snaps)
     }
-
     /** 实时应用级停用包集合：以 PackageManager 当前设置为准（与快照缓存无关）。 */
     override suspend fun disabledAppPkgs(pkgs: List<String>): Set<String> = withContext(Dispatchers.IO) {
         pkgs.filter { systemQuery.appDisabled(it) }.toSet()
     }
-
     override suspend fun permissionRecords(range: Range, now: Instant): List<PermissionRecordRow> {
         val fromMs = range.start(now, zone).toEpochMilli()
         return dao.permissionEventsBetween(fromMs, now.toEpochMilli()).map {
             PermissionRecordRow(it.pkg, labelOf(it.pkg), it.op, AppOpsParser.opLabel(it.op), it.timestamp, it.foreground)
         }
     }
-
     override suspend fun abnormalRecords(range: Range, now: Instant): List<AbnormalRow> {
         val fromMs = range.start(now, zone).toEpochMilli()
         return dao.abnormalEventsBetween(fromMs, now.toEpochMilli()).map {
             AbnormalRow(it.pkg, labelOf(it.pkg), "", abnormalTypeOf(it.type), it.timestamp)
         }
     }
-
     override suspend fun netRecords(range: Range, now: Instant): List<NetRecordRow> {
         val fromMs = range.start(now, zone).toEpochMilli()
         val tracker = trackerRules
@@ -603,7 +570,6 @@ class RealUsageRepository(
             )
         }
     }
-
     override suspend fun detail(pkg: String, range: Range, now: Instant): AppDetail? = withContext(Dispatchers.IO) {
         val fromMs = range.start(now, zone).toEpochMilli()
         val toMs = now.toEpochMilli()
@@ -616,13 +582,11 @@ class RealUsageRepository(
         val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pkg, range))
         val dom = toDomain(events)
         val res = RiskEngine.compute(dom, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
-
         val trend: List<TrendPoint> = if (range == Range.TODAY) {
             hourlyTrend(pkg, now)
         } else {
             TrendCalculator.bucketsForRange(dao.allDailyUsage().filter { it.pkg == pkg }, range, zone)
         }
-
         val breakdown = dom.groupBy { opShortLabel(it.op) }.map { (label, evs) ->
             PermCount(label, evs.count { it.foreground }, evs.count { !it.foreground })
         }.sortedByDescending { it.foreground + it.background }
@@ -640,7 +604,6 @@ class RealUsageRepository(
             abnormal = abnormal, bill = res.bill,
         )
     }
-
     /** 第 4 批：应用风险分快速路径（仅 score/level，与 detail() 同口径；无记录也返回基线分，供徽章恒显）。 */
     override suspend fun appRiskOf(pkg: String, range: Range, now: Instant): RiskScoreRow? =
         withContext(Dispatchers.IO) {
@@ -656,7 +619,6 @@ class RealUsageRepository(
             val res = RiskEngine.compute(toDomain(events), daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
             RiskScoreRow(res.score, res.level)
         }
-
     override suspend fun permissionGrants(): List<PermGrantRow> = withContext(Dispatchers.IO) {
         val installed = runCatching { pm.getInstalledApplications(0) }.getOrNull() ?: return@withContext emptyList()
         val out = ArrayList<PermGrantRow>()
@@ -685,7 +647,6 @@ class RealUsageRepository(
                 .thenBy { it.label }
         )
     }
-
     /**
      * 今天按小时趋势：与本周/本月趋势同口径（前台使用时长），取屏幕口径的每小时分钟数折算毫秒，
      * 不再混用“每小时启动次数”导致同一趋势卡单位不一致。
@@ -695,12 +656,10 @@ class RealUsageRepository(
         val minutes = appUsageByHourOf(pkg, todayStr, now)
         return (0..23).map { h -> TrendPoint("${h}时", minutes.getOrElse(h) { 0 } * 60_000L) }
     }
-
     override suspend fun refresh(): SyncResult {
         syncInstallHistory(System.currentTimeMillis())
         return syncManager.run()
     }
-
     override suspend fun networkTraffic(range: Range, now: Instant): TrafficSummary = withContext(Dispatchers.IO) {
         val startMs = maxOf(range.start(now, zone).toEpochMilli(), now.minusSeconds(365L * 24 * 3600).toEpochMilli())
         val endMs = now.toEpochMilli()
@@ -794,36 +753,8 @@ class RealUsageRepository(
             if (failMsgs.isNotEmpty()) append("；部分类型不可用：${failMsgs.distinct().joinToString("、")}")
             append("；连接地址数来自本地已采集的联网记录（去重 IP:端口）")
         }
-        // 趋势桶：按时间范围聚合（今天按小时、本周/本月按天、总共按周）
-        val trend = if (trendRx.isEmpty()) emptyList() else {
-            val z = ZoneId.systemDefault()
-            fun bucketKey(ts: Long): Long {
-                val d = Instant.ofEpochMilli(ts).atZone(z)
-                return when (range) {
-                    Range.TODAY -> d.truncatedTo(java.time.temporal.ChronoUnit.HOURS).toInstant().toEpochMilli()
-                    Range.WEEK, Range.MONTH -> d.toLocalDate().atStartOfDay(z).toInstant().toEpochMilli()
-                    Range.ALL -> d.toLocalDate().with(java.time.DayOfWeek.MONDAY).atStartOfDay(z).toInstant().toEpochMilli()
-                }
-            }
-            val agg = HashMap<Long, LongArray>()
-            for ((ts, v) in trendRx) {
-                val k = bucketKey(ts)
-                agg.getOrPut(k) { LongArray(2) }[0] += v
-            }
-            for ((ts, v) in trendTx) {
-                val k = bucketKey(ts)
-                agg.getOrPut(k) { LongArray(2) }[1] += v
-            }
-            agg.toSortedMap().map { (k, v) ->
-                val d = Instant.ofEpochMilli(k).atZone(z)
-                val label = when (range) {
-                    Range.TODAY -> "%02d时".format(d.hour)
-                    Range.WEEK, Range.MONTH -> "%d/%d".format(d.monthValue, d.dayOfMonth)
-                    Range.ALL -> "%d/%d".format(d.monthValue, d.dayOfMonth)
-                }
-                TrafficTrendPoint(label, v[0], v[1])
-            }
-        }
+        // 趋势桶：按时间范围补全完整分格（今天 24 小时 / 本周 7 天 / 本月整月 / 最近 12 周），无流量留空
+        val trend = buildAlignedTrafficTrend(range, now, ZoneId.systemDefault(), trendRx, trendTx)
         TrafficSummary(
             rows = list,
             totalRxBytes = list.sumOf { it.rxBytes },
@@ -836,7 +767,6 @@ class RealUsageRepository(
             trend = trend,
         )
     }
-
     override suspend fun syncInfo(): SyncInfo = withContext(Dispatchers.IO) {
         // 实时采集直接写入事件表，sync_state 只在整库同步时更新；以事件表最新时间为准，
         // 避免已有记录仍显示“从未同步”。
@@ -844,7 +774,6 @@ class RealUsageRepository(
         val bytes = try { appContext.getDatabasePath("usage_guard.db").length() } catch (e: Exception) { 0L }
         SyncInfo(last, dao.permissionEventCount(), dao.abnormalEventCount(), bytes)
     }
-
     override suspend fun attentionHeatmap(now: Instant): List<HeatmapRow> {
         val todayStart = now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
         val events = dao.permissionEventsBetween(todayStart, now.toEpochMilli())
@@ -859,7 +788,6 @@ class RealUsageRepository(
         }
         return rows.sortedByDescending { it.counts.sum() }.take(6)
     }
-
     override suspend fun attentionHour(hour: Int, now: Instant): List<AttentionHourRow> {
         val todayStart = now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
         val events = dao.permissionEventsBetween(todayStart, now.toEpochMilli())
@@ -870,15 +798,12 @@ class RealUsageRepository(
             .map { (pkg, evs) -> AttentionHourRow(pkg, labelOf(pkg), evs.size) }
         return rows.sortedByDescending { it.count }
     }
-
     private fun abnormalTypeOf(name: String): AbnormalType = when (name) {
         "NIGHT" -> AbnormalType.NIGHT
         "HIGH_FREQUENCY" -> AbnormalType.HIGH_FREQUENCY
         else -> AbnormalType.BACKGROUND
     }
-
     // ---- v1.3.0：数据保留 / 备份导出 / 周报 / 深夜报告 ----
-
     /** 数据保留策略：删除 cutoff（时间戳）之前的事件与 cutoffDate 之前的日汇总/风险快照。
      *  cutoff<=0 表示保留全部（跳过清理）。 */
     suspend fun pruneOlderThan(cutoff: Long, cutoffDate: String?) {
@@ -897,7 +822,6 @@ class RealUsageRepository(
         dao.deleteInstallEventsBefore(cutoff)
         dao.deleteStandbyRecordsBefore(cutoff)
     }
-
     /** 一键清空全部本地记录（全部业务表清空并回收数据库文件空间；调用前需确认弹窗）。 */
     suspend fun clearAllRecords() {
         withContext(Dispatchers.IO) {
@@ -915,7 +839,6 @@ class RealUsageRepository(
             runCatching { database.openHelper.writableDatabase.execSQL("VACUUM") }
         }
     }
-
     /** 导出记录（权限 / 网络）到系统下载目录，支持时间范围与 CSV / JSON / 文本格式。
      *  返回可提示用户的位置描述（API 29+ 为 "Downloads/<文件名>"），失败返回 null。 */
     suspend fun exportCsv(
@@ -1048,13 +971,11 @@ class RealUsageRepository(
             f.absolutePath
         }
     }
-
     /** CSV 单元格转义（含逗号/引号/换行时加引号并转义内部引号）。 */
     private fun csvCell(v: String): String =
         if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' })
             "\"" + v.replace("\"", "\"\"") + "\""
         else v
-
     override suspend fun weeklyReport(now: Instant): WeeklyReport {
         val today = now.atZone(zone).toLocalDate()
         val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
@@ -1105,7 +1026,6 @@ class RealUsageRepository(
                 .sortedByDescending { it.usageMs }.take(3),
         )
     }
-
     override suspend fun nightReport(now: Instant): NightReport {
         val zone = zone
         val today = now.atZone(zone).toLocalDate()
@@ -1120,9 +1040,7 @@ class RealUsageRepository(
                 .sortedByDescending { it.usageMs }.take(5),
         )
     }
-
     // ---- v1.4.0 批次 1：应用画像 / 管理 / 备份 / 事件日志 ----
-
     override suspend fun appProfile(pkg: String): AppProfileRow? = withContext(Dispatchers.IO) {
         runCatching {
             val info = pm.getPackageInfo(
@@ -1178,11 +1096,9 @@ class RealUsageRepository(
             )
         }.getOrNull()
     }
-
     override suspend fun appArchive(pkg: String): AppArchiveRow? = withContext(Dispatchers.IO) {
         systemQuery.appArchive(pkg)
     }
-
     override suspend fun manageApp(pkg: String, action: String): Boolean {
         val m = AppGraph.monitor ?: return false
         val res = m.managePackage(action, pkg) ?: return false
@@ -1191,10 +1107,8 @@ class RealUsageRepository(
         if (ok) systemQuery.invalidate()
         return ok
     }
-
     /** 备份根目录：外部文件 backups/（shell 身份可读，探针 reinstall 从此恢复）。 */
     private fun backupRoot(): File? = appContext.getExternalFilesDir(null)?.let { File(it, "backups") }
-
     override suspend fun backupApp(pkg: String): BackupRow? = withContext(Dispatchers.IO) {
         val m = AppGraph.monitor ?: return@withContext null
         val uid = runCatching { pm.getPackageUid(pkg, 0) }.getOrDefault(-1)
@@ -1233,7 +1147,6 @@ class RealUsageRepository(
         File(dir, "meta.json").writeText(meta.toString())
         BackupRow(pkg, labelOf(pkg), System.currentTimeMillis(), total, sizes.length())
     }
-
     override suspend fun backups(): List<BackupRow> = withContext(Dispatchers.IO) {
         val root = backupRoot() ?: return@withContext emptyList()
         val dirs = root.listFiles { f -> f.isDirectory } ?: return@withContext emptyList()
@@ -1251,20 +1164,17 @@ class RealUsageRepository(
             )
         }.sortedByDescending { it.backedUpAt }
     }
-
     override suspend fun restoreBackup(pkg: String): Boolean {
         val m = AppGraph.monitor ?: return false
         val res = m.managePackage("reinstall", pkg) ?: return false
         return runCatching { JSONObject(res).optBoolean("ok", false) }.getOrDefault(false)
     }
-
     override suspend fun deleteBackup(pkg: String): Boolean = withContext(Dispatchers.IO) {
         val root = backupRoot() ?: return@withContext false
         val dir = File(root, pkg)
         if (!dir.exists()) return@withContext false
         runCatching { dir.deleteRecursively() }.getOrDefault(false)
     }
-
     override suspend fun eventLog(pkg: String?, offset: Int, limit: Int): List<EventLogRow> =
         withContext(Dispatchers.IO) {
             val to = System.currentTimeMillis()
@@ -1291,7 +1201,6 @@ class RealUsageRepository(
             val filtered = if (pkg == null) all else all.filter { it.pkg == pkg }
             filtered.drop(offset).take(limit)
         }
-
     override suspend fun eventLogRange(pkg: String?, fromMs: Long, toMs: Long, foreground: Boolean?, offset: Int, limit: Int): List<EventLogRow> =
         withContext(Dispatchers.IO) {
             val permRows = dao.permissionEventsBetween(fromMs, toMs)
@@ -1322,7 +1231,6 @@ class RealUsageRepository(
             // 三表全量区间合并后再精确分页，保证时间线小时计数/统计不因各表独立分页而漏计
             (permRows + abnRows + netRows).sortedByDescending { it.ts }.drop(offset).take(limit)
         }
-
     override suspend fun eventLogCount(pkg: String?, fromMs: Long, toMs: Long, foreground: Boolean?): Int =
         withContext(Dispatchers.IO) {
             var n = dao.permissionEventsCount(fromMs, toMs, foreground, pkg)
@@ -1330,7 +1238,6 @@ class RealUsageRepository(
             if (foreground != true) n += dao.abnormalEventsCount(fromMs, toMs, pkg)
             n.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
-
     override suspend fun eventRows(pkg: String, type: String, fromMs: Long, toMs: Long): List<EventLogRow> =
         withContext(Dispatchers.IO) {
             when (type) {
@@ -1356,7 +1263,6 @@ class RealUsageRepository(
                 else -> emptyList()
             }
         }
-
     override suspend fun appRuntimeInfo(pkg: String): AppRuntimeInfo = withContext(Dispatchers.IO) {
         runCatching {
             val ai = pm.getApplicationInfo(pkg, 0)
@@ -1367,7 +1273,6 @@ class RealUsageRepository(
             )
         }.getOrNull() ?: AppRuntimeInfo(null, null, null)
     }
-
     override suspend fun eventPkgs(fromMs: Long, toMs: Long, foreground: Boolean?): List<String> = withContext(Dispatchers.IO) {
         val perm = dao.permissionEventsBetween(fromMs, toMs)
             .filter { foreground == null || it.foreground == foreground }
@@ -1378,7 +1283,6 @@ class RealUsageRepository(
         val abn = if (foreground != true) dao.abnormalEventsBetween(fromMs, toMs).map { it.pkg } else emptyList()
         (perm + net + abn).distinct()
     }
-
     override suspend fun permissionEventRows(pkg: String?, fromMs: Long, toMs: Long, foreground: Boolean?): List<EventLogRow> =
         withContext(Dispatchers.IO) {
             dao.permissionEventsBetween(fromMs, toMs)
@@ -1386,7 +1290,6 @@ class RealUsageRepository(
                 .map { EventLogRow("permission", it.timestamp, it.pkg, labelOf(it.pkg), it.op, opShortLabel(it.op), it.foreground) }
                 .sortedByDescending { it.ts }
         }
-
     override suspend fun riskTrend(pkg: String, now: Instant): List<RiskTrendPoint> =
         withContext(Dispatchers.IO) {
             val today = now.atZone(zone).toLocalDate()
@@ -1406,7 +1309,6 @@ class RealUsageRepository(
                 )
             }
         }
-
     override suspend fun dailyUsage(range: Range, now: Instant): List<TrendPoint> =
         withContext(Dispatchers.IO) {
             val today = now.atZone(zone).toLocalDate()
@@ -1428,13 +1330,11 @@ class RealUsageRepository(
                 TrendPoint(day.format(fmtLabel), byDay[day.format(fmt)] ?: 0L)
             }
         }
-
     /** 今天每小时前台使用分钟数：RESUME→PAUSED 会话按整点边界拆分到各自小时槽。
      *  查询窗口前伸到昨日 00:00 以捕获跨午夜会话（如 23:50→00:10），
      *  但只累计属于今天的段——昨日段计入昨日槽，绝不污染今日小时条（屏幕时间样式）。 */
     override suspend fun usageByHour(now: Instant): List<Int> =
         usageByHourOf(now.atZone(zone).toLocalDate().toString(), now)
-
     /** 顶层前台会话 → 指定日期每小时使用分钟数（24 格，屏幕口径）。
      *  先按全量事件流还原顶层会话，再按包/分类过滤，避免过滤事件后丢失「其他应用切走」的截断点。 */
     private fun foregroundMinutesByHour(
@@ -1452,7 +1352,6 @@ class RealUsageRepository(
         }
         return (0..23).map { h -> (perHour[h] / 60_000L).toInt() }
     }
-
     /** 指定日期每小时前台使用分钟数（24 格）。过去日期查询 [date 00:00, date+1 00:00)；
      *  今天复用跨午夜会话拆分逻辑（窗口前伸到昨日 00:00），只累计属于该日期的段。 */
     override suspend fun usageByHourOf(date: String, now: Instant): List<Int> = withContext(Dispatchers.IO) {
@@ -1464,7 +1363,6 @@ class RealUsageRepository(
         val events = UsageSessionReader.readEvents(appContext, from, to)
         foregroundMinutesByHour(foregroundSessions(events, to), target) { true }
     }
-
     /** 指定日期某应用每小时前台使用分钟数（24 格，屏幕口径）。 */
     override suspend fun appUsageByHourOf(pkg: String, date: String, now: Instant): List<Int> = withContext(Dispatchers.IO) {
         val target = LocalDate.parse(date)
@@ -1474,7 +1372,6 @@ class RealUsageRepository(
         val events = UsageSessionReader.readEvents(appContext, from, to)
         foregroundMinutesByHour(foregroundSessions(events, to), target) { it == pkg }
     }
-
     /** 指定日期某功能分类每小时前台使用分钟数（24 格，屏幕口径；分类规则见 FunctionalCategory）。 */
     override suspend fun usageByHourOfCategory(cat: FunctionalCategory, date: String, now: Instant): List<Int> =
         withContext(Dispatchers.IO) {
@@ -1488,7 +1385,6 @@ class RealUsageRepository(
                 matchCache.getOrPut(pkg) { functionalCategoryOf(pkg, labelOf(pkg)) == cat }
             }
         }
-
     /** 指定日期某功能分类每小时后台调用次数（24 格，后台口径）。 */
     override suspend fun bgCallsByHourOfCategory(cat: FunctionalCategory, date: String, now: Instant): IntArray =
         withContext(Dispatchers.IO) {
@@ -1503,9 +1399,7 @@ class RealUsageRepository(
             }
             perHour
         }
-
     // ---- 第二批：使用统计（屏幕/后台口径） ----
-
     /** 区间 [from, to]（yyyy-MM-dd 闭区间）内按天汇总前台使用（屏幕口径）。 */
     override suspend fun usageDaysBetween(from: String, to: String, now: Instant): List<UsageDay> =
         withContext(Dispatchers.IO) {
@@ -1517,7 +1411,6 @@ class RealUsageRepository(
                 }
                 .sortedBy { it.date }
         }
-
     /** 区间内单应用前台使用汇总，按使用时长降序（屏幕口径）。 */
     override suspend fun usageAppsBetween(from: String, to: String, now: Instant): List<UsageAppRow> =
         withContext(Dispatchers.IO) {
@@ -1525,7 +1418,6 @@ class RealUsageRepository(
                 .map { UsageAppRow(it.pkg, labelOf(it.pkg), it.foregroundMs, it.launches.toInt()) }
                 .sortedByDescending { it.usageMs }
         }
-
     /** 区间内按天汇总后台调用次数（后台口径：foreground=false 权限事件计数；阶段二无 bgMs 时长，不提供）。 */
     override suspend fun bgCallDaysBetween(from: String, to: String, now: Instant): List<BgCallDay> =
         withContext(Dispatchers.IO) {
@@ -1538,7 +1430,6 @@ class RealUsageRepository(
                 .map { (date, rows) -> BgCallDay(date, rows.size) }
                 .sortedBy { it.date }
         }
-
     /** 指定日期每小时后台调用次数（24 格，后台口径：foreground=false 事件计数）。 */
     override suspend fun bgCallsByHourOf(date: String, now: Instant): IntArray =
         withContext(Dispatchers.IO) {
@@ -1552,7 +1443,6 @@ class RealUsageRepository(
                 .forEach { perHour[Instant.ofEpochMilli(it.timestamp).atZone(zone).hour]++ }
             perHour
         }
-
     /** 区间内单应用后台调用次数，按次数降序（后台口径同上）。 */
     override suspend fun bgAppsBetween(from: String, to: String, now: Instant): List<BgAppRow> =
         withContext(Dispatchers.IO) {
@@ -1564,7 +1454,6 @@ class RealUsageRepository(
                 .map { (pkg, rows) -> BgAppRow(pkg, labelOf(pkg), rows.size) }
                 .sortedByDescending { it.bgCalls }
         }
-
     /** 区间内后台敏感调用次数（后台 + 敏感权限，用于后台汇总卡片）。 */
     override suspend fun bgSensitiveCallsBetween(from: String, to: String, now: Instant): Int =
         withContext(Dispatchers.IO) {
@@ -1572,7 +1461,6 @@ class RealUsageRepository(
             val toMs = LocalDate.parse(to).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             dao.permissionEventsBetween(fromMs, toMs).count { !it.foreground && RiskRules.isSensitive(it.op) }
         }
-
     /** 指定日期某应用每小时后台调用次数（24 格，后台口径：该包 foreground=false 权限事件计数）。 */
     override suspend fun bgCallsByHourOfApp(pkg: String, date: String, now: Instant): IntArray =
         withContext(Dispatchers.IO) {
@@ -1586,7 +1474,6 @@ class RealUsageRepository(
                 .forEach { perHour[Instant.ofEpochMilli(it.timestamp).atZone(zone).hour]++ }
             perHour
         }
-
     /** 区间内某应用敏感调用次数（全部权限事件中敏感权限计数；用于应用统计详情概览）。 */
     override suspend fun appSensitiveCallsBetween(pkg: String, from: String, to: String, now: Instant): Int =
         withContext(Dispatchers.IO) {
@@ -1594,7 +1481,6 @@ class RealUsageRepository(
             val toMs = LocalDate.parse(to).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             dao.permissionEventsBetween(fromMs, toMs).count { it.pkg == pkg && RiskRules.isSensitive(it.op) }
         }
-
     /** 某天亮屏/息屏/解锁计数器汇总（daily_counter，pkg=_system）。 */
     override suspend fun counterDay(date: String): CounterDay = withContext(Dispatchers.IO) {
             val rows = dao.dailyCountersBetween(date, date)
@@ -1644,7 +1530,6 @@ class RealUsageRepository(
                 firstScreenOnAt = firstOn, firstUnlockAt = firstUnlock,
             )
         }
-
     /** 指定日期每小时解锁次数：直接统计系统 UsageStats 的 KEYGUARD_HIDDEN 事件（真实解锁时间点，按本地小时归类）。 */
     override suspend fun unlockByHourOf(date: String, now: Instant): IntArray =
         withContext(Dispatchers.IO) {
@@ -1670,7 +1555,6 @@ class RealUsageRepository(
             }
             out
         }
-
     /** 区间内通知次数摘要（notification_daily 按包聚合；未授权时为空列表，UI 显示「未授权」入口而非 0）。 */
     override suspend fun notificationCountsBetween(from: String, to: String, now: Instant): List<NotificationCountRow> =
         withContext(Dispatchers.IO) {
@@ -1679,19 +1563,14 @@ class RealUsageRepository(
                 .map { (pkg, rows) -> NotificationCountRow(pkg, labelOf(pkg), rows.sumOf { it.count }) }
                 .sortedByDescending { it.count }
         }
-
     private val usageLimitStore by lazy { AppUsageLimitStore(appContext) }
-
     override suspend fun usageLimit(pkg: String): UsageLimitConfig = usageLimitStore.load(pkg)
-
     override suspend fun setUsageLimit(pkg: String, config: UsageLimitConfig): Boolean = usageLimitStore.save(pkg, config)
-
     // ---- 第三批：电池统计 ----
     private val batteryBaseline by lazy { BatteryBaselineStore(appContext) }
     private val fullChargeStore by lazy { BatteryFullChargeStore(appContext) }
     @Volatile private var sysBatteryHistoryAt = 0L
     @Volatile private var sysBatteryHistory: List<BatterySnapshot> = emptyList()
-
     /** 系统 Battery History 全天电量点（5 分钟缓存；无 Root/高级通道时返回空，不伪造）。 */
     private suspend fun systemBatterySnapshots(nowMs: Long): List<BatterySnapshot> {
         if (nowMs - sysBatteryHistoryAt in 0 until 300_000L) return sysBatteryHistory
@@ -1702,7 +1581,6 @@ class RealUsageRepository(
         sysBatteryHistoryAt = nowMs
         return parsed
     }
-
     /** 合并系统 Battery History 与本地已采集快照：系统点优先，本地 90 秒内重复点去重。 */
     private suspend fun mergedBatterySnapshots(fromDay: String, toDay: String, nowMs: Long): List<BatterySnapshot> {
         val local = dao.batterySnapshotsBetween(fromDay, toDay)
@@ -1714,7 +1592,6 @@ class RealUsageRepository(
         }
         return merged.sortedBy { it.ts }
     }
-
     override suspend fun currentBatteryState(now: Instant): BatteryStateRow = withContext(Dispatchers.IO) {
         runCatching {
             val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -1748,18 +1625,14 @@ class RealUsageRepository(
             )
         }.getOrElse { BatteryStateRow(null, null, null, null, null) }
     }
-
     /** 回填：prefs 无 last_full_charge_ms 时用 dumpsys batterystats（完整 dump，不带 --charged）解析一次；无通道/失败返回 null。 */
     private suspend fun backfillLastFullChargeFromBatterystats(): Long? = runCatching {
         val text = PowerDumpReader.fullBatteryStatsDump() ?: return@runCatching null
         BatteryStatsParser.parseLastFullChargeTime(text)
     }.getOrNull()
-
     private val fullBackfillLock = Any()
-
     @Volatile
     private var fullBackfillTried = false
-
     /**
      * 单次回填上次充满时间：整个进程生命周期最多执行一次 dumpsys batterystats。
      * 进行中/已失败时不重复执行（老实现每次 UI 刷新都回退重跑，会把 batterystats 系统服务打爆重启）。
@@ -1774,13 +1647,11 @@ class RealUsageRepository(
         if (parsed != null) fullChargeStore.save(parsed)
         return parsed
     }
-
     /** 应用启动时调用一次：prefs 无上次充满时间则后台单次回填，不阻塞 UI；基础模式不执行 su。 */
     suspend fun prefetchLastFullChargeIfNeeded() = withContext(Dispatchers.IO) {
         if (!advanced()) return@withContext
         ensureLastFullChargeBackfilled()
     }
-
     override suspend fun batteryDaysBetween(from: String, to: String, now: Instant): List<BatteryDayRow> =
         withContext(Dispatchers.IO) {
             val snaps = mergedBatterySnapshots(from, to, now.toEpochMilli())
@@ -1801,13 +1672,11 @@ class RealUsageRepository(
                 }
                 .sortedBy { it.dayId }
         }
-
     override suspend fun batteryHourRows(dayId: String, now: Instant): List<BatteryMath.HourDrain> =
         withContext(Dispatchers.IO) {
             val snaps = mergedBatterySnapshots(dayId, dayId, now.toEpochMilli())
             BatteryMath.hourDrains(snaps, now.toEpochMilli())
         }
-
     /**
      * 应用电池当日差值（mAh）：dumpsys batterystats 当日累计 - 基线累计。
      * 基线规则：无基线→首日存基线返回未知；系统重置（任一 uid 累计 < 基线）→重置基线当日未知；
@@ -1850,7 +1719,6 @@ class RealUsageRepository(
             dao.upsertAppBatterySnapshot(dayId = dayId, pkg = it.pkg, fgMah = null, bgMah = null, totalMah = it.totalMah)
         }
     }
-
     /** 当前口径的 Map<数字 UID 字符串, mAh>：
      *  - unplug（自上次拔电）→ raw（--charged 原值，系统拔电即清零）；
      *  - full（自上次充满）→ base + raw 逐 UID 相加；armed 且当前插着电（刚充满还没拔）→ 空（显示 0）。
@@ -1871,7 +1739,6 @@ class RealUsageRepository(
         if (st.armed && plugged) return emptyMap() // 刚充满还没拔 → 直接显示 0
         return toFullMap(st.base, raw)
     }
-
     /**
      * 按当前口径取每应用耗电（mAh，降序）：raw → 包名映射（系统 UID <10000 不进列表；
      * 共享 UID 只取第一个包）。任何解析失败返回空列表并保留 PowerDumpReader 的 Log。
@@ -1888,7 +1755,6 @@ class RealUsageRepository(
         result.sortByDescending { it.second }
         return result
     }
-
     override suspend fun batteryAppsBetween(dayId: String, now: Instant): List<BatteryAppRow> =
         withContext(Dispatchers.IO) {
             if (!advanced()) return@withContext emptyList()
@@ -1916,10 +1782,8 @@ class RealUsageRepository(
                 )
             }
         }
-
     /** 首页「应用活动（耗电估算）」卡直连取数（兼容旧调用）：内部走 appPowerUsageCard。 */
     override suspend fun appPowerUsage(now: Instant): List<BatteryAppRow> = appPowerUsageCard(now).rows
-
     /**
      * 首页「应用活动（耗电估算）」卡：su -c dumpsys batterystats --charged → Estimated power use (mAh) → 包名映射。
      * 当口径为「上次充满」且刚充满仍插电时，按纯函数 resolveAppActivityDisplay 回退展示「上次拔电」的 raw 累计，
@@ -1989,7 +1853,6 @@ class RealUsageRepository(
             channelAvailable = raw.isNotEmpty(),
         )
     }
-
     /** 收集候选 UID → 包列表、包标签、包→UID 映射（支持共享 UID 与未计量但有真实使用的应用）。 */
     private fun buildPowerMeta(
         candidateUids: Set<Int>,
@@ -2020,15 +1883,12 @@ class RealUsageRepository(
         }
         return Triple(uidPkgs, labels, pkgToUid)
     }
-
     override suspend fun powerCaliber(): String = withContext(Dispatchers.IO) {
         fullChargeStore.caliber()
     }
-
     override suspend fun setPowerCaliber(c: String): Boolean = withContext(Dispatchers.IO) {
         fullChargeStore.setCaliber(c)
     }
-
     override suspend fun powerCaliberInfo(now: Instant): PowerCaliberInfo = withContext(Dispatchers.IO) {
         val caliber = fullChargeStore.caliber()
         if (!advanced()) {
@@ -2040,7 +1900,6 @@ class RealUsageRepository(
             ?: if (caliber == "unplug") PowerDumpReader.startClockTime()?.also { fullChargeStore.saveLastUnplugMs(it) } else null
         PowerCaliberInfo(caliber, lastFull, lastUnplug)
     }
-
     /**
      * 应用电池用量页源数据：一次 IO 读取 raw / base / 状态机标记 + UID→包名 / 标签映射。
      * raw 抓取失败（su 失败 / 解析不到）→ 返回 null（页面显示空态，不造假）。
@@ -2101,7 +1960,6 @@ class RealUsageRepository(
             pkgToUid = pkgToUid,
         )
     }
-
     /** 口径窗口内各包屏幕活跃（前台）时长：统一走顶层会话算法（新 RESUME 截断上一段、迟到 PAUSE 不误清空、尾部截到 now），
      *  查询前伸 24h 捕获跨窗口会话，再与窗口 [fromMs, toMs) 求交集裁剪。 */
     private suspend fun screenActiveByPkg(fromMs: Long, toMs: Long): Map<String, Long> =
@@ -2111,7 +1969,6 @@ class RealUsageRepository(
             val events = UsageSessionReader.readEvents(appContext, queryFrom, toMs)
             foregroundDurations(events, fromMs, toMs)
         }
-
     override suspend fun batteryAppDaysBetween(pkg: String, from: String, to: String, now: Instant): List<BatteryAppDayRow> =
         withContext(Dispatchers.IO) {
             // 打开应用电池详情时补采今日归因，保证历史日序列每天至少触发一次采集
@@ -2122,7 +1979,6 @@ class RealUsageRepository(
                 .map { BatteryAppDayRow(pkg = it.pkg, dayId = it.dayId, totalMah = it.totalMah) }
                 .sortedBy { it.dayId }
         }
-
     override suspend fun batteryHealth(now: Instant): BatteryHealth? = withContext(Dispatchers.IO) {
         // 1) 公共 API sticky 电池广播：电量/健康/温度/电压/技术（无需任何额外权限）
         var healthText: String? = null
@@ -2232,9 +2088,7 @@ class RealUsageRepository(
             technology = technology,
         )
     }
-
     // ==================== v2.3.0 应用分类 / 数据管理 / 安装时间线 / 待机监测 ====================
-
     private suspend fun ensureCategoriesSeeded() {
         if (dao.allAppCategories().isEmpty()) {
             val now = System.currentTimeMillis()
@@ -2248,10 +2102,8 @@ class RealUsageRepository(
             )
         }
     }
-
     private fun categoryEntityToModel(e: com.usageguard.data.db.AppCategoryEntity) =
         AppCategory(e.id, e.name, e.color, e.isPreset, e.sortOrder)
-
     /** 补全已安装 + 历史 + 用量记录出现过的应用的自动归类（不覆盖任何已有归属）。 */
     private suspend fun ensureAutoAssignments() {
         val existing = dao.allCategoryAssignments().associateBy { it.pkg }.toMutableMap()
@@ -2273,12 +2125,10 @@ class RealUsageRepository(
         }
         if (fresh.isNotEmpty()) dao.upsertCategoryAssignments(fresh)
     }
-
     override suspend fun appCategories(): List<AppCategory> = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         dao.allAppCategories().map { categoryEntityToModel(it) }
     }
-
     override suspend fun createAppCategory(name: String, color: Int): Int = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         val trimmed = name.trim()
@@ -2293,7 +2143,6 @@ class RealUsageRepository(
             )
         ).toInt()
     }
-
     override suspend fun updateAppCategory(id: Int, name: String?, color: Int?): Boolean = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         val cur = dao.appCategoryById(id) ?: return@withContext false
@@ -2305,7 +2154,6 @@ class RealUsageRepository(
         dao.upsertAppCategory(cur.copy(name = newName, color = color ?: cur.color))
         true
     }
-
     override suspend fun deleteAppCategory(id: Int): Boolean = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         val cur = dao.appCategoryById(id) ?: return@withContext false
@@ -2323,7 +2171,6 @@ class RealUsageRepository(
         dao.deleteCustomCategory(id)
         true
     }
-
     private fun rangeDates(range: Range, now: Instant): Pair<String, String> {
         val from = when (range) {
             Range.ALL -> "1970-01-01"
@@ -2332,7 +2179,6 @@ class RealUsageRepository(
         val to = now.atZone(zone).toLocalDate().format(fmt)
         return from to to
     }
-
     private suspend fun buildCategoryStats(
         range: Range, includeSystem: Boolean, now: Instant,
     ): Triple<List<CategoryStat>, Long, String?> = withContext(Dispatchers.IO) {
@@ -2367,7 +2213,6 @@ class RealUsageRepository(
                     .filterValues { it > 0.0 }
             }.getOrNull()
         } else null
-
         data class Acc(
             var fg: Long = 0, var launches: Int = 0, val days: MutableSet<String> = mutableSetOf(),
             var bgMs: Long = 0, var hasBgMs: Boolean = false, var bgCalls: Int = 0,
@@ -2424,23 +2269,19 @@ class RealUsageRepository(
             .thenByDescending { it.totalMs })
         Triple(stats, totalAll, unAvail)
     }
-
     override suspend fun categoryStats(range: Range, includeSystem: Boolean, now: Instant): CategoryStatsResult {
         val (stats, total, unAvail) = buildCategoryStats(range, includeSystem, now)
         return CategoryStatsResult(range, includeSystem, total, stats, advanced(), unAvail)
     }
-
     override suspend fun categoryApps(categoryId: Int, range: Range, includeSystem: Boolean, now: Instant): List<CategoryAppStat> {
         val (stats, _, _) = buildCategoryStats(range, includeSystem, now)
         return stats.firstOrNull { it.category.id == categoryId }?.apps ?: emptyList()
     }
-
     override suspend fun categoryPkgs(categoryId: Int): Set<String> = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         ensureAutoAssignments()
         dao.allCategoryAssignments().filter { it.categoryId == categoryId }.map { it.pkg }.toSet()
     }
-
     override suspend fun categoryOfApp(pkg: String): Int? = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         dao.categoryAssignmentOf(pkg)?.categoryId ?: run {
@@ -2453,13 +2294,11 @@ class RealUsageRepository(
             cid
         }
     }
-
     override suspend fun categoryAssignmentMap(): Map<String, Int> = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         ensureAutoAssignments()
         dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
     }
-
     override suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = withContext(Dispatchers.IO) {
         // 1) 本地高置信优先：系统 ApplicationInfo.category 与应用内置包名/名称规则，不联网
         com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(pkg)?.let {
@@ -2497,22 +2336,17 @@ class RealUsageRepository(
         }
         null to if (errors.isNotEmpty()) "未识别到可靠分类（${errors.joinToString("；")}）" else "应用宝与酷安均未识别到分类，已保留未分类"
     }
-
     private fun autoPrefs() = appContext.getSharedPreferences("online_classify_auto", Context.MODE_PRIVATE)
-
     private fun saveOnlineSuggestion(pkg: String, cid: Int, source: String) {
         autoPrefs().edit().putString("s_$pkg", "$cid|$source").apply()
     }
-
     private fun clearOnlineSuggestion(pkg: String) {
         autoPrefs().edit().remove("s_$pkg").apply()
     }
-
     private suspend fun catNameById(cid: Int): String {
         ensureCategoriesSeeded()
         return dao.appCategoryById(cid)?.name ?: "#$cid"
     }
-
     override suspend fun onlineCategorySuggestion(pkg: String): Pair<Int, String>? = withContext(Dispatchers.IO) {
         val p = autoPrefs()
         if (p.getBoolean("ignored_$pkg", false)) return@withContext null
@@ -2521,14 +2355,122 @@ class RealUsageRepository(
         val src = raw.substringAfter('|', "")
         cid to src
     }
-
     override suspend fun ignoreOnlineCategorySuggestion(pkg: String) = withContext(Dispatchers.IO) {
         autoPrefs().edit().remove("s_$pkg").putBoolean("ignored_$pkg", true).apply()
     }
-
     override suspend fun lastOnlineClassifySummary(): String =
         autoPrefs().getString("last_summary", "") ?: ""
-
+    private fun onlineSourceLabel(raw: String): String {
+        val cleaned = raw.removePrefix("ONLINE_AUTO ").trim()
+        val inside = Regex("（([^）]*)）").find(cleaned)?.groupValues?.getOrNull(1)
+            ?.replace("一致", "")?.trim()
+        return when {
+            !inside.isNullOrBlank() -> inside
+            cleaned.isNotBlank() -> cleaned
+            else -> "联网识别"
+        }
+    }
+    private fun persistOnlineBatch(batch: OnlineBatch) {
+        val arr = org.json.JSONArray()
+        batch.items.forEach { it ->
+            arr.put(org.json.JSONObject().apply {
+                put("pkg", it.pkg)
+                put("label", it.label)
+                put("kind", it.kind)
+                if (it.categoryId != null) put("categoryId", it.categoryId) else put("categoryId", org.json.JSONObject.NULL)
+                put("source", it.source)
+                put("status", it.status)
+            })
+        }
+        val json = org.json.JSONObject().apply {
+            put("timestamp", batch.timestamp)
+            put("total", batch.total)
+            put("autoClassified", batch.autoClassified)
+            put("suggested", batch.suggested)
+            put("failed", batch.failed)
+            put("canceled", batch.canceled)
+            put("items", arr)
+        }.toString()
+        autoPrefs().edit().putString("last_batch", json).apply()
+    }
+    private fun parseOnlineBatch(): OnlineBatch? {
+        val json = autoPrefs().getString("last_batch", null) ?: return null
+        return runCatching {
+            val o = org.json.JSONObject(json)
+            val arr = o.optJSONArray("items") ?: org.json.JSONArray()
+            val items = ArrayList<OnlineBatchItem>()
+            for (i in 0 until arr.length()) {
+                val x = arr.optJSONObject(i) ?: continue
+                val rawCat = x.opt("categoryId")
+                val cat = if (rawCat == null || rawCat == org.json.JSONObject.NULL) null else x.optInt("categoryId", -1).takeIf { it >= 0 }
+                items.add(
+                    OnlineBatchItem(
+                        pkg = x.optString("pkg", ""),
+                        label = x.optString("label", x.optString("pkg", "")),
+                        kind = x.optString("kind", "AUTO"),
+                        categoryId = cat,
+                        source = x.optString("source", ""),
+                        status = x.optString("status", "AUTO"),
+                    )
+                )
+            }
+            OnlineBatch(
+                timestamp = o.optLong("timestamp", 0L),
+                total = o.optInt("total", 0),
+                autoClassified = o.optInt("autoClassified", 0),
+                suggested = o.optInt("suggested", 0),
+                failed = o.optInt("failed", 0),
+                canceled = o.optBoolean("canceled", false),
+                items = items,
+            )
+        }.getOrNull()
+    }
+    private fun updateOnlineBatchItem(pkg: String, transform: (OnlineBatchItem) -> OnlineBatchItem): Boolean {
+        val batch = parseOnlineBatch() ?: return false
+        var changed = false
+        val items = batch.items.map {
+            if (it.pkg == pkg) {
+                changed = true
+                transform(it)
+            } else it
+        }
+        if (!changed) return false
+        persistOnlineBatch(batch.copy(items = items))
+        return true
+    }
+    override suspend fun lastOnlineBatch(): OnlineBatch? = withContext(Dispatchers.IO) {
+        parseOnlineBatch()
+    }
+    override suspend fun confirmOnlineBatchSuggestion(pkg: String): Boolean = withContext(Dispatchers.IO) {
+        val item = parseOnlineBatch()?.items?.firstOrNull { it.pkg == pkg && it.kind == "SUGGEST" && it.status == "PENDING" }
+            ?: return@withContext false
+        val cid = item.categoryId ?: return@withContext false
+        val ok = assignAppCategory(pkg, cid)
+        if (ok) {
+            updateOnlineBatchItem(pkg) {
+                it.copy(categoryId = cid, source = "手动确认", status = "CONFIRMED")
+            }
+        }
+        ok
+    }
+    override suspend fun modifyOnlineBatchItem(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
+        val ok = assignAppCategory(pkg, categoryId)
+        if (ok) {
+            updateOnlineBatchItem(pkg) {
+                it.copy(categoryId = categoryId, source = "手动修改", status = "MODIFIED")
+            }
+        }
+        ok
+    }
+    override suspend fun ignoreOnlineBatchSuggestion(pkg: String): Boolean = withContext(Dispatchers.IO) {
+        val item = parseOnlineBatch()?.items?.firstOrNull { it.pkg == pkg && it.kind == "SUGGEST" && it.status == "PENDING" }
+            ?: return@withContext false
+        ignoreOnlineCategorySuggestion(pkg)
+        updateOnlineBatchItem(pkg) {
+            it.copy(categoryId = com.usageguard.data.category.CategoryIds.UNCLASSIFIED, source = "已忽略建议", status = "IGNORED")
+        }
+        true
+    }
     override suspend fun classifyUncategorizedOnline(
         onProgress: (done: Int, total: Int, currentLabel: String) -> Unit,
     ): OnlineBatchResult = withContext(Dispatchers.IO) {
@@ -2548,39 +2490,83 @@ class RealUsageRepository(
         var suggested = 0
         var failed = 0
         var canceled = false
-        for ((pkg, label) in targets) {
-            try {
+        val batchItems = ArrayList<OnlineBatchItem>()
+        try {
+            for ((pkg, label) in targets) {
                 kotlinx.coroutines.yield()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                canceled = true
-                break
+                onProgress(done, total, label)
+                val (cid, msg) = onlineClassifyCategory(pkg, label)
+                if (cid != null) {
+                    val ok = runCatching {
+                        val now = System.currentTimeMillis()
+                        dao.upsertCategoryAssignment(
+                            com.usageguard.data.db.AppCategoryAssignment(pkg, cid, "ONLINE_AUTO", now)
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        auto++
+                        batchItems.add(
+                            OnlineBatchItem(
+                                pkg = pkg,
+                                label = label,
+                                kind = "AUTO",
+                                categoryId = cid,
+                                source = onlineSourceLabel(msg),
+                                status = "AUTO",
+                            )
+                        )
+                    } else {
+                        failed++
+                    }
+                } else if (msg.startsWith("低置信建议")) {
+                    val sug = onlineCategorySuggestion(pkg)
+                    if (sug != null) {
+                        suggested++
+                        batchItems.add(
+                            OnlineBatchItem(
+                                pkg = pkg,
+                                label = label,
+                                kind = "SUGGEST",
+                                categoryId = sug.first,
+                                source = onlineSourceLabel(sug.second),
+                                status = "PENDING",
+                            )
+                        )
+                    } else {
+                        failed++
+                    }
+                } else {
+                    failed++
+                }
+                done++
+                onProgress(done, total, label)
             }
-            onProgress(done, total, label)
-            val (cid, msg) = onlineClassifyCategory(pkg, label)
-            if (cid != null) {
-                val ok = runCatching {
-                    val now = System.currentTimeMillis()
-                    val updated = dao.upsertCategoryAssignment(
-                        com.usageguard.data.db.AppCategoryAssignment(pkg, cid, "ONLINE_AUTO", now)
-                    )
-                    true
-                }.getOrDefault(false)
-                if (ok) auto++ else failed++
-            } else if (msg.startsWith("低置信建议")) {
-                suggested++
-            } else {
-                failed++
-            }
-            done++
-            onProgress(done, total, label)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            canceled = true
         }
         val result = OnlineBatchResult(total, auto, suggested, failed, canceled)
         val summary = "共 $total 个未分类应用：自动归类 $auto 个，生成待确认建议 $suggested 个，未识别 $failed 个" +
             if (canceled) "（已停止）" else ""
-        autoPrefs().edit().putString("last_summary", summary).apply()
+        // 取消协程后仍要可靠落盘最近批次，供结果页展示已处理部分
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            autoPrefs().edit().putString("last_summary", summary).apply()
+            if (total > 0) {
+                persistOnlineBatch(
+                    OnlineBatch(
+                        timestamp = System.currentTimeMillis(),
+                        total = total,
+                        autoClassified = auto,
+                        suggested = suggested,
+                        failed = failed,
+                        canceled = canceled,
+                        items = batchItems,
+                    )
+                )
+            }
+        }
         result
     }
-
     override suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         if (dao.appCategoryById(categoryId) == null) return@withContext false
@@ -2590,7 +2576,6 @@ class RealUsageRepository(
         )
         true
     }
-
     override suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         if (dao.appCategoryById(categoryId) == null) return@withContext 0
@@ -2600,7 +2585,6 @@ class RealUsageRepository(
         })
         pkgs.distinct().size
     }
-
     override suspend fun reclassifyApps(dryRun: Boolean): Int = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         ensureAutoAssignments()
@@ -2620,30 +2604,25 @@ class RealUsageRepository(
         if (!dryRun && changed.isNotEmpty()) dao.upsertCategoryAssignments(changed)
         changed.size
     }
-
     override suspend fun categoryManagementRows(): List<Pair<AppCategory, Int>> = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         ensureAutoAssignments()
         val counts = dao.allCategoryAssignments().groupingBy { it.categoryId }.eachCount()
         dao.allAppCategories().map { categoryEntityToModel(it) to (counts[it.id] ?: 0) }
     }
-
     override suspend fun allAppsForCategoryPicker(includeSystem: Boolean): List<AppRow> {
         return allApps(Range.ALL).filter { includeSystem || !it.isSystem }
     }
-
     override suspend fun installEvents(limit: Int): List<InstallEventRow> = withContext(Dispatchers.IO) {
         dao.recentInstallEvents(limit).map {
             InstallEventRow(it.pkg, it.label, it.type, it.ts, it.source, it.versionName)
         }
     }
-
     override suspend fun appInstallEvents(pkg: String, limit: Int): List<InstallEventRow> = withContext(Dispatchers.IO) {
         dao.installEventsOf(pkg, limit).map {
             InstallEventRow(it.pkg, it.label, it.type, it.ts, it.source, it.versionName)
         }
     }
-
     override suspend fun categoryChart(categoryId: Int, range: Range, includeSystem: Boolean, now: Instant): CategoryChartData =
         withContext(Dispatchers.IO) {
             ensureCategoriesSeeded()
@@ -2659,7 +2638,6 @@ class RealUsageRepository(
             suspend fun sumBetween(from: LocalDate, to: LocalDate): Long =
                 dao.dailyUsageBetween(from.format(fmt), to.format(fmt))
                     .filter { it.pkg in filteredPkgs }.sumOf { it.foregroundMs }
-
             when (range) {
                 Range.TODAY -> {
                     val fromMs = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -2724,7 +2702,6 @@ class RealUsageRepository(
                 }
             }
         }
-
     override suspend fun storageBreakdown(): StorageBreakdown = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         val dbFile = appContext.getDatabasePath("usage_guard.db")
@@ -2782,7 +2759,6 @@ class RealUsageRepository(
         StorageBreakdown(dbBytes, walBytes, shmBytes, backupBytes, exportBytes,
             ownSizes.first, ownSizes.third, ownSizes.second, total, tables)
     }
-
     override suspend fun compressDatabase(): Long = withContext(Dispatchers.IO) {
         runCatching {
             val db = database.openHelper.writableDatabase
@@ -2791,9 +2767,7 @@ class RealUsageRepository(
             lenOf(dbFile)
         }.getOrDefault(0L)
     }
-
     private fun lenOf(f: File?): Long = if (f != null && f.exists()) f.length() else 0L
-
     /** 用量管家导出到公共下载目录（API29+ MediaStore）或旧版应用外部目录的文件列表：Uri + 大小。 */
     private fun exportFiles(): List<Pair<Any, Long>> {
         val out = ArrayList<Pair<Any, Long>>()
@@ -2821,7 +2795,6 @@ class RealUsageRepository(
         }
         return out
     }
-
     override suspend fun cleanupStorage(compressDb: Boolean, clearExports: Boolean, clearBackups: Boolean, clearCache: Boolean): StorageCleanupResult =
         withContext(Dispatchers.IO) {
             val before = runCatching { storageBreakdown().totalBytes }.getOrDefault(0L)
@@ -2847,7 +2820,6 @@ class RealUsageRepository(
             val after = runCatching { storageBreakdown().totalBytes }.getOrDefault(0L)
             StorageCleanupResult((before - after).coerceAtLeast(0L), after)
         }
-
     override suspend fun appStorageRow(pkg: String): AppStorageRow? = withContext(Dispatchers.IO) {
         runCatching {
             val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
@@ -2868,7 +2840,6 @@ class RealUsageRepository(
             )
         }.getOrNull()
     }
-
     override suspend fun appStorageRows(): List<AppStorageRow> = withContext(Dispatchers.IO) {
         runCatching {
             val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
@@ -2893,14 +2864,11 @@ class RealUsageRepository(
             }.sortedByDescending { it.totalBytes }
         }.getOrDefault(emptyList())
     }
-
     // ---- 待机耗电监测 ----
-
     private fun currentBatteryLevel(): Int? = runCatching {
         val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
     }.getOrNull()
-
     override suspend fun startStandbyMonitor(auto: Boolean): Long = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord()
         if (open != null) return@withContext open.id
@@ -2911,13 +2879,11 @@ class RealUsageRepository(
             )
         )
     }
-
     override suspend fun stopStandbyMonitor(): Boolean = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord() ?: return@withContext false
         dao.closeStandbyRecord(open.id, System.currentTimeMillis(), currentBatteryLevel())
         true
     }
-
     override suspend fun standbySummary(): StandbySummary = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord()
         val list = dao.recentStandbyRecords(100).map {
@@ -2927,14 +2893,12 @@ class RealUsageRepository(
             StandbyRecordRow(it.id, it.startAt, it.endAt, it.startLevel, it.endLevel, it.auto)
         })
     }
-
     override suspend fun deleteStandbyRecord(id: Long): Boolean = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord()
         if (open?.id == id) return@withContext false
         dao.deleteStandbyRecord(id)
         true
     }
-
     override suspend fun standbyAppDetails(startAt: Long, endAt: Long): List<StandbyAppRow> = withContext(Dispatchers.IO) {
         if (endAt <= startAt) return@withContext emptyList()
         runCatching {
@@ -2973,7 +2937,6 @@ class RealUsageRepository(
             rows.sortedByDescending { it.backgroundMs }
         }.getOrDefault(emptyList())
     }
-
     companion object {
         /** 把 [fromMs, toMs) 会话按整点边界拆成 (段起始毫秒, 段长毫秒) 列表。
          *  23 点段的边界为次日 00:00（跨午夜自然进入新一天，段携带真实起始时间）；
@@ -2993,7 +2956,6 @@ class RealUsageRepository(
             }
             return out
         }
-
         /** 把 [fromMs, toMs) 时长按整点边界拆分到各小时槽（23→0 跨日环绕），返回 hour→毫秒。 */
         fun splitDurationIntoHours(fromMs: Long, toMs: Long, zone: ZoneId): LongArray {
             val perHour = LongArray(24)
@@ -3004,4 +2966,3 @@ class RealUsageRepository(
         }
     }
 }
-

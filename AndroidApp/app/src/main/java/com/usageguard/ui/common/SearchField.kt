@@ -1,5 +1,7 @@
 package com.usageguard.ui.common
 
+import androidx.compose.material3.Text
+
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,7 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.usageguard.ui.theme.Field
+import com.usageguard.ui.theme.ControlField
+import com.usageguard.ui.theme.ControlStroke
 import com.usageguard.ui.theme.Primary
 import com.usageguard.ui.theme.TextPlaceholder
 import com.usageguard.ui.theme.TextMain
@@ -37,9 +40,9 @@ fun SearchField(
         shape = RoundedCornerShape(28.dp),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = Primary,
-            unfocusedBorderColor = Field,
-            focusedContainerColor = Field,
-            unfocusedContainerColor = Field,
+            unfocusedBorderColor = ControlStroke,
+            focusedContainerColor = ControlField,
+            unfocusedContainerColor = ControlField,
             cursorColor = Primary,
             focusedTextColor = TextMain,
             unfocusedTextColor = TextMain,

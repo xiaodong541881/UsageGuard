@@ -28,7 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import com.usageguard.ui.common.Text
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,6 +70,7 @@ import com.usageguard.ui.screens.CategoryStatsScreen
 import com.usageguard.ui.screens.CategoryDetailScreen
 import com.usageguard.ui.screens.CategoryManageScreen
 import com.usageguard.ui.screens.CategoryAssignScreen
+import com.usageguard.ui.screens.OnlineCategoryResultScreen
 import com.usageguard.ui.screens.DisplayScreen
 import com.usageguard.ui.screens.LanguageScreen
 import com.usageguard.ui.screens.NetworkDetailScreen
@@ -135,6 +136,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 生产环境使用真实数据仓库（Room + 系统记录解析）
         AppGraph.init(applicationContext)
+        // v2.5.1：English 模式已撤下，历史英文偏好自动回落为简体中文
+        val bootPrefs = applicationContext.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE)
+        if (bootPrefs.getString("language", "system") == "en") {
+            bootPrefs.edit().putString("language", "zh").apply()
+        }
         UpdateManager.initialize(applicationContext)
         // AppGraph.init 已创建 MonitorManager 并接线事件落库；补一次探针广播注册与通道状态检查
         AppGraph.monitor?.init()
@@ -147,44 +153,30 @@ class MainActivity : ComponentActivity() {
             // 主题档位由设置页写入 prefs（切换时 Activity.recreate() 使此处重新执行）
             val prefs = applicationContext.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE)
             val themeMode = prefs.getString("theme_mode", "system")
-            val lang = prefs.getString("language", "system") ?: "system"
-            val english = when (lang) {
-                "en" -> true
-                "zh" -> false
-                else -> java.util.Locale.getDefault().language == "en"
-            }
-            androidx.compose.runtime.CompositionLocalProvider(
-                com.usageguard.ui.common.LocalUiLanguage provides english
-            ) {
-                UsageGuardTheme(
-                    darkTheme = when (themeMode) {
-                        "light" -> false
-                        "dark" -> true
-                        else -> null
-                    }
-                ) {
-                    UsageGuardApp()
+            UsageGuardTheme(
+                darkTheme = when (themeMode) {
+                    "light" -> false
+                    "dark" -> true
+                    else -> null
                 }
+            ) {
+                UsageGuardApp()
             }
         }
     }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUpdateIntent(intent)
     }
-
     override fun onResume() {
         super.onResume()
         UpdateManager.onAppForeground(applicationContext)
     }
-
     override fun onPause() {
         super.onPause()
         UpdateManager.onAppBackground()
     }
-
     /** 通知“新版本已下载，点击安装”进入 App 时，清掉待安装提示并请求调起系统安装确认。 */
     private fun handleUpdateIntent(intent: Intent?) {
         if (intent?.action == Notifier.ACTION_OPEN_UPDATE_INSTALL) {
@@ -192,7 +184,6 @@ class MainActivity : ComponentActivity() {
             intent.action = null
         }
     }
-
     /** 最近任务隐私保护：FLAG_SECURE 使系统最近任务/截图不再显示本应用内容。 */
     private fun applyHideRecentTasks() {
         val prefs = getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE)
@@ -209,12 +200,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
 /** 全局共享的时间范围状态。 */
 class RangeViewModel : ViewModel() {
     var range by mutableStateOf(Range.TODAY)
 }
-
 /** 主 Tab 导航：确定性地切换到主页面。
  *  popUpTo("home"){inclusive=false} 先弹出当前 tab 的所有栈帧回到首页（保留首页），
  *  launchSingleTop 防止重复入栈。不使用 saveState/restoreState——
@@ -226,7 +215,6 @@ private fun navToMain(navController: androidx.navigation.NavHostController, rout
         launchSingleTop = true
     }
 }
-
 @Composable
 fun UsageGuardApp(
     rangeVm: RangeViewModel = viewModel(),
@@ -256,13 +244,11 @@ fun UsageGuardApp(
         if (!advanced) usageModeVm.mode = UsageMode.SCREEN
     }
     val updateState by UpdateManager.state.collectAsState()
-
     LaunchedEffect(updateState.installRequestToken) {
         if (updateState.installRequestToken > 0L) {
             UpdateManager.launchInstaller(context)
         }
     }
-
     // 每次打开应用自动刷新数据；首次流程完成后也会触发（onboarded false→true）
     // 同时用首次流程选择的方式自动开始监控
     LaunchedEffect(onboarded) {
@@ -287,7 +273,6 @@ fun UsageGuardApp(
             AppGraph.monitor?.autoStartIfNeeded()
         }
     }
-
     // 页面常开时定时刷新：今日屏幕使用时长/小时柱状图/记录数必须随时间实时更新，
 // 不能只在冷启动时算一次。12s 一次，切后台立即停止。
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -311,7 +296,6 @@ fun UsageGuardApp(
             dataTick++
         }
     }
-
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val mainTabs = remember {
@@ -326,7 +310,6 @@ fun UsageGuardApp(
         mainTabs.mapIndexed { index, tab -> tab.route to index }.toMap()
     }
     val onMainTab = mainTabs.any { it.route == currentRoute }
-
     // 页面返回逻辑：次级页走 NavHost 默认返回；主 tab 页返回先回首页，首页再按一次退出
     var lastBackAt by rememberSaveable { mutableStateOf(0L) }
     if (onMainTab) {
@@ -344,7 +327,6 @@ fun UsageGuardApp(
             }
         }
     }
-
     Box(Modifier.fillMaxSize()) {
         Scaffold(
         containerColor = Bg,
@@ -475,8 +457,15 @@ fun UsageGuardApp(
                     onBack = { navController.popBackStack() },
                     onOpenCategory = { id -> navController.navigate("categories/$id") { launchSingleTop = true } },
                     onManage = { navController.navigate("categories/manage") { launchSingleTop = true } },
+                    onOpenOnlineResult = { navController.navigate("categories/online-result") { launchSingleTop = true } },
                     refreshKey = dataTick,
                     monitor = AppGraph.monitor,
+                )
+            }
+            composable("categories/online-result") {
+                OnlineCategoryResultScreen(
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable("categories/manage") {
@@ -737,7 +726,7 @@ fun UsageGuardApp(
                     onAbout = { navController.navigate("about") { launchSingleTop = true } },
                     onDisplay = { navController.navigate("display") { launchSingleTop = true } },
                     onLanguage = { navController.navigate("language") { launchSingleTop = true } },
-                    language = prefs.getString("language", "system") ?: "system",
+                    language = prefs.getString("language", "system")?.let { if (it == "en") "zh" else it } ?: "system",
                     themeMode = prefs.getString("theme_mode", "system") ?: "system",
                     onThemeMode = { mode ->
                         prefs.edit().putString("theme_mode", mode).apply()
@@ -772,10 +761,12 @@ fun UsageGuardApp(
             }
             composable("language") {
                 LanguageScreen(
-                    language = prefs.getString("language", "system") ?: "system",
+                    language = prefs.getString("language", "system")?.let { if (it == "en") "zh" else it } ?: "system",
                     onLanguage = { lang ->
-                        prefs.edit().putString("language", lang).apply()
-                        (context as? Activity)?.recreate()
+                        if (lang != "en") {
+                            prefs.edit().putString("language", lang).apply()
+                            (context as? Activity)?.recreate()
+                        }
                     },
                     onBack = { navController.popBackStack() },
                 )
@@ -1029,6 +1020,4 @@ fun UsageGuardApp(
         }
     }
 }
-
 private data class MainTab(val route: String, val label: String, val icon: ImageVector)
-

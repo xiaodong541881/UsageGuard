@@ -1,5 +1,8 @@
 package com.usageguard.ui.common
 
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
+
 import androidx.compose.foundation.background
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -56,7 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.compose.foundation.Image
@@ -85,7 +87,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 // ---------- 格式化 ----------
-
 fun fmtDuration(ms: Long): String {
     val min = ms / 60_000
     if (min < 1) return "${ms / 1000}秒"
@@ -93,7 +94,6 @@ fun fmtDuration(ms: Long): String {
     val m = min % 60
     return if (h > 0) "${h}小时${m}分" else "${m}分钟"
 }
-
 /** 纵轴时间刻度文案（按分钟）：整小时 → "5小时"，含分钟 → "2小时30分"，不足 1 小时 → "45分钟"。 */
 fun fmtAxisMin(min: Long): String {
     if (min < 60) return "${min}分钟"
@@ -101,7 +101,6 @@ fun fmtAxisMin(min: Long): String {
     val m = min % 60
     return if (m == 0L) "${h}小时" else "${h}小时${m}分"
 }
-
 fun fmtDateTime(ts: Long, now: Long = System.currentTimeMillis()): String {
     val zone = ZoneId.systemDefault()
     val date = Instant.ofEpochMilli(ts).atZone(zone)
@@ -114,7 +113,6 @@ fun fmtDateTime(ts: Long, now: Long = System.currentTimeMillis()): String {
         else -> day.format(DateTimeFormatter.ofPattern("MM-dd"))
     }
 }
-
 fun dayGroupLabel(ts: Long, now: Long = System.currentTimeMillis()): String {
     val zone = ZoneId.systemDefault()
     val day = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
@@ -125,9 +123,7 @@ fun dayGroupLabel(ts: Long, now: Long = System.currentTimeMillis()): String {
         else -> day.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
     }
 }
-
 // ---------- 图表公共件（第 2 步：全局图表格式统一，各图表共用一套刻度/网格/气泡） ----------
-
 /** 纵轴刻度列（0 / 中值 / 最大值，labelSmall 右对齐）。 */
 @Composable
 fun ChartYAxis(tickMax: Int, midTick: String, barAreaHeight: Dp, width: Dp = 34.dp) {
@@ -143,7 +139,6 @@ fun ChartYAxis(tickMax: Int, midTick: String, barAreaHeight: Dp, width: Dp = 34.
         Text("0", style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
     }
 }
-
 /** 水平网格/辅助线：按区域高度 1/4、1/2、3/4 画 3 条细线（置于图表背景层）。 */
 @Composable
 fun ChartGrid(modifier: Modifier = Modifier) {
@@ -156,7 +151,6 @@ fun ChartGrid(modifier: Modifier = Modifier) {
         }
     }
 }
-
 /** 图表气泡区：选中槽位弹出两行提示气泡（不遮柱、宽度随内容自适应，整张卡片宽度内水平居中、点气泡取消）。
  *  @param chartWidth 卡片可用总宽度（含纵轴区，保证气泡视觉居中）；@param bubble 渲染气泡内容（第一行浅色辅助文字、第二行深色粗体数值）。 */
 @Composable
@@ -193,7 +187,6 @@ fun ChartBubbleZone(
         }
     }
 }
-
 /** 气泡两行内容：第一行时间段+指标名（TextSub，可换行居中），第二行数值（TextMain 粗体）。 */
 @Composable
 fun ChartBubbleContent(firstLine: String, secondLine: String) {
@@ -216,9 +209,7 @@ fun ChartBubbleContent(firstLine: String, secondLine: String) {
         )
     }
 }
-
 // ---------- 时间线曲线（首页权限访问 / 应用详情趋势 / 风险分趋势共用） ----------
-
 /** 把数值画成平滑曲线（Catmull-Rom 贝塞尔 + 渐变面积 + 数据点），全零时显示占位文案。
  *  第 2 步统一：纵轴刻度列 + 水平网格线；横轴左右留白一致，首尾标签不贴边、不裁切。
  *  labels 非空时横轴渲染其 5 个均匀采样标签（如周/月按天、近 12 周），否则渲染 0-23 时。 */
@@ -405,9 +396,7 @@ fun TimelineCurve(
         }
     }
 }
-
 // ---------- 范围切换 / 分段控件（第 3 轮统一：容器高 44dp、圆角 24、选项圆角 20、文字 14sp、选中 Primary 白字、颜色动画） ----------
-
 @Composable
 fun AppSegmentedControl(
     labels: List<String>,
@@ -457,7 +446,6 @@ fun AppSegmentedControl(
         }
     }
 }
-
 /** 范围切换（保留原签名，内部走统一分段控件）。 */
 @Composable
 fun RangeSwitcher(
@@ -471,7 +459,6 @@ fun RangeSwitcher(
         onSelect = { onChange(options[it]) }
     )
 }
-
 /** 通用筛选 chip：视觉高约 34dp、圆角 18、13sp；外层热区 ≥44dp。 */
 @Composable
 fun AppFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -496,9 +483,7 @@ fun AppFilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
         )
     }
 }
-
 // ---------- 加载 / 空 / 错误 状态（第 3 轮统一） ----------
-
 @Composable
 fun LoadingState(text: String = "加载中…", modifier: Modifier = Modifier) {
     Column(
@@ -515,14 +500,12 @@ fun LoadingState(text: String = "加载中…", modifier: Modifier = Modifier) {
         Text(text, fontSize = 13.sp, color = TextFaint)
     }
 }
-
 @Composable
 fun EmptyState(text: String, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
         Text(text, fontSize = 14.sp, color = TextFaint, textAlign = TextAlign.Center)
     }
 }
-
 @Composable
 fun ErrorState(text: String, onRetry: (() -> Unit)? = null, modifier: Modifier = Modifier) {
     Column(
@@ -536,9 +519,7 @@ fun ErrorState(text: String, onRetry: (() -> Unit)? = null, modifier: Modifier =
         }
     }
 }
-
 // ---------- 卡片 ----------
-
 @Composable
 fun ListRow(
     pkg: String, label: String, secondLine: String? = null,
@@ -566,7 +547,6 @@ fun ListRow(
         trailing()
     }
 }
-
 @Composable
 fun AppIcon(pkg: String, label: String, size: Dp = 48.dp) {
     val ctx = LocalContext.current
@@ -600,7 +580,6 @@ fun AppIcon(pkg: String, label: String, size: Dp = 48.dp) {
         ) {}
     }
 }
-
 @Composable
 fun SectionTitle(title: String, action: String? = null, onAction: (() -> Unit)? = null) {
     Row(
@@ -626,9 +605,7 @@ fun SectionTitle(title: String, action: String? = null, onAction: (() -> Unit)? 
         }
     }
 }
-
 // ---------- 设置页分组导航组件 ----------
-
 /** 圆角图标容器（设置分组行左侧图标）。 */
 @Composable
 fun IconTile(
@@ -644,7 +621,6 @@ fun IconTile(
         contentAlignment = Alignment.Center
     ) { content() }
 }
-
 /** 行尾右箭头。 */
 @Composable
 fun Chevron() {
@@ -655,13 +631,11 @@ fun Chevron() {
         modifier = Modifier.size(22.dp)
     )
 }
-
 /** 分组内行间分隔线（左侧留出图标区）。 */
 @Composable
-fun InsetDivider() {
-    Box(Modifier.fillMaxWidth().padding(start = 72.dp).height(1.dp).background(Line))
+fun InsetDivider(modifier: Modifier = Modifier.padding(horizontal = 16.dp)) {
+    Box(Modifier.fillMaxWidth().then(modifier).height(1.dp).background(Line))
 }
-
 /** 分组底部脚注说明。 */
 @Composable
 fun GroupFooter(text: String) {
@@ -672,7 +646,6 @@ fun GroupFooter(text: String) {
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
     )
 }
-
 /** 设置分组行：图标 + 标题 + 副标题 + 尾部内容 + 箭头（热区 ≥44dp）。 */
 @Composable
 fun SettingsSectionRow(
@@ -714,7 +687,6 @@ fun SettingsSectionRow(
         if (showChevron) Chevron()
     }
 }
-
 /** 带开关的设置行（点击整行也切换开关）。 */
 @Composable
 fun SwitchRow(
@@ -733,11 +705,10 @@ fun SwitchRow(
         showChevron = false,
         enabled = enabled,
         trailing = {
-            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+            AppSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         }
     )
 }
-
 /** 按天柱状图（周 7 根带日期标签；月 30 根紧凑）。
  *  第 2 步统一：纵轴刻度列 + 水平网格线 + 圆角柱 + 点击柱子弹两行气泡（点其他柱切换、点空白/再点取消）；
  *  周/月（7~31 点）保留「平均」虚线，说明文字统一放在图表上方独立图例行（右对齐）；

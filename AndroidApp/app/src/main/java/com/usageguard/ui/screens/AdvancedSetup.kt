@@ -1,5 +1,8 @@
 package com.usageguard.ui.screens
 
+import androidx.compose.material3.Text
+
+import com.usageguard.ui.common.appTextFieldColors
 import android.Manifest
 import com.usageguard.ui.common.rememberPersistentScrollState
 import android.content.Context
@@ -37,7 +40,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -83,7 +85,6 @@ data class AdvancedSetupState(
     val busy: Boolean = false,
     val runNext: () -> Unit = {},
 )
-
 /** 首次引导：基础模式（默认）/ 高级模式二选一。 */
 @Composable
 fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> Unit) {
@@ -91,7 +92,6 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
     var basicMode by rememberSaveable { mutableStateOf(true) }
     var usageOk by remember { mutableStateOf(UsageStatsCollector(context).hasUsageAccess()) }
     var setupState by remember { mutableStateOf(AdvancedSetupState()) }
-
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, e ->
@@ -103,7 +103,6 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
     }
-
     Column(Modifier.fillMaxSize()) {
         Column(
             Modifier
@@ -118,7 +117,6 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
             Text("选择使用模式", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Text("默认基础模式，只统计屏幕使用时长；需要高级记录时再开启", fontSize = 12.sp, color = TextSub)
             Spacer(Modifier.height(10.dp))
-
             OnboardModeCard(
                 title = "基础模式",
                 badge = "推荐",
@@ -137,7 +135,6 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
                 onClick = { basicMode = false },
             )
             Spacer(Modifier.height(16.dp))
-
             if (basicMode) {
                 Text(
                     if (usageOk) "使用情况访问已授权，可以直接进入应用"
@@ -164,7 +161,6 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
             }
             Spacer(Modifier.height(16.dp))
         }
-
         Column(
             Modifier
                 .fillMaxWidth()
@@ -214,7 +210,6 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
         }
     }
 }
-
 @Composable
 private fun OnboardModeCard(
     title: String,
@@ -272,7 +267,6 @@ private fun OnboardModeCard(
         Text(desc, fontSize = 12.sp, color = TextFaint)
     }
 }
-
 @Composable
 private fun BasicAccessCard(usageOk: Boolean, onOpenUsageAccess: () -> Unit) {
     Card(
@@ -311,7 +305,6 @@ private fun BasicAccessCard(usageOk: Boolean, onOpenUsageAccess: () -> Unit) {
         }
     }
 }
-
 /** 高级采集内容：三通道选择 + 对应步骤 + 可选「先用基础模式进入」；由引导页与高级采集设置页共用。 */
 @Composable
 fun AdvancedSetupBody(
@@ -328,7 +321,6 @@ fun AdvancedSetupBody(
     val failure by monitor.pairingFailure.collectAsState()
     val rootState by monitor.root.state.collectAsState()
     val rootChecking = rootState == RootShell.State.CHECKING
-
     var usageOk by remember { mutableStateOf(UsageStatsCollector(context).hasUsageAccess()) }
     var developerEnabled by remember { mutableStateOf(isDeveloperOptionsEnabled(context)) }
     var notificationsGranted by remember {
@@ -343,7 +335,6 @@ fun AdvancedSetupBody(
     var manualCode by rememberSaveable { mutableStateOf("") }
     var showManual by rememberSaveable { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(-1) }
-
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, e ->
@@ -365,7 +356,6 @@ fun AdvancedSetupBody(
         askedNotifications = true
         notificationsGranted = granted
     }
-
     val trusted = trust == AirModePairingManager.PairingTrustState.PAIRED
     val connecting = pairingState == AirModePairingManager.PairingState.CONNECTING
     val connectionFailed = trusted && failure != null
@@ -375,7 +365,6 @@ fun AdvancedSetupBody(
         AirModePairingManager.PairingState.PAIRING,
         AirModePairingManager.PairingState.CONNECTING,
     )
-
     data class Step(
         val title: String,
         val desc: String,
@@ -383,7 +372,6 @@ fun AdvancedSetupBody(
         val done: Boolean,
         val run: () -> Unit,
     )
-
     // 统一高级采集设置页：从未保存过通道时不默认选中，也不展示任何通道步骤，先让用户明确选择。
     val hasChannel = !highlightSavedOnly || mon.hasSavedMethod
     val steps = buildList {
@@ -472,7 +460,6 @@ fun AdvancedSetupBody(
     }
     val current = if (!hasChannel) -1 else steps.indexOfFirst { !it.done }
     val busy = mon.starting || connecting
-
     LaunchedEffect(hasChannel, current, busy, steps.map { it.done }, mon.method) {
         onStateChanged(
             AdvancedSetupState(
@@ -483,7 +470,6 @@ fun AdvancedSetupBody(
             )
         )
     }
-
     val active = mon.advanced && (mon.running || mon.starting)
     MonitorManager.Method.entries.filter { it != MonitorManager.Method.NETWORK }.forEach { m ->
         val label = when (m) {
@@ -540,7 +526,6 @@ fun AdvancedSetupBody(
         }
         Spacer(Modifier.height(8.dp))
     }
-
     if (active) {
         Text(
             "高级采集正在运行，如需切换通道请先在设置页「停止监控」",
@@ -562,7 +547,6 @@ fun AdvancedSetupBody(
             fontSize = 12.sp, color = TextSub
         )
         Spacer(Modifier.height(8.dp))
-
         steps.forEachIndexed { i, s ->
         val status = when {
             s.done -> 2
@@ -631,7 +615,7 @@ fun AdvancedSetupBody(
                         Text("手动输入配对码", fontSize = 13.sp, color = TextSub)
                     }
                     if (showManual) {
-                        OutlinedTextField(
+                        OutlinedTextField(colors = appTextFieldColors(),
                             value = manualCode,
                             onValueChange = { if (it.length <= 6) manualCode = it },
                             singleLine = true,
@@ -662,7 +646,6 @@ fun AdvancedSetupBody(
         Spacer(Modifier.height(6.dp))
         }
     }
-
     if (onUseBasic != null) {
         Spacer(Modifier.height(4.dp))
         TextButton(
@@ -671,7 +654,6 @@ fun AdvancedSetupBody(
         ) { Text("先用基础模式进入", fontSize = 14.sp, color = TextSub) }
     }
 }
-
 /** 统一高级采集设置页：通道切换、配对/授权步骤与开启入口。 */
 @Composable
 fun AdvancedSetupScreen(monitor: MonitorManager, onBack: () -> Unit) {

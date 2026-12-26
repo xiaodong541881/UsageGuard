@@ -1,5 +1,14 @@
 package com.usageguard.ui.screens
 
+import androidx.compose.material3.Text
+
+import com.usageguard.data.repo.OnlineBatch
+import com.usageguard.ui.common.appTextFieldColors
+import com.usageguard.ui.common.AppSwitch
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +49,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -94,28 +102,23 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 
 private fun catColor(argb: Int): Color = Color(argb)
-
 private fun catFmtBytes(b: Long): String = when {
     b < 1024 -> "$b B"
     b < 1024 * 1024 -> String.format("%.1f KB", b / 1024.0)
     b < 1024L * 1024L * 1024L -> String.format("%.1f MB", b / 1024.0 / 1024.0)
     else -> String.format("%.2f GB", b / 1024.0 / 1024.0 / 1024.0)
 }
-
 private fun niceMaxMinutes(v: Int): Int {
     if (v <= 0) return 10
     val candidates = listOf(5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080, 20160, 43200, 100000)
     return candidates.firstOrNull { it >= v } ?: ((v + 59) / 60 * 60)
 }
-
 private fun fmtMinutesAxis(m: Int): String = if (m >= 120) {
     val h = m / 60
     val rem = m % 60
     if (rem == 0) "${h}小时" else "${h}小时${rem}分"
 } else "${m}分钟"
-
 // ==================== 首页应用分类卡片 ====================
-
 @Composable
 fun HomeCategoryCard(
     repo: UsageRepository,
@@ -165,15 +168,14 @@ fun HomeCategoryCard(
         }
     }
 }
-
 // ==================== 分类统计页 ====================
-
 @Composable
 fun CategoryStatsScreen(
     repo: UsageRepository,
     onBack: () -> Unit,
     onOpenCategory: (Int) -> Unit,
     onManage: () -> Unit,
+    onOpenOnlineResult: () -> Unit = {},
     refreshKey: Long = 0L,
     monitor: MonitorManager? = null,
 ) {
@@ -186,9 +188,20 @@ fun CategoryStatsScreen(
     var autoDone by remember { mutableStateOf(0) }
     var autoTotal by remember { mutableStateOf(0) }
     var autoSummary by remember { mutableStateOf("") }
+    var lastBatch by remember { mutableStateOf<OnlineBatch?>(null) }
     var autoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    LaunchedEffect(Unit) {
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(Unit, resumeTick, refreshKey) {
         autoSummary = runCatching { repo.lastOnlineClassifySummary() }.getOrDefault("")
+        lastBatch = runCatching { repo.lastOnlineBatch() }.getOrNull()
     }
     val result by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced, localTick) {
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
@@ -214,7 +227,7 @@ fun CategoryStatsScreen(
                         Text("包含系统应用", fontSize = 14.sp, color = TextMain)
                         Text(if (includeSystem) "系统应用计入总时长与分类排行" else "系统应用已从总时长与排行中剔除", fontSize = 11.sp, color = TextFaint)
                     }
-                    Switch(checked = includeSystem, onCheckedChange = { includeSystem = it })
+                    AppSwitch(checked = includeSystem, onCheckedChange = { includeSystem = it })
                 }
                 if (!advanced) {
                     Spacer(Modifier.height(6.dp))
@@ -234,9 +247,11 @@ fun CategoryStatsScreen(
                         autoDone = 0
                         autoTotal = 0
                         autoSummary = "正在联网分类…"
+                        val startedAt = System.currentTimeMillis()
                         autoJob = scope.launch {
                             var lastDone = 0
                             var lastTotal = 0
+                            var openResult = false
                             try {
                                 val r = repo.classifyUncategorizedOnline { done, total, label ->
                                     autoDone = done
@@ -245,16 +260,28 @@ fun CategoryStatsScreen(
                                     lastTotal = total
                                     if (total > 0) autoSummary = "正在联网分类 $done/$total：$label"
                                 }
-                                autoSummary = "共 ${r.total} 个未分类应用：自动归类 ${r.autoClassified} 个，待确认建议 ${r.suggested} 个，未识别 ${r.failed} 个" +
-                                    if (r.canceled) "（已停止）" else ""
+                                if (r.total > 0) {
+                                    autoSummary = "共 ${r.total} 个未分类应用：自动归类 ${r.autoClassified} 个，待确认建议 ${r.suggested} 个，未识别 ${r.failed} 个" +
+                                        if (r.canceled) "（已停止）" else ""
+                                    openResult = true
+                                } else {
+                                    autoSummary = "当前没有未分类应用，无需联网分类"
+                                }
                             } catch (e: kotlinx.coroutines.CancellationException) {
-                                autoSummary = "已停止：已处理 $lastDone/$lastTotal 个未分类应用，已有归类结果已保留"
+                                val latest = runCatching { repo.lastOnlineBatch() }.getOrNull()
+                                if (latest != null && latest.total > 0 && latest.timestamp >= startedAt) {
+                                    autoSummary = "共 ${latest.total} 个未分类应用：自动归类 ${latest.autoClassified} 个，待确认建议 ${latest.suggested} 个，未识别 ${latest.failed} 个（已停止）"
+                                    openResult = true
+                                } else {
+                                    autoSummary = "已停止：已处理 $lastDone/$lastTotal 个未分类应用，已有归类结果已保留"
+                                }
                             } catch (t: Throwable) {
                                 autoSummary = "联网分类未完成：${t.message ?: "未知错误"}"
                             } finally {
                                 autoRunning = false
                                 autoJob = null
                                 localTick++
+                                if (openResult) onOpenOnlineResult()
                             }
                         }
                     }
@@ -275,6 +302,27 @@ fun CategoryStatsScreen(
                 if (!autoRunning) {
                     Spacer(Modifier.width(8.dp))
                     Text("开始 ›", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Primary)
+                }
+            }
+            val batch = lastBatch
+            if (batch != null) {
+                InsetDivider()
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = !autoRunning) { onOpenOnlineResult() }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("最近一次分类结果", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "共 ${batch.total} 个：自动归类 ${batch.autoClassified} · 待确认建议 ${batch.suggested} · 未识别 ${batch.failed}" +
+                                if (batch.canceled) "（中途停止）" else "",
+                            fontSize = 11.sp, color = TextSub, lineHeight = 16.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("查看结果 ›", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Primary)
                 }
             }
         }
@@ -299,7 +347,6 @@ fun CategoryStatsScreen(
         Spacer(Modifier.height(24.dp))
     }
 }
-
 @Composable
 private fun CategoryRankRow(st: CategoryStat, onClick: () -> Unit) {
     Row(
@@ -323,9 +370,7 @@ private fun CategoryRankRow(st: CategoryStat, onClick: () -> Unit) {
         }
     }
 }
-
 // ==================== 分类详情页 ====================
-
 @Composable
 fun CategoryDetailScreen(
     categoryId: Int,
@@ -463,7 +508,6 @@ fun CategoryDetailScreen(
         Spacer(Modifier.height(24.dp))
     }
 }
-
 @Composable
 private fun CategoryBars(
     labels: List<String>,
@@ -551,7 +595,6 @@ private fun CategoryBars(
         }
     }
 }
-
 @Composable
 private fun CategoryAppRow(
     app: CategoryAppStat,
@@ -632,9 +675,7 @@ private fun CategoryAppRow(
     }
     }
 }
-
 // ==================== 分类管理页 ====================
-
 @Composable
 fun CategoryManageScreen(
     repo: UsageRepository,
@@ -711,7 +752,6 @@ fun CategoryManageScreen(
         }
         Spacer(Modifier.height(24.dp))
     }
-
     if (showCreate || editTarget != null) {
         CategoryEditDialog(
             initial = editTarget,
@@ -772,7 +812,6 @@ fun CategoryManageScreen(
         )
     }
 }
-
 @Composable
 private fun CategoryEditDialog(
     initial: AppCategory?,
@@ -786,7 +825,7 @@ private fun CategoryEditDialog(
         title = { Text(if (initial == null) "新建分类" else "编辑分类") },
         text = {
             Column {
-                OutlinedTextField(
+                OutlinedTextField(colors = appTextFieldColors(),
                     value = name, onValueChange = { if (it.length <= 12) name = it },
                     label = { Text("分类名称") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
@@ -810,9 +849,7 @@ private fun CategoryEditDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
-
 // ==================== 分类应用管理（搜索/多选/全选） ====================
-
 @Composable
 fun CategoryAssignScreen(
     categoryId: Int,
@@ -901,7 +938,7 @@ fun CategoryAssignScreen(
                                 fontSize = 11.sp, color = TextFaint, maxLines = 1,
                             )
                         }
-                        androidx.compose.material3.Switch(
+                        AppSwitch(
                             checked = checked,
                             onCheckedChange = { c -> selected = if (c) selected + app.pkg else selected - app.pkg },
                         )
@@ -941,9 +978,7 @@ fun CategoryAssignScreen(
         }
     }
 }
-
 // ==================== 底部选择器：应用页筛选 / 应用详情归类 ====================
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryFilterSheet(
@@ -990,7 +1025,6 @@ fun CategoryFilterSheet(
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppCategoryAssignSheet(
@@ -1050,5 +1084,3 @@ fun AppCategoryAssignSheet(
         )
     }
 }
-
-

@@ -1,5 +1,9 @@
 package com.usageguard.ui.screens
 
+import androidx.compose.material3.Text
+
+import com.usageguard.ui.common.appTextFieldColors
+import com.usageguard.ui.common.AppSwitch
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -33,7 +37,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,16 +90,13 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val Danger = Color(0xFFD64545)
-
 private data class RootModuleDiag(val modules: List<String>, val processes: List<String>, val error: String?)
-
 private fun rootShell(cmd: String): String? = runCatching {
     val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
     val out = p.inputStream.bufferedReader().use { it.readText() }
     val ok = p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0
     if (ok) out else null
 }.getOrNull()
-
 private fun readRootModuleDiag(): RootModuleDiag {
     val ls = rootShell("ls -1 /data/adb/modules 2>/dev/null")
     if (ls == null) return RootModuleDiag(emptyList(), emptyList(), "未授予 Root 或读取失败")
@@ -111,7 +111,6 @@ private fun readRootModuleDiag(): RootModuleDiag {
     }.take(15)
     return RootModuleDiag(modules, procs, null)
 }
-
 @Composable
 private fun SubTopBar(title: String, onBack: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -119,20 +118,20 @@ private fun SubTopBar(title: String, onBack: () -> Unit) {
         Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
     }
 }
-
 @Composable
-private fun SelectRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun SelectRow(label: String, selected: Boolean, enabled: Boolean = true, note: String? = null, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-        if (selected) Icon(Icons.Filled.Check, null, tint = Primary, modifier = Modifier.size(20.dp))
+        Text(label, fontSize = 15.sp, color = if (enabled) TextMain else TextFaint, modifier = Modifier.weight(1f))
+        if (note != null) {
+            Text(note, fontSize = 12.sp, color = TextFaint, modifier = Modifier.padding(end = 6.dp))
+        }
+        if (selected && enabled) Icon(Icons.Filled.Check, null, tint = Primary, modifier = Modifier.size(20.dp))
     }
 }
-
 // ================= 显示 D =================
-
 @Composable
 fun DisplayScreen(themeMode: String, onThemeMode: (String) -> Unit, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -159,9 +158,7 @@ fun DisplayScreen(themeMode: String, onThemeMode: (String) -> Unit, onBack: () -
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ================= 语言 C =================
-
 @Composable
 fun LanguageScreen(language: String, onLanguage: (String) -> Unit, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -173,20 +170,18 @@ fun LanguageScreen(language: String, onLanguage: (String) -> Unit, onBack: () ->
                 InsetDivider()
                 SelectRow("简体中文", language == "zh") { onLanguage("zh") }
                 InsetDivider()
-                SelectRow("English", language == "en") { onLanguage("en") }
+                SelectRow("English", false, enabled = false, note = "暂不可用") { }
             }
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "选择「跟随系统」时：系统为中文显示简体中文，系统为英文显示 English，其他语言回落为简体中文。切换后立即生效。",
+            "当前版本仅提供简体中文；选择「跟随系统」时统一显示简体中文。English 暂不可用，后续版本重新提供。",
             fontSize = 12.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp), lineHeight = 17.sp,
         )
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ================= 联网详情（39）：仅展示该应用 TCP/UDP 记录，按小时分块，默认折叠 =================
-
 @Composable
 fun NetworkDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Unit) {
     var range by remember { mutableStateOf(Range.TODAY) }
@@ -255,7 +250,6 @@ fun NetworkDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Unit) 
         Spacer(Modifier.height(24.dp))
     }
 }
-
 private fun hourLabel(key: String): String {
     val parts = key.split(" ")
     if (parts.size != 2) return key
@@ -268,7 +262,6 @@ private fun hourLabel(key: String): String {
     }
     return "$day ${parts[1]}"
 }
-
 @Composable
 private fun NetEventCard(r: NetRecordRow) {
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
@@ -296,9 +289,7 @@ private fun NetEventCard(r: NetRecordRow) {
         }
     }
 }
-
 // ================= 安装 / 卸载 / 更新时间线 =================
-
 @Composable
 fun InstallTimelineScreen(repo: UsageRepository, onBack: () -> Unit) {
     val events by produceState<List<InstallEventRow>?>(null) {
@@ -359,14 +350,11 @@ fun InstallTimelineScreen(repo: UsageRepository, onBack: () -> Unit) {
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ================= 应用存储占用 =================
-
 /** v2.5.0：应用存储占用列表内存缓存，返回页面先显示上次数据，不整页重载。 */
 private object AppStorageCache {
     @Volatile var rows: List<AppStorageRow>? = null
 }
-
 @Composable
 fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit, onOpenDetail: (String) -> Unit = {}) {
     val context = LocalContext.current
@@ -452,7 +440,6 @@ fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit, onOpenDetail: (S
         }
     }
 }
-
 private fun lastUsedLabel(ts: Long?): String {
     if (ts == null || ts <= 0L) return "系统未提供"
     val d = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).toLocalDate()
@@ -463,7 +450,6 @@ private fun lastUsedLabel(ts: Long?): String {
         else -> d.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
     }
 }
-
 @Composable
 fun AppStorageDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Unit, onOpenAppDetail: (String) -> Unit = {}) {
     var row by remember(pkg) { mutableStateOf(AppStorageCache.rows?.firstOrNull { it.pkg == pkg }) }
@@ -502,7 +488,7 @@ fun AppStorageDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Uni
                                 Text(fmtAxisMinOf(v), fontSize = 14.sp, color = TextSub)
                             }
                         }
-                        InsetDivider()
+                        InsetDivider(Modifier)
                         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                             Text("合计", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
                             Text(fmtAxisMinOf(r.totalBytes), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
@@ -531,9 +517,7 @@ fun AppStorageDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Uni
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ================= 自有存储占用 + 综合清理 =================
-
 @Composable
 fun OwnStorageScreen(repo: UsageRepository, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -659,7 +643,6 @@ fun OwnStorageScreen(repo: UsageRepository, onBack: () -> Unit) {
         )
     }
 }
-
 private fun fmtAxisMinOf(bytes: Long): String {
     if (bytes <= 0) return "0 B"
     val units = arrayOf("B", "KB", "MB", "GB", "TB")
@@ -668,9 +651,7 @@ private fun fmtAxisMinOf(bytes: Long): String {
     while (v >= 1024 && i < units.lastIndex) { v /= 1024; i++ }
     return if (i == 0) "${bytes} B" else "%.2f %s".format(v, units[i])
 }
-
 // ================= 待机耗电监测 B =================
-
 @Composable
 fun StandbyScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 0L, onOpenDetail: (Long) -> Unit = {}) {
     val context = LocalContext.current
@@ -707,7 +688,7 @@ fun StandbyScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 
                         Text("自动监测", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                         Text("熄屏且未充电时自动记录", fontSize = 11.sp, color = TextFaint)
                     }
-                    Switch(checked = autoEnabled, onCheckedChange = { checked ->
+                    AppSwitch(checked = autoEnabled, onCheckedChange = { checked ->
                         autoEnabled = checked
                         prefs.edit().putBoolean("standby_auto_enabled", checked).apply()
                     })
@@ -786,10 +767,8 @@ fun StandbyScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 
         Spacer(Modifier.height(24.dp))
     }
 }
-
 private fun fmtTime(ts: Long): String =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()))
-
 @Composable
 private fun StandbyRow(r: StandbyRecordRow, onClick: () -> Unit = {}, onDelete: () -> Unit) {
     val dur = ((r.endAt ?: System.currentTimeMillis()) - r.startAt).coerceAtLeast(0L)
@@ -810,7 +789,6 @@ private fun StandbyRow(r: StandbyRecordRow, onClick: () -> Unit = {}, onDelete: 
         TextButton(onClick = onDelete) { Text("删除", fontSize = 12.sp, color = Danger) }
     }
 }
-
 /** 64：待机历史记录详情页，展示时段信息、应用后台时长与可得耗电（拿不到时说明原因）。 */
 @Composable
 fun StandbyDetailScreen(repo: UsageRepository, recordId: Long, onBack: () -> Unit) {
@@ -913,9 +891,7 @@ fun StandbyDetailScreen(repo: UsageRepository, recordId: Long, onBack: () -> Uni
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ================= 耗电诊断 A =================
-
 @Composable
 fun BatteryDiagnosisScreen(
     repo: UsageRepository,
@@ -1072,9 +1048,7 @@ fun BatteryDiagnosisScreen(
         Spacer(Modifier.height(24.dp))
     }
 }
-
 // ================= 每日 / 每周总结（站内报告页） =================
-
 @Composable
 fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -1100,14 +1074,12 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
     var dailyEnabled by remember { mutableStateOf(prefs.getBoolean("report_daily_enabled", true)) }
     var weeklyEnabled by remember { mutableStateOf(prefs.getBoolean("report_weekly_enabled", true)) }
     var editTime by remember { mutableStateOf<Pair<String, String>?>(null) }
-
     fun persist() {
         prefs.edit()
             .putBoolean("report_daily_enabled", dailyEnabled)
             .putBoolean("report_weekly_enabled", weeklyEnabled)
             .apply()
     }
-
     Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.DailyReport.1")).padding(horizontal = 16.dp)) {
         SubTopBar("使用总结", onBack)
         Text(
@@ -1186,21 +1158,21 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
                         Text("每天 ${prefs.getString("report_daily_time", "22:30")}", fontSize = 11.sp, color = TextFaint)
                     }
                     TextButton(onClick = { editTime = "daily" to "" }) { Text("改时间", fontSize = 12.sp, color = Primary) }
-                    androidx.compose.material3.Switch(checked = dailyEnabled, onCheckedChange = {
+                    AppSwitch(checked = dailyEnabled, onCheckedChange = {
                         dailyEnabled = it
                         persist()
                         ReportAlarms.sync(context)
                         Toast.makeText(context, if (it) "已开启每日总结通知" else "已关闭每日总结通知", Toast.LENGTH_SHORT).show()
                     })
                 }
-                InsetDivider()
+                InsetDivider(Modifier)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("每周总结", fontSize = 14.sp, color = TextMain)
                         Text("每周日 ${prefs.getString("report_weekly_time", "20:30")}", fontSize = 11.sp, color = TextFaint)
                     }
                     TextButton(onClick = { editTime = "weekly" to "" }) { Text("改时间", fontSize = 12.sp, color = Primary) }
-                    androidx.compose.material3.Switch(checked = weeklyEnabled, onCheckedChange = {
+                    AppSwitch(checked = weeklyEnabled, onCheckedChange = {
                         weeklyEnabled = it
                         persist()
                         ReportAlarms.sync(context)
@@ -1211,7 +1183,6 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(24.dp))
     }
-
     editTime?.let { (kind, _) ->
         val key = if (kind == "daily") "report_daily_time" else "report_weekly_time"
         val cur = prefs.getString(key, if (kind == "daily") "22:30" else "20:30") ?: "22:30"
@@ -1223,11 +1194,11 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
             text = {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = hh, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) hh = it }, label = { Text("时") }, singleLine = true, modifier = Modifier.width(100.dp))
+                        OutlinedTextField(colors = appTextFieldColors(),value = hh, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) hh = it }, label = { Text("时") }, singleLine = true, modifier = Modifier.width(100.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(":", fontSize = 18.sp, color = TextMain)
                         Spacer(Modifier.width(10.dp))
-                        OutlinedTextField(value = mm, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) mm = it }, label = { Text("分") }, singleLine = true, modifier = Modifier.width(100.dp))
+                        OutlinedTextField(colors = appTextFieldColors(),value = mm, onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) mm = it }, label = { Text("分") }, singleLine = true, modifier = Modifier.width(100.dp))
                     }
                     Spacer(Modifier.height(6.dp))
                     Text("24 小时制，例如 22:30。系统可能为省电小幅延迟触发。", fontSize = 11.sp, color = TextFaint)
@@ -1251,9 +1222,5 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
         )
     }
 }
-
 private fun colorOfHex(hex: String): Color =
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color(0xFF9E9E9E))
-
-
-

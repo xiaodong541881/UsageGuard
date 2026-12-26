@@ -1,4 +1,5 @@
 package com.usageguard.ui.screens
+import com.usageguard.ui.common.InsetDivider
 
 import android.widget.Toast
 import com.usageguard.ui.common.rememberPersistentScrollState
@@ -24,7 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import com.usageguard.ui.common.Text
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -159,7 +160,7 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = Line)
+                InsetDivider(Modifier)
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     StatCell("${a.targetSdk}", "目标 SDK", Modifier.weight(1f))
@@ -209,11 +210,11 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 PathRow("安装包路径", a.sourceDir)
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = Line)
+                InsetDivider(Modifier)
                 Spacer(Modifier.height(10.dp))
                 PathRow("内部数据路径", a.dataDir)
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = Line)
+                InsetDivider(Modifier)
                 Spacer(Modifier.height(10.dp))
                 PathRow("外部数据路径", a.externalDir)
             }
@@ -269,7 +270,7 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
                             Text(abi, fontSize = 11.sp, color = TextFaint)
                         }
                         if (i < a.nativeLibs.lastIndex) {
-                            HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                            InsetDivider()
                         }
                     }
                 }
@@ -432,7 +433,7 @@ private fun ComponentGroup(title: String, items: List<ComponentRow>) {
                     }
                 }
                 if (i < items.lastIndex) {
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = Line)
+                    InsetDivider()
                 }
             }
         }
