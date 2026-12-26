@@ -394,7 +394,7 @@ fun AppDetailScreen(
         Column(
             Modifier
                 .weight(1f)
-                .verticalScroll(rememberPersistentScrollState("AppDetailScreen.AppDetailScreen.1"))
+                .verticalScroll(rememberPersistentScrollState("AppDetailScreen.AppDetailScreen.$pkg", ready = bundle != null))
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
         ) {
             // 应用管理卡：进入详情页立即固定渲染（骨架/占位），异步数据回来原位填充；不迟到插入、不重叠、不跳动

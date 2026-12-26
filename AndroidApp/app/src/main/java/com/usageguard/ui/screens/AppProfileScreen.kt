@@ -116,7 +116,7 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberPersistentScrollState("AppProfileScreen.ProfileContent.1"))
+            .verticalScroll(rememberPersistentScrollState("AppProfileScreen.ProfileContent.$pkg"))
             .padding(horizontal = 16.dp)
     ) {
         // ① 顶部卡片：图标 + 名称 + 包名（复制）+ 4 等分统计

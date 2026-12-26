@@ -260,8 +260,18 @@ data class TrafficSummary(
     val mobileTxBytes: Long = 0L,
     /** 趋势桶：标签与上下行字节（按小时/天/周聚合自系统 bucket 时间戳，拿不到时为空）。 */
     val trend: List<TrafficTrendPoint> = emptyList(),
+    /** Wi-Fi 趋势桶（与 trend 同一组分格，仅统计 Wi-Fi 类型）。 */
+    val wifiTrend: List<TrafficTrendPoint> = emptyList(),
+    /** 移动网络趋势桶（与 trend 同一组分格，仅统计移动网络类型）。 */
+    val mobileTrend: List<TrafficTrendPoint> = emptyList(),
 )
 data class TrafficTrendPoint(val label: String, val rxBytes: Long, val txBytes: Long)
+/** 按网络类型选择对应的趋势分格：0 全部、1 Wi-Fi、2 移动网络。 */
+internal fun TrafficSummary.trendForFilter(netFilter: Int): List<TrafficTrendPoint> = when (netFilter) {
+    1 -> wifiTrend
+    2 -> mobileTrend
+    else -> trend
+}
 /** 区间内通知次数摘要（notification_daily 按包统计；仅日期/包名/次数，无内容）。 */
 data class NotificationCountRow(val pkg: String, val label: String, val count: Int)
 /** 应用使用限制配置（本地 SharedPreferences 存储；超限时由 UsageLimitReminder 发通知提醒，不强制拦截）。 */

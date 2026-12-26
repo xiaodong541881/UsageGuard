@@ -83,15 +83,7 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
-        <receiver
-            android:name=".monitor.AppChangeReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.PACKAGE_ADDED" />
-                <action android:name="android.intent.action.PACKAGE_REMOVED" />
-                <data android:scheme="package" />
-            </intent-filter>
-        </receiver>
+        <!-- 应用安装/卸载监听已改为 UsageGuardApp 内动态注册（Android 8.0+ 清单静态接收器收不到隐式包广播） -->
         <!-- v2.3.0：待机耗电监测（熄屏自动开始，亮屏/接电结束；只读电量广播） -->
         <receiver
             android:name=".monitor.StandbyStateReceiver"

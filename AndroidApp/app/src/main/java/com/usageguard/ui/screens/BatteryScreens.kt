@@ -970,7 +970,7 @@ fun BatteryAppDetailScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberPersistentScrollState("BatteryScreens.BatteryAppDetailScreen.1"))
+            .verticalScroll(rememberPersistentScrollState("BatteryScreens.BatteryAppDetailScreen.$pkg", ready = !advanced || display != null))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(onBack = onBack, title = titleLabel, subtitle = pkg)

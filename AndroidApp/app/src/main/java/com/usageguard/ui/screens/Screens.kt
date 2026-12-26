@@ -98,6 +98,7 @@ import com.usageguard.data.repo.AppTrafficRow
 import com.usageguard.data.repo.AppRow
 import com.usageguard.data.repo.AppSort
 import com.usageguard.data.repo.TrafficSummary
+import com.usageguard.data.repo.trendForFilter
 import com.usageguard.data.repo.BatteryDayRow
 import com.usageguard.data.repo.BatteryStateRow
 import com.usageguard.data.repo.EventLogRow
@@ -190,6 +191,12 @@ private data class HomeSnapshot(
     val batteryDays: List<BatteryDayRow>? = null,
     val savedAt: Long = 0L,
 )
+/** 冷启动首屏加载提示状态：仅在进程内首次加载时展示「刷新中/正在读取」，之后切换页面或自动刷新不再闪现。 */
+internal object ColdStartHintState {
+    @Volatile var homeFirstLoadDone = false
+    @Volatile var appsFirstLoadDone = false
+    @Volatile var categoryAssignFirstLoadDone = false
+}
 private object HomeSnapshotCache {
     // 按「仓库 + 时间范围」分别缓存，切到总共再切回不用重新等待
     private val cache = java.util.WeakHashMap<UsageRepository, MutableMap<Range, HomeSnapshot>>()
@@ -243,9 +250,12 @@ fun HomeScreen(
     var foreground by remember { mutableStateOf(true) }
     var pendingInstallPkgs by remember { mutableStateOf<List<String>>(emptyList()) }
     val homeScope = rememberCoroutineScope()
-    LaunchedEffect(refreshKey, foreground, repo) {
-        if (!foreground) return@LaunchedEffect
-        pendingInstallPkgs = runCatching { repo.pendingNewInstallApps() }.getOrDefault(emptyList())
+    LaunchedEffect(foreground, repo) {
+        // 新装待分类提示独立于整页刷新轮询（只读本地 prefs），新装识别写入后 2 秒内即可更新首页顶部提示条
+        while (foreground) {
+            pendingInstallPkgs = runCatching { repo.pendingNewInstallApps() }.getOrDefault(emptyList())
+            kotlinx.coroutines.delay(2000)
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -306,6 +316,7 @@ fun HomeScreen(
             lastLoadedAt = System.currentTimeMillis()
             lastRefreshKey = refreshKey
             refreshing = false
+            ColdStartHintState.homeFirstLoadDone = true
             saveSnapshot()
         }
         val hasCache = HomeSnapshotCache.get(repo, range)?.home != null
@@ -364,7 +375,7 @@ fun HomeScreen(
                     // 与「应用 / 记录」统一的无返回箭头大标题顶栏
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("首页", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                        if (refreshing) {
+                        if (refreshing && !ColdStartHintState.homeFirstLoadDone) {
                             Spacer(Modifier.width(8.dp))
                             Text("刷新中…", fontSize = 11.sp, color = TextFaint)
                         }
@@ -837,13 +848,14 @@ fun AppsScreen(
     val cacheKey = range.name + "_" + java.time.LocalDate.now()
     val cached = remember(cacheKey) { AppsSnapshotCache.get(cacheKey) }
     var refreshing by remember { mutableStateOf(false) }
-    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(cached, range, refreshKey, tick) {
+    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(initialValue = cached, cached, range, refreshKey, tick) {
         refreshing = true
         runCatching { repo.appsOverview(range, Instant.now()) }.getOrNull()?.let {
             value = it
             AppsSnapshotCache.put(cacheKey, it)
         }
         refreshing = false
+        ColdStartHintState.appsFirstLoadDone = true
     }
     val all = overviewState?.first ?: emptyList()
     val allLoaded = overviewState != null
@@ -905,9 +917,12 @@ fun AppsScreen(
             Text("应用", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
             Text(
-                if (!allLoaded) "正在读取应用列表…"
-                else if (refreshing) "已安装 ${all.size} · 已卸载 ${uninstalled.size} · 刷新中…"
-                else "已安装 ${all.size} · 已卸载 ${uninstalled.size}",
+                when {
+                    !allLoaded -> if (!ColdStartHintState.appsFirstLoadDone) "正在读取应用列表…" else ""
+                    refreshing && !ColdStartHintState.appsFirstLoadDone ->
+                        "已安装 ${all.size} · 已卸载 ${uninstalled.size} · 刷新中…"
+                    else -> "已安装 ${all.size} · 已卸载 ${uninstalled.size}"
+                },
                 fontSize = 13.sp, color = TextSub
             )
         }
@@ -1685,11 +1700,12 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
                             fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
                         )
                         Spacer(Modifier.height(6.dp))
-                        if (traffic.trend.isEmpty()) {
+                        val selectedTrend = traffic.trendForFilter(netFilter)
+                        if (selectedTrend.isEmpty()) {
                             Text("该时间范围暂无流量记录。", fontSize = 11.sp, color = TextFaint)
                         } else if (range == Range.TODAY) {
                             val totals = LongArray(24) { i ->
-                                traffic.trend.getOrNull(i)?.let { it.rxBytes + it.txBytes } ?: 0L
+                                selectedTrend.getOrNull(i)?.let { it.rxBytes + it.txBytes } ?: 0L
                             }
                             if (totals.all { it == 0L }) {
                                 Text("该时间范围暂无流量记录。", fontSize = 11.sp, color = TextFaint)
@@ -1705,7 +1721,7 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
                                 )
                             }
                         } else {
-                            val points = traffic.trend.map { TrendPoint(it.label, it.rxBytes + it.txBytes) }
+                            val points = selectedTrend.map { TrendPoint(it.label, it.rxBytes + it.txBytes) }
                             TrendBars(
                                 points = points,
                                 valueLabel = "流量",
@@ -2091,7 +2107,7 @@ fun SettingsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("Screens.SettingsScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
         Spacer(Modifier.height(8.dp))

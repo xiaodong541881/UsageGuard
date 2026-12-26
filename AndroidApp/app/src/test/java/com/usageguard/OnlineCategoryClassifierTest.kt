@@ -42,4 +42,33 @@ class OnlineCategoryClassifierTest {
         assertEquals(CategoryIds.TOOLS, p.categoryId)
         assertEquals("low", p.confidence)
     }
+
+    @Test fun ignoresFooterHotCategoryAnchorOnYybPage() {
+        // 应用宝详情页没有目标应用真实分类，但页脚/导航含“热门分类”里的“视频”链接，不能当成应用分类
+        val html = """
+            <html><head><title>DeepSeek-官方正版软件</title></head>
+            <body><div>com.deepseek.chat</div>
+            <div class="HotCategory_categoryItem__x"><a href="/category/video">视频</a></div>
+            <div class="HotCategory_categoryItem__x"><a href="/category/social">社交</a></div>
+            </body></html>
+        """.trimIndent()
+        val p = OnlineCategoryClassifier.parsePage(html, "com.deepseek.chat", "DeepSeek")
+        assertNull(p.categoryId)
+        assertEquals("low", p.confidence)
+    }
+
+    @Test fun newsTitleContainingVideoStillMapsNewsLow() {
+        val html = """<html><head><title>示例新闻视频频道</title></head><body>com.x.y</body></html>"""
+        val p = OnlineCategoryClassifier.parsePage(html, "com.x.y", "示例")
+        assertEquals(CategoryIds.NEWS, p.categoryId)
+        assertEquals("low", p.confidence)
+    }
+
+    @Test fun conflictingHighSourcesDoNotAutoAssign() {
+        val a = "应用宝" to OnlineCategoryClassifier.Parsed(CategoryIds.NEWS, "high", "新闻资讯", null)
+        val b = "酷安" to OnlineCategoryClassifier.Parsed(CategoryIds.VIDEO, "high", "视频", null)
+        val (cid, tag) = OnlineCategoryClassifier.combine(listOf(a, b))
+        assertNull(cid)
+        assertEquals(true, tag.startsWith("CONFLICT"))
+    }
 }

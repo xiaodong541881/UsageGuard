@@ -863,7 +863,7 @@ fun UsageCategoryDetailScreen(
         Modifier
             .fillMaxSize()
             .background(Bg)
-            .verticalScroll(rememberPersistentScrollState("UsageScreens.UsageCategoryDetailScreen.1"))
+            .verticalScroll(rememberPersistentScrollState("UsageScreens.UsageCategoryDetailScreen.${cat.name}"))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(

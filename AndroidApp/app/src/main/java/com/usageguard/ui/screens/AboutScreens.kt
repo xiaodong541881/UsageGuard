@@ -311,7 +311,7 @@ fun ChangelogDetailScreen(
     onBack: () -> Unit,
 ) {
     val entry = ChangelogData.entries.firstOrNull { it.version == version }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AboutScreens.ChangelogDetailScreen.1")).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AboutScreens.ChangelogDetailScreen.$version")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {

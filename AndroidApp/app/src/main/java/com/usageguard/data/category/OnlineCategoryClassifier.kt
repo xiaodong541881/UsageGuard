@@ -23,6 +23,7 @@ object OnlineCategoryClassifier {
         "音乐" to CategoryIds.MUSIC, "音频" to CategoryIds.MUSIC, "音乐音频" to CategoryIds.MUSIC,
         "电台" to CategoryIds.MUSIC, "播客" to CategoryIds.MUSIC,
         "资讯阅读" to CategoryIds.NEWS, "新闻" to CategoryIds.NEWS, "新闻资讯" to CategoryIds.NEWS,
+        "资讯" to CategoryIds.NEWS, "头条" to CategoryIds.NEWS,
         "阅读" to CategoryIds.READING, "图书" to CategoryIds.READING, "电子书" to CategoryIds.READING,
         "学习" to CategoryIds.READING, "教育" to CategoryIds.READING, "考试" to CategoryIds.READING,
         "办公商务" to CategoryIds.WORK, "办公" to CategoryIds.WORK, "效率" to CategoryIds.WORK,
@@ -43,7 +44,7 @@ object OnlineCategoryClassifier {
         "摄影剪辑" to CategoryIds.PHOTO, "相机" to CategoryIds.PHOTO,
         "工具" to CategoryIds.TOOLS, "实用工具" to CategoryIds.TOOLS, "系统工具" to CategoryIds.TOOLS,
         "安全" to CategoryIds.TOOLS, "文件管理" to CategoryIds.TOOLS, "浏览器" to CategoryIds.TOOLS,
-        "输入法" to CategoryIds.TOOLS, "清理" to CategoryIds.TOOLS,
+        "输入法" to CategoryIds.TOOLS, "清理" to CategoryIds.TOOLS, "AI" to CategoryIds.TOOLS,
         "游戏" to CategoryIds.GAME, "休闲益智" to CategoryIds.GAME, "动作射击" to CategoryIds.GAME,
         "角色扮演" to CategoryIds.GAME, "策略塔防" to CategoryIds.GAME, "模拟经营" to CategoryIds.GAME,
         "体育竞速" to CategoryIds.GAME, "棋牌" to CategoryIds.GAME, "网络游戏" to CategoryIds.GAME,
@@ -51,13 +52,13 @@ object OnlineCategoryClassifier {
         "系统" to CategoryIds.SYSTEM,
     )
 
-    /** 未分类时允许的兜底关键词（只作为低置信建议）。 */
+    /** 未分类时允许的兜底关键词（只作为低置信建议；新闻/阅读词排在视频前，避免标题里出现“视频”就归视频）。 */
     private val looseMap: List<Pair<String, Int>> = listOf(
-        "社交" to CategoryIds.SOCIAL, "聊天" to CategoryIds.SOCIAL,
+        "新闻" to CategoryIds.NEWS, "资讯" to CategoryIds.NEWS, "日报" to CategoryIds.NEWS, "时报" to CategoryIds.NEWS,
+        "阅读" to CategoryIds.READING, "学习" to CategoryIds.READING, "图书" to CategoryIds.READING, "小说" to CategoryIds.READING,
         "视频" to CategoryIds.VIDEO, "影视" to CategoryIds.VIDEO, "直播" to CategoryIds.VIDEO,
         "音乐" to CategoryIds.MUSIC, "音频" to CategoryIds.MUSIC,
-        "新闻" to CategoryIds.NEWS, "资讯" to CategoryIds.NEWS,
-        "阅读" to CategoryIds.READING, "学习" to CategoryIds.READING, "图书" to CategoryIds.READING,
+        "社交" to CategoryIds.SOCIAL, "聊天" to CategoryIds.SOCIAL,
         "办公" to CategoryIds.WORK, "效率" to CategoryIds.WORK,
         "金融" to CategoryIds.FINANCE, "银行" to CategoryIds.FINANCE, "理财" to CategoryIds.FINANCE,
         "购物" to CategoryIds.SHOPPING, "电商" to CategoryIds.SHOPPING,
@@ -96,10 +97,6 @@ object OnlineCategoryClassifier {
     )
     private val jsonLdNameRe = Regex(""""name"\s*:\s*"([^"]{1,160})"""", RegexOption.IGNORE_CASE)
     private val titleRe = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-    private val labelRegionRe = Regex(
-        """<(?:a|span|div|li)[^>]*(?:class|id|data-[a-z-]+)\s*=\s*["'][^"']*(?:category|cat-|crumb|tag|classify|app-info)[^"']*["'][^>]*>(.*?)</(?:a|span|div|li)>""",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
     private val tagRe = Regex("<[^>]+>")
 
     private fun stripTags(s: String): String = tagRe.replace(s, " ").replace("&nbsp;", " ").replace("&amp;", "&")
@@ -140,16 +137,8 @@ object OnlineCategoryClassifier {
             val content = contentRe.find(tag)?.groupValues?.getOrNull(1) ?: continue
             mapStoreCategory(content)?.let { return Parsed(it, "high", content, appName) }
         }
-        // 3) 分类标签区域节点（只取短文本，避免整个段落）
-        for (m in labelRegionRe.findAll(html)) {
-            val text = stripTags(m.groupValues.getOrNull(1).orEmpty())
-            if (text.isEmpty() || text.length > 40) continue
-            mapStoreCategory(text)?.let { return Parsed(it, "high", text, appName) }
-            // 节点形如 "分类：工具 / 效率"
-            val afterColon = text.substringAfter('：', "").substringAfter(':', "").trim()
-            if (afterColon.isNotEmpty()) mapStoreCategory(afterColon)?.let { return Parsed(it, "high", afterColon, appName) }
-        }
-        // 4) 低置信：页面标题/关键词里的分类词
+        // 3) 低置信：只从页面标题/关键词提取功能词；不再扫描整页分类节点，
+        //    避免把应用宝页脚/导航的“热门分类（视频/社交…）”当成目标应用分类。
         val lowSource = buildString {
             title?.let { append(it).append(' ') }
             Regex("""<meta[^>]+name\s*=\s*["']keywords["'][^>]*>""", RegexOption.IGNORE_CASE).find(html)?.value?.let {
@@ -160,11 +149,21 @@ object OnlineCategoryClassifier {
         return Parsed(loose, "low", null, appName)
     }
 
-    /** 将多个商店结果按置信度/一致性合并：两源一致>单源高置信>低置信建议。 */
+    /**
+     * 将多个商店结果按置信度/一致性合并：两源一致高置信 > 单源高置信 > 低置信双源一致；
+     * 多源高置信分类冲突时不自动写入，返回 CONFLICT 供调用方保留未分类并提示。
+     */
     fun combine(results: List<Pair<String, Parsed>>): Pair<Int?, String> {
         val highs = results.filter { it.second.confidence == "high" && it.second.categoryId != null }
-        if (highs.size >= 2 && highs.map { it.second.categoryId }.distinct().size == 1) {
-            return highs.first().second.categoryId to "HIGH（${highs.joinToString("+") { it.first }}一致）"
+        if (highs.size >= 2) {
+            val distinct = highs.map { it.second.categoryId }.distinct()
+            if (distinct.size == 1) {
+                return highs.first().second.categoryId to "HIGH（${highs.joinToString("+") { it.first }}一致）"
+            }
+            val desc = highs.joinToString("；") { (src, p) ->
+                "$src：${p.rawCategory ?: "#${p.categoryId}"}"
+            }
+            return null to "CONFLICT（$desc）"
         }
         if (highs.isNotEmpty()) {
             return highs.first().second.categoryId to "HIGH（${highs.first().first}）"

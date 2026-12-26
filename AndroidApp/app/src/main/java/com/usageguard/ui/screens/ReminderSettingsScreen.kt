@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -51,7 +53,7 @@ import com.usageguard.ui.theme.TextSub
 fun ReminderSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE) }
-    var sub by remember { mutableStateOf<String?>(null) }
+    var sub by rememberSaveable { mutableStateOf<String?>(null) }
     // 系统返回键/返回手势先回到提醒与目标列表，再返回才退出本页
     BackHandler(enabled = sub != null) { sub = null }
     var tick by remember { mutableStateOf(0) }
@@ -67,7 +69,7 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
         Triple("battery", "电量提醒", "阈值可修改"),
     )
     if (sub == null) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ReminderSettingsScreen.list.1")).padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -100,7 +102,7 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
         val title = items.first { it.first == key }.second
         var enabled by remember(key, tick) { mutableStateOf(prefs.getBoolean("reminder_$key", false)) }
         var value by remember(key, tick) { mutableStateOf(prefs.getInt("reminder_${key}_value", defaultReminderValue(key))) }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ReminderSettingsScreen.sub.$key")).padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { sub = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }

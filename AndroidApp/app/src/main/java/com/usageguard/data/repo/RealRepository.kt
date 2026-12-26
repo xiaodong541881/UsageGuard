@@ -424,28 +424,65 @@ class RealUsageRepository(
     /** 全部已安装应用（含已停用）：包集合与元数据统一取自系统快照（三通道 + PM 回退，缓存），
      *  保证来源分类卡六桶之和 == 已安装总数（含已停用）。 */
     private suspend fun syncInstallHistory(nowMs: Long) {
-        val snaps = systemQuery.snapshots()
-        val installed = snaps.filter { it.installed }.associateBy { it.pkg }
+        val promptPrefix = com.usageguard.data.category.NewInstallCategoryPrompt
+        val baselineAt = promptPrefix.ensureScanBaseline(appContext, nowMs)
         val old = dao.allInstallHistory().associateBy { it.pkg }
-        for (s in installed.values) {
-            val prev = old[s.pkg]
-            if (prev == null || prev.uninstalledAt != null) {
+        // 不要依赖可能过期的包清单缓存：每 12 秒刷新先用 PackageManager 当前安装集合做差分，
+        // 只有发现新增/卸载（或首次建库）才重建系统快照，避免小米等系统拦截 PACKAGE_ADDED 广播时漏掉新装应用。
+        val liveInstalled: Set<String> = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                pm.getInstalledApplications(0).map { it.packageName }.toSet()
+            }
+        }.getOrElse {
+            systemQuery.snapshots().filter { it.installed }.map { it.pkg }.toSet()
+        }
+        val newPkgs = liveInstalled.filter { old[it] == null || old[it]?.uninstalledAt != null }
+        val removedPkgs = old.values.filter { it.pkg !in liveInstalled && it.uninstalledAt == null }
+        // 先快速处理新装提示（只读 PackageManager 单包信息，不等系统快照重建），随后再重建快照补安装历史。
+        if (old.isNotEmpty() && baselineAt > 0L && newPkgs.isNotEmpty()) {
+            for (pkg in newPkgs) {
+                val firstInstall = runCatching {
+                    withContext(Dispatchers.IO) {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(pkg, 0).firstInstallTime
+                    }
+                }.getOrDefault(0L)
+                if (firstInstall > baselineAt) {
+                    val ai = runCatching {
+                        withContext(Dispatchers.IO) { pm.getApplicationInfo(pkg, 0) }
+                    }.getOrNull()
+                    com.usageguard.data.category.AppInstallClassifier.assignAndPromptIfNeeded(
+                        appContext, dao, pkg, ai, nowMs, allowExistingUnclassified = true,
+                    )
+                }
+            }
+        }
+        if (newPkgs.isNotEmpty() || removedPkgs.isNotEmpty() || old.isEmpty()) {
+            systemQuery.invalidate()
+            val snaps = systemQuery.snapshots()
+            val installed = snaps.filter { it.installed }.associateBy { it.pkg }
+            for (pkg in newPkgs) {
+                val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                val snap = installed[pkg] ?: com.usageguard.data.source.AppSnapshot(
+                    pkg = pkg,
+                    system = ai != null && (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0,
+                    installed = true,
+                )
+                val label = labelOf(pkg)
                 dao.upsertInstallHistory(
                     com.usageguard.data.db.AppInstallHistory(
-                        pkg = s.pkg, label = labelOf(s.pkg), source = s.source.label,
+                        pkg = pkg, label = label, source = snap.source.label,
                         installedAt = nowMs, uninstalledAt = null, lastSeenAt = nowMs,
                     )
                 )
                 dao.insertInstallEvent(
                     com.usageguard.data.db.InstallEventEntity(
-                        pkg = s.pkg, label = labelOf(s.pkg), type = "INSTALL",
-                        ts = nowMs, source = s.source.label,
+                        pkg = pkg, label = label, type = "INSTALL",
+                        ts = nowMs, source = snap.source.label,
                     )
                 )
             }
-        }
-        for (prev in old.values) {
-            if (prev.pkg !in installed && prev.uninstalledAt == null) {
+            for (prev in removedPkgs) {
                 dao.markUninstalled(prev.pkg, nowMs)
                 dao.insertInstallEvent(
                     com.usageguard.data.db.InstallEventEntity(
@@ -455,6 +492,8 @@ class RealUsageRepository(
                 )
             }
         }
+        // 基线推进到本次扫描开始时间：之后安装的应用由下一次刷新/补扫处理
+        promptPrefix.setScanBaseline(appContext, nowMs)
     }
     override suspend fun uninstalledApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
         val nowMs = now.toEpochMilli()
@@ -668,14 +707,15 @@ class RealUsageRepository(
             ?: return@withContext TrafficSummary(emptyList(), unavailableReason = "当前系统不支持 NetworkStatsManager")
         val byUid = HashMap<Int, LongArray>() // [rx, tx]
         var wifiRx = 0L; var wifiTx = 0L; var mobileRx = 0L; var mobileTx = 0L
-        val trendRx = HashMap<Long, Long>(); val trendTx = HashMap<Long, Long>()
+        var totalRxAll = 0L; var totalTxAll = 0L
         var okCount = 0
+        val usableTypes = ArrayList<Int>()
+        val failMsgs = ArrayList<String>()
         val types = listOf(
             ConnectivityManager.TYPE_WIFI,
             ConnectivityManager.TYPE_MOBILE,
             ConnectivityManager.TYPE_ETHERNET,
         )
-        val failMsgs = ArrayList<String>()
         for (type in types) {
             try {
                 val stats = usm.querySummary(type, null, startMs, endMs)
@@ -686,22 +726,21 @@ class RealUsageRepository(
                         val arr = byUid.getOrPut(bucket.uid) { LongArray(2) }
                         arr[0] += bucket.rxBytes
                         arr[1] += bucket.txBytes
+                        totalRxAll += bucket.rxBytes
+                        totalTxAll += bucket.txBytes
                         if (type == ConnectivityManager.TYPE_WIFI) { wifiRx += bucket.rxBytes; wifiTx += bucket.txBytes }
                         if (type == ConnectivityManager.TYPE_MOBILE) { mobileRx += bucket.rxBytes; mobileTx += bucket.txBytes }
-                        val bts = bucket.startTimeStamp
-                        if (bts > 0L) {
-                            trendRx.merge(bts, bucket.rxBytes, Long::plus)
-                            trendTx.merge(bts, bucket.txBytes, Long::plus)
-                        }
                     }
                 } finally {
                     stats.close()
                 }
+                usableTypes += type
                 okCount++
             } catch (e: SecurityException) {
                 failMsgs.add("缺少「使用情况访问」权限")
             } catch (e: Exception) {
-                failMsgs.add(e.javaClass.simpleName)
+                // 部分机型不支持以太网/移动网络查询（如 NPE），属于系统类型不可用，不向用户暴露异常类名
+                failMsgs.add("部分网络类型系统不支持")
             }
         }
         if (okCount == 0) {
@@ -709,6 +748,59 @@ class RealUsageRepository(
                 emptyList(),
                 unavailableReason = "无法读取系统流量统计：${failMsgs.distinct().joinToString("；").ifBlank { "系统限制" }}",
             )
+        }
+        // 趋势：对每个真实时间窗口分别 querySummary，再按窗口起点汇总，绝不把整段汇总桶塞进第一格
+        val trendRx = HashMap<Long, Long>()
+        val trendTx = HashMap<Long, Long>()
+        val wifiTrendRx = HashMap<Long, Long>()
+        val wifiTrendTx = HashMap<Long, Long>()
+        val mobileTrendRx = HashMap<Long, Long>()
+        val mobileTrendTx = HashMap<Long, Long>()
+        val nowMs = now.toEpochMilli()
+        val windows = com.usageguard.data.repo.trafficTrendWindows(range, now, ZoneId.systemDefault())
+        var trendQueryFailed = false
+        for ((ws, weRaw) in windows) {
+            val we = minOf(weRaw, nowMs)
+            if (we <= ws) continue
+            var rx = 0L
+            var tx = 0L
+            var wifiRxWin = 0L
+            var wifiTxWin = 0L
+            var mobileRxWin = 0L
+            var mobileTxWin = 0L
+            for (type in usableTypes) {
+                try {
+                    val st = usm.querySummary(type, null, ws, we)
+                    try {
+                        val b = NetworkStats.Bucket()
+                        while (st.hasNextBucket()) {
+                            st.getNextBucket(b)
+                            rx += b.rxBytes
+                            tx += b.txBytes
+                            when (type) {
+                                ConnectivityManager.TYPE_WIFI -> {
+                                    wifiRxWin += b.rxBytes
+                                    wifiTxWin += b.txBytes
+                                }
+                                ConnectivityManager.TYPE_MOBILE -> {
+                                    mobileRxWin += b.rxBytes
+                                    mobileTxWin += b.txBytes
+                                }
+                            }
+                        }
+                    } finally {
+                        st.close()
+                    }
+                } catch (_: Exception) {
+                    trendQueryFailed = true
+                }
+            }
+            trendRx[ws] = rx
+            trendTx[ws] = tx
+            wifiTrendRx[ws] = wifiRxWin
+            wifiTrendTx[ws] = wifiTxWin
+            mobileTrendRx[ws] = mobileRxWin
+            mobileTrendTx[ws] = mobileTxWin
         }
         val connections = HashMap<String, Int>()
         val connEventsByPkg = HashMap<String, Int>()
@@ -749,22 +841,30 @@ class RealUsageRepository(
             )
         }
         val note = buildString {
-            append("来自系统 NetworkStats（Wi-Fi / 移动网络 / 以太网按 UID 汇总）")
-            if (failMsgs.isNotEmpty()) append("；部分类型不可用：${failMsgs.distinct().joinToString("、")}")
+            append("来自系统 NetworkStats（Wi-Fi / 移动网络 / 以太网按 UID 按真实时间窗口汇总）")
+            if (failMsgs.isNotEmpty()) append("；部分网络类型系统不支持，已跳过")
+            if (trendQueryFailed) append("；部分时段分桶查询失败，趋势仅显示成功时段")
+            val rowsSum = list.sumOf { it.rxBytes + it.txBytes }
+            if (totalRxAll + totalTxAll > rowsSum) append("；合计含系统或共享 UID 的流量，不归属到单个应用")
             append("；连接地址数来自本地已采集的联网记录（去重 IP:端口）")
         }
-        // 趋势桶：按时间范围补全完整分格（今天 24 小时 / 本周 7 天 / 本月整月 / 最近 12 周），无流量留空
-        val trend = buildAlignedTrafficTrend(range, now, ZoneId.systemDefault(), trendRx, trendTx)
+        // 趋势桶：按真实时间窗口补全完整分格（今天 24 小时 / 本周 7 天 / 本月整月 / 最近 12 周），无流量留空
+        val zone0 = ZoneId.systemDefault()
+        val trend = com.usageguard.data.repo.buildAlignedTrafficTrend(range, now, zone0, trendRx, trendTx)
+        val wifiTrend = com.usageguard.data.repo.buildAlignedTrafficTrend(range, now, zone0, wifiTrendRx, wifiTrendTx)
+        val mobileTrend = com.usageguard.data.repo.buildAlignedTrafficTrend(range, now, zone0, mobileTrendRx, mobileTrendTx)
         TrafficSummary(
             rows = list,
-            totalRxBytes = list.sumOf { it.rxBytes },
-            totalTxBytes = list.sumOf { it.txBytes },
+            totalRxBytes = totalRxAll,
+            totalTxBytes = totalTxAll,
             sourceNote = note,
             wifiRxBytes = wifiRx,
             wifiTxBytes = wifiTx,
             mobileRxBytes = mobileRx,
             mobileTxBytes = mobileTx,
             trend = trend,
+            wifiTrend = wifiTrend,
+            mobileTrend = mobileTrend,
         )
     }
     override suspend fun syncInfo(): SyncInfo = withContext(Dispatchers.IO) {
@@ -2104,9 +2204,56 @@ class RealUsageRepository(
     }
     private fun categoryEntityToModel(e: com.usageguard.data.db.AppCategoryEntity) =
         AppCategory(e.id, e.name, e.color, e.isPreset, e.sortOrder)
+    private fun pkgLabelForCategory(pkg: String): String =
+        runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault("")
+    @Volatile private var manualSamplesCache: List<com.usageguard.data.category.ManualCategorySample>? = null
+    private suspend fun manualCategorySamples(): List<com.usageguard.data.category.ManualCategorySample> {
+        manualSamplesCache?.let { return it }
+        val list = dao.allCategoryAssignments()
+            .filter { it.source == "USER" && it.categoryId != com.usageguard.data.category.CategoryIds.UNCLASSIFIED }
+            .map {
+                com.usageguard.data.category.ManualCategorySample(
+                    pkg = it.pkg,
+                    label = pkgLabelForCategory(it.pkg),
+                    categoryId = it.categoryId,
+                )
+            }
+        manualSamplesCache = list
+        return list
+    }
+    /** 规则升级一次性重算：保留用户手动分类，其余自动项（含旧的联网自动项）按新规则重新计算。 */
+    private suspend fun migrateCategoryRulesIfNeeded() {
+        val p = autoPrefs()
+        if (p.getInt("category_rules_version", 1) >= 2) return
+        val all = dao.allCategoryAssignments()
+        val now = System.currentTimeMillis()
+        val samples = manualCategorySamples()
+        val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
+        val updates = ArrayList<com.usageguard.data.db.AppCategoryAssignment>()
+        for (a in all) {
+            if (a.source == "USER") continue
+            val isSys = snaps[a.pkg]?.system ?: isSystemPackage(a.pkg)
+            val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }
+                .getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
+                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples,
+            )
+            if (cid != a.categoryId || src != a.source) {
+                updates += a.copy(categoryId = cid, source = src, updatedAt = now)
+            }
+        }
+        if (updates.isNotEmpty()) dao.upsertCategoryAssignments(updates)
+        p.edit()
+            .putInt("category_rules_version", 2)
+            .remove("last_batch")
+            .putString("last_summary", "已按新的高可信分类规则重算自动归类（手动分类保持不变），可重新一键联网分类")
+            .apply()
+    }
     /** 补全已安装 + 历史 + 用量记录出现过的应用的自动归类（不覆盖任何已有归属）。 */
     private suspend fun ensureAutoAssignments() {
+        migrateCategoryRulesIfNeeded()
         val existing = dao.allCategoryAssignments().associateBy { it.pkg }.toMutableMap()
+        val samples = manualCategorySamples()
         val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList())
         val installedSystems = snaps.associate { it.pkg to it.system }
         val known = LinkedHashSet<String>()
@@ -2120,7 +2267,9 @@ class RealUsageRepository(
             if (!AppLabel.isPackageName(pkg)) continue
             val isSys = installedSystems[pkg] ?: isSystemPackage(pkg)
             val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
-            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(pkg, androidCat, isSys)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
+                pkg, androidCat, isSys, pkgLabelForCategory(pkg), samples,
+            )
             fresh += com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, now)
         }
         if (fresh.isNotEmpty()) dao.upsertCategoryAssignments(fresh)
@@ -2162,10 +2311,14 @@ class RealUsageRepository(
         val affected = dao.allCategoryAssignments().filter { it.categoryId == id }
         val now = System.currentTimeMillis()
         // 自定义分类删除后，其下应用回到自动归类（不强制留在未分类，允许后续自动匹配）
+        manualSamplesCache = null
+        val samples = manualCategorySamples().filter { it.categoryId != id }
         for (a in affected) {
             val isSys = isSystemPackage(a.pkg)
             val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
-            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(a.pkg, androidCat, isSys)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
+                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples,
+            )
             dao.upsertCategoryAssignment(a.copy(categoryId = if (cid == id) fallback else cid, source = src, updatedAt = now))
         }
         dao.deleteCustomCategory(id)
@@ -2287,7 +2440,9 @@ class RealUsageRepository(
         dao.categoryAssignmentOf(pkg)?.categoryId ?: run {
             val isSys = isSystemPackage(pkg)
             val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
-            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(pkg, androidCat, isSys)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
+                pkg, androidCat, isSys, pkgLabelForCategory(pkg), manualCategorySamples(),
+            )
             dao.upsertCategoryAssignment(
                 com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, System.currentTimeMillis())
             )
@@ -2295,12 +2450,15 @@ class RealUsageRepository(
         }
     }
     override suspend fun pendingNewInstallApps(): List<String> = withContext(Dispatchers.IO) {
+        val prompt = com.usageguard.data.category.NewInstallCategoryPrompt
         val prefs = appContext.getSharedPreferences(
-            com.usageguard.data.category.NewInstallCategoryPrompt.PREFS_NAME, Context.MODE_PRIVATE
+            prompt.PREFS_NAME, Context.MODE_PRIVATE
         )
-        val key = com.usageguard.data.category.NewInstallCategoryPrompt.KEY_PKGS
+        val key = prompt.KEY_PKGS
         val stored = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
-        if (stored.isEmpty()) return@withContext emptyList()
+        if (stored.isEmpty()) {
+            return@withContext emptyList()
+        }
         val kept = stored.filter { pkg ->
             val installed = runCatching { pm.getApplicationInfo(pkg, 0) }.isSuccess
             val cid = dao.categoryAssignmentOf(pkg)?.categoryId
@@ -2313,10 +2471,7 @@ class RealUsageRepository(
         kept
     }
     override suspend fun dismissNewInstallApps() = withContext(Dispatchers.IO) {
-        val prefs = appContext.getSharedPreferences(
-            com.usageguard.data.category.NewInstallCategoryPrompt.PREFS_NAME, Context.MODE_PRIVATE
-        )
-        prefs.edit().remove(com.usageguard.data.category.NewInstallCategoryPrompt.KEY_PKGS).apply()
+        com.usageguard.data.category.NewInstallCategoryPrompt.clear(appContext)
         Unit
     }
     override suspend fun categoryAssignmentMap(): Map<String, Int> = withContext(Dispatchers.IO) {
@@ -2325,8 +2480,11 @@ class RealUsageRepository(
         dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
     }
     override suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = withContext(Dispatchers.IO) {
-        // 1) 本地高置信优先：系统 ApplicationInfo.category 与应用内置包名/名称规则，不联网
-        com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(pkg)?.let {
+        // 1) 本地高置信优先：用户手动同系列学习 > 应用内置包名/名称规则 > 系统类别，不联网
+        com.usageguard.data.category.AppCategoryCatalog.learnedFromManual(pkg, label, manualCategorySamples())?.let {
+            return@withContext it to "学习手动分类"
+        }
+        com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(pkg, label)?.let {
             return@withContext it to "本地规则识别"
         }
         runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrNull()?.let { cat ->
@@ -2354,6 +2512,9 @@ class RealUsageRepository(
         if (cid != null && tag.startsWith("HIGH")) {
             clearOnlineSuggestion(pkg)
             return@withContext cid to "ONLINE_AUTO $tag"
+        }
+        if (tag.startsWith("CONFLICT")) {
+            return@withContext null to "分类来源冲突（${tag.removePrefix("CONFLICT")}），已保留未分类，请手动选择"
         }
         if (cid != null && tag.startsWith("LOW")) {
             saveOnlineSuggestion(pkg, cid, tag)
@@ -2524,8 +2685,14 @@ class RealUsageRepository(
                 if (cid != null) {
                     val ok = runCatching {
                         val now = System.currentTimeMillis()
+                        val src = when {
+                            msg == "学习手动分类" -> "LEARNED_AUTO"
+                            msg == "本地规则识别" -> "BUILTIN_AUTO"
+                            msg == "系统应用类别识别" -> "SYSTEM_AUTO"
+                            else -> "ONLINE_AUTO"
+                        }
                         dao.upsertCategoryAssignment(
-                            com.usageguard.data.db.AppCategoryAssignment(pkg, cid, "ONLINE_AUTO", now)
+                            com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, now)
                         )
                         true
                     }.getOrDefault(false)
@@ -2595,6 +2762,7 @@ class RealUsageRepository(
     override suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         if (dao.appCategoryById(categoryId) == null) return@withContext false
+        manualSamplesCache = null
         clearOnlineSuggestion(pkg)
         dao.upsertCategoryAssignment(
             com.usageguard.data.db.AppCategoryAssignment(pkg, categoryId, "USER", System.currentTimeMillis())
@@ -2604,6 +2772,7 @@ class RealUsageRepository(
     override suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         if (dao.appCategoryById(categoryId) == null) return@withContext 0
+        manualSamplesCache = null
         val now = System.currentTimeMillis()
         dao.upsertCategoryAssignments(pkgs.distinct().map {
             com.usageguard.data.db.AppCategoryAssignment(it, categoryId, "USER", now)
@@ -2614,6 +2783,7 @@ class RealUsageRepository(
         ensureCategoriesSeeded()
         ensureAutoAssignments()
         val assignments = dao.allCategoryAssignments()
+        val samples = manualCategorySamples()
         val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
         val now = System.currentTimeMillis()
         val changed = ArrayList<com.usageguard.data.db.AppCategoryAssignment>()
@@ -2621,7 +2791,9 @@ class RealUsageRepository(
             if (a.source == "USER") continue
             val isSys = snaps[a.pkg]?.system ?: isSystemPackage(a.pkg)
             val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
-            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(a.pkg, androidCat, isSys)
+            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
+                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples,
+            )
             if (cid != a.categoryId || src != a.source) {
                 changed += a.copy(categoryId = cid, source = src, updatedAt = now)
             }

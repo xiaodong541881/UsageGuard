@@ -108,7 +108,7 @@ fun EventDetailScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberPersistentScrollState("EventDetailScreen.EventDetailScreen.1"))
+            .verticalScroll(rememberPersistentScrollState("EventDetailScreen.EventDetail.$pkg.$type.${opKey.hashCode()}.$ts", ready = group != null || info != null))
             .padding(horizontal = 16.dp)
     ) {
         UsageHeader(onBack, title = if (g != null) g.detail else "事件详情")

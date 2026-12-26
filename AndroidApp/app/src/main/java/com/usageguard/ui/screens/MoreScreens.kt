@@ -823,7 +823,7 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var captureAccess by remember { mutableStateOf(monitor.captureAccess) }
     var captureNet by remember { mutableStateOf(monitor.captureNet) }
     var captureAbnormal by remember { mutableStateOf(monitor.captureAbnormal) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.CaptureScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("采集开关", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -920,7 +920,7 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var persistent by remember { mutableStateOf(monitor.notifyPersistent) }
     var threshold by remember { mutableStateOf(monitor.notifyThreshold) }
     var dailyLimit by remember { mutableStateOf(monitor.notifyDailyLimit) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.NotificationsScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("提醒设置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -1027,7 +1027,7 @@ fun DataScreen(
     val backups by produceState<List<BackupRow>>(emptyList(), backupsTick) { value = repo.backups() }
     var confirmRestore by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.DataScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
             Text("数据管理", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)

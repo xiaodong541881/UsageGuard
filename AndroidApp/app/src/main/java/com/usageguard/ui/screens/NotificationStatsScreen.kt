@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,17 +25,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,9 +83,22 @@ private fun dateRange(range: Range): Pair<String, String> {
 @Composable
 fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
     val context = LocalContext.current
-    var range by remember { mutableStateOf(Range.TODAY) }
+    var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var authorized by remember { mutableStateOf(NotificationAccess.isAuthorized(context)) }
-    val data by produceState<Pair<List<NotificationCountRow>, Map<String, Long>>?>(null, range, authorized) {
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowAuth = NotificationAccess.isAuthorized(context)
+                if (nowAuth != authorized) authorized = nowAuth
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    val data by produceState<Pair<List<NotificationCountRow>, Map<String, Long>>?>(null, range, authorized, resumeTick) {
         if (!authorized) {
             value = emptyList<NotificationCountRow>() to emptyMap()
             return@produceState
@@ -90,7 +109,7 @@ fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
             .associate { it.pkg to it.usageMs }
         value = counts to usage
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("NotificationStatsScreen.1", ready = data != null)).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }

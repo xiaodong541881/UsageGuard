@@ -10,10 +10,12 @@ import com.usageguard.data.repo.BatteryFullChargeStore
 import com.usageguard.data.repo.ChargingStatus
 import com.usageguard.data.repo.RealUsageRepository
 import kotlinx.coroutines.launch
+import com.usageguard.monitor.AppChangeReceiver
 import com.usageguard.monitor.BatteryReceiver
 import com.usageguard.monitor.BatteryRecorder
 import com.usageguard.monitor.ScreenStateReceiver
 import com.usageguard.monitor.isFullCharge
+import androidx.core.content.ContextCompat
 
 /**
  * 应用 Application：实现 AdbPairingHost，让「无线调试配对」通知里的配对码输入
@@ -56,6 +58,20 @@ class UsageGuardApp : Application(), AdbPairingHost {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         registerReceiver(BatteryReceiver(), powerFilter, RECEIVER_EXPORTED)
+
+        // Android 8.0+ 不再向清单静态接收器投递 PACKAGE_ADDED / PACKAGE_REMOVED 隐式广播，
+        // 改为进程存活期间动态注册；进程被杀期间的安装由 RealRepository.syncInstallHistory 补扫。
+        val appChangeFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(
+            this,
+            AppChangeReceiver(),
+            appChangeFilter,
+            ContextCompat.RECEIVER_EXPORTED,
+        )
 
         // 启动补读粘性 ACTION_BATTERY_CHANGED：进程被杀期间的电量变化以最新粘性值为准，
         // 立即补一条当前快照（computed_mah 仍为 null，毫安时口径不变）

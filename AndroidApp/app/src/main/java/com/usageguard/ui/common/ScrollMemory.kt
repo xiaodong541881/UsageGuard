@@ -58,13 +58,17 @@ internal fun rememberPersistentScrollState(key: String, ready: Boolean = true): 
         if (!ready || restored) return@LaunchedEffect
         val target = ScrollMemory.scroll(key)
         if (target > 0) {
-            // 异步内容高度没就绪前不写回 0：等高度足够（最多等 800ms），再恢复保存位置。
-            withTimeoutOrNull(800L) {
+            // 异步内容高度没就绪前不写回 0：等高度足够（最多等 2s），再恢复保存位置。
+            withTimeoutOrNull(2000L) {
                 snapshotFlow { state.maxValue }.first { it >= target }
             }
-            if (state.maxValue > 0) state.scrollTo(target.coerceIn(0, state.maxValue))
+            if (state.maxValue > 0) {
+                state.scrollTo(target.coerceIn(0, state.maxValue))
+                restored = true
+            }
+        } else {
+            restored = true
         }
-        restored = true
     }
     LaunchedEffect(key, ready, state) {
         if (!ready) return@LaunchedEffect
@@ -84,16 +88,18 @@ internal fun rememberPersistentLazyListState(key: String, ready: Boolean = true)
         if (!ready || restored) return@LaunchedEffect
         val target = ScrollMemory.list(key)
         if (target != null && (target.first > 0 || target.second > 0)) {
-            withTimeoutOrNull(800L) {
+            withTimeoutOrNull(2500L) {
                 snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > target.first }
             }
             val count = state.layoutInfo.totalItemsCount
             if (count > 0) {
                 val idx = target.first.coerceIn(0, count - 1)
                 state.scrollToItem(idx, if (idx == target.first) target.second.coerceAtLeast(0) else 0)
+                restored = true
             }
+        } else {
+            restored = true
         }
-        restored = true
     }
     LaunchedEffect(key, ready, state) {
         if (!ready) return@LaunchedEffect

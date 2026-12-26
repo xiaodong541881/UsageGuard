@@ -72,6 +72,48 @@ class TrafficTrendAlignerTest {
     }
 
     @Test
+    fun trendWindows_matchEveryAlignedSlotAndDoNotOverlap() {
+        val today = trafficTrendWindows(Range.TODAY, now, zone)
+        assertEquals(24, today.size)
+        assertEquals(ZonedDateTime.of(2026, 12, 27, 0, 0, 0, 0, zone).toInstant().toEpochMilli(), today.first().first)
+        assertEquals(60 * 60 * 1000L, today.first().second - today.first().first)
+        assertTrue(today.zipWithNext().all { (a, b) -> a.second == b.first })
+        assertEquals(ZonedDateTime.of(2026, 12, 28, 0, 0, 0, 0, zone).toInstant().toEpochMilli(), today.last().second)
+
+        val week = trafficTrendWindows(Range.WEEK, now, zone)
+        assertEquals(7, week.size)
+        assertEquals(ZonedDateTime.of(2026, 12, 21, 0, 0, 0, 0, zone).toInstant().toEpochMilli(), week.first().first)
+        assertEquals(7 * 24 * 60 * 60 * 1000L, week.last().second - week.first().first)
+
+        val month = trafficTrendWindows(Range.MONTH, now, zone)
+        assertEquals(31, month.size)
+        assertEquals(ZonedDateTime.of(2026, 12, 1, 0, 0, 0, 0, zone).toInstant().toEpochMilli(), month.first().first)
+
+        val all = trafficTrendWindows(Range.ALL, now, zone)
+        assertEquals(12, all.size)
+        assertEquals(week.first().first, all.last().first)
+        assertTrue(all.zipWithNext().all { (a, b) -> a.second == b.first })
+    }
+
+    @Test
+    fun networkFilterSelectsItsOwnTrendInsteadOfAlwaysShowingTotal() {
+        val ts = ZonedDateTime.of(2026, 12, 27, 9, 15, 0, 0, zone).toInstant().toEpochMilli()
+        val total = buildAlignedTrafficTrend(Range.TODAY, now, zone, mapOf(ts to 500L), mapOf(ts to 50L))
+        val wifi = buildAlignedTrafficTrend(Range.TODAY, now, zone, mapOf(ts to 480L), mapOf(ts to 49L))
+        val mobile = buildAlignedTrafficTrend(Range.TODAY, now, zone, mapOf(ts to 5L), mapOf(ts to 1L))
+        val summary = TrafficSummary(
+            rows = emptyList(),
+            trend = total,
+            wifiTrend = wifi,
+            mobileTrend = mobile,
+        )
+        assertEquals(550L, summary.trendForFilter(0)[9].let { it.rxBytes + it.txBytes })
+        assertEquals(529L, summary.trendForFilter(1)[9].let { it.rxBytes + it.txBytes })
+        assertEquals(6L, summary.trendForFilter(2)[9].let { it.rxBytes + it.txBytes })
+        assertTrue(summary.trendForFilter(1)[9].let { it.rxBytes + it.txBytes } != summary.trendForFilter(2)[9].let { it.rxBytes + it.txBytes })
+    }
+
+    @Test
     fun axisTicks_areFewUniqueAndIncludeFirstAndLast() {
         listOf(1, 2, 7, 12, 24, 31).forEach { n ->
             val ticks = trafficAxisTickIndices(n)

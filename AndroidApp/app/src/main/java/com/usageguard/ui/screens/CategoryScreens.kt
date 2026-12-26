@@ -206,7 +206,7 @@ fun CategoryStatsScreen(
     val result by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced, localTick) {
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryStatsScreen.1")).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryStatsScreen.1", ready = result != null)).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -393,7 +393,7 @@ fun CategoryDetailScreen(
     }
     val cat = stats?.stats?.firstOrNull { it.category.id == categoryId }?.category
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryDetail.$categoryId.$range")).padding(horizontal = 16.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryDetail.$categoryId.$range", ready = stats != null)).padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -698,7 +698,7 @@ fun CategoryManageScreen(
     var deleteTarget by remember { mutableStateOf<AppCategory?>(null) }
     var reclassifyCount by remember { mutableStateOf<Int?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryManageScreen.1", ready = cats.isNotEmpty())).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -862,6 +862,7 @@ fun CategoryAssignScreen(
     var tick by remember { mutableStateOf(0) }
     val allApps by produceState<List<com.usageguard.data.repo.AppRow>?>(null, tick, refreshKey) {
         value = runCatching { repo.allApps(Range.ALL) }.getOrNull()
+        ColdStartHintState.categoryAssignFirstLoadDone = true
     }
     var assignMap by remember { mutableStateOf<Map<String, Int>?>(null) }
     LaunchedEffect(tick, refreshKey) {
@@ -912,7 +913,8 @@ fun CategoryAssignScreen(
         }
         val list = allApps
         if (list == null) {
-            LoadingState("正在读取应用列表…", Modifier.weight(1f))
+            if (!ColdStartHintState.categoryAssignFirstLoadDone) LoadingState("正在读取应用列表…", Modifier.weight(1f))
+            else Box(Modifier.weight(1f))
         } else if (filtered.isEmpty()) {
             EmptyState("没有匹配的应用", Modifier.weight(1f))
         } else {

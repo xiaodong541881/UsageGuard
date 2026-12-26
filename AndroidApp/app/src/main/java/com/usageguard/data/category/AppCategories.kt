@@ -29,6 +29,13 @@ data class PresetCategory(
     val color: Int,
 )
 
+/** 用户手动归类样本：自动归类时只学习同系列（名称/包名同族）应用，不跨品牌猜测。 */
+data class ManualCategorySample(
+    val pkg: String,
+    val label: String,
+    val categoryId: Int,
+)
+
 /** 预置分类定义、内置离线建议库、系统类别映射与自动归类规则（纯 Kotlin，可单测）。 */
 object AppCategoryCatalog {
     val presets: List<PresetCategory> = listOf(
@@ -186,10 +193,84 @@ object AppCategoryCatalog {
         "com.google.android.gms" to CategoryIds.SYSTEM,
     )
 
-    /** 内置建议：先精确包名，再名称/包名关键词，再前缀规则。 */
-    fun builtinSuggestion(pkg: String): Int? {
+    /** 应用名称中的明确功能词：新闻/资讯优先于视频，剪辑/摄影优先于视频，避免新闻被划成视频。 */
+    private val labelRules: List<Pair<List<String>, Int>> = listOf(
+        listOf("新闻", "资讯", "日报", "晚报", "时报", "快讯", "头条", "澎湃", "财联社", "it之家", "学习强国") to CategoryIds.NEWS,
+        listOf("阅读", "读书", "小说", "书城", "漫画", "听书", "学习", "课程", "题库", "背单词", "词典", "教育", "超星") to CategoryIds.READING,
+        listOf("银行", "支付", "钱包", "理财", "证券", "股票", "基金", "信用卡", "贷款", "记账", "云闪付", "支付宝") to CategoryIds.FINANCE,
+        listOf("商城", "购物", "淘宝", "京东", "拼多多", "闲鱼", "唯品会", "得物") to CategoryIds.SHOPPING,
+        listOf("地图", "导航", "打车", "出行", "铁路", "航旅", "机票", "酒店", "旅行", "携程", "飞猪", "去哪儿", "滴滴", "高德") to CategoryIds.MAPS,
+        listOf("健康", "运动", "健身", "计步", "跑步", "瑜伽", "keep") to CategoryIds.HEALTH,
+        listOf("音乐", "电台", "播客", "唱吧", "全民k歌", "喜马拉雅") to CategoryIds.MUSIC,
+        listOf("剪辑", "修图", "美图", "相机", "相册", "醒图", "剪映", "快影", "insta360", "全景") to CategoryIds.PHOTO,
+        listOf("短视频", "视频", "影视", "直播", "影院", "电视剧", "电影", "优酷", "爱奇艺", "芒果tv", "哔哩哔哩", "抖音", "快手") to CategoryIds.VIDEO,
+        listOf("办公", "文档", "表格", "演示", "邮件", "笔记", "待办", "协作", "wps", "飞书", "钉钉", "企业微信", "邮箱") to CategoryIds.WORK,
+        listOf("游戏", "棋牌", "麻将", "斗地主", "王者荣耀", "和平精英", "原神") to CategoryIds.GAME,
+        listOf("系统更新", "设置", "桌面", "启动器") to CategoryIds.SYSTEM,
+        listOf("外卖", "美食", "菜谱", "天气", "团购", "家政", "美团", "饿了么", "大众点评") to CategoryIds.LIFE,
+        listOf("云盘", "网盘", "文件", "浏览器", "输入法", "安全中心", "杀毒", "清理", "管家", "计算器", "时钟", "闹钟", "wifi", "万能钥匙", "传输", "解压", "压缩", "扫描", "翻译", "ai", "deepseek", "chatgpt", "appshare", "分享") to CategoryIds.TOOLS,
+        listOf("微信", "qq", "微博", "小红书", "陌陌", "探探", "贴吧", "豆瓣") to CategoryIds.SOCIAL,
+    )
+
+    private val familySuffixes = listOf(
+        "极速版", "大字版", "关怀版", "青春版", "学生版", "企业版", "国际版", "纯净版",
+        "免费版", "精简版", "标准版", "正式版", "手机版", "客户端", "专业版", "概念版",
+        "hd", "pro", "lite", "plus",
+    )
+
+    /** 去掉版本/渠道后缀，得到同一系列应用的稳定名称键。 */
+    private fun normalizeFamilyLabel(label: String?): String {
+        if (label.isNullOrBlank()) return ""
+        var s = label.lowercase(java.util.Locale.ROOT)
+            .replace(Regex("[\\s\\-_–—·.:：()（）【】\\[\\]|/]+"), "")
+        var changed = true
+        while (changed) {
+            changed = false
+            for (suf in familySuffixes) {
+                if (s.endsWith(suf) && s.length > suf.length) {
+                    s = s.dropLast(suf.length)
+                    changed = true
+                }
+            }
+        }
+        return s
+    }
+
+    /** 从用户手动归类学习：仅同系列（版本后缀归一后同名，或同一应用包名子系列）才沿用，避免跨产品误判。 */
+    fun learnedFromManual(pkg: String, label: String?, samples: List<ManualCategorySample>): Int? {
+        if (samples.isEmpty()) return null
+        val targetLabel = normalizeFamilyLabel(label)
+        if (targetLabel.length >= 2) {
+            for (s in samples) {
+                if (s.categoryId == CategoryIds.UNCLASSIFIED) continue
+                val sl = normalizeFamilyLabel(s.label)
+                if (sl.length >= 2 && sl == targetLabel) return s.categoryId
+            }
+        }
+        val targetPkg = pkg.lowercase(java.util.Locale.ROOT)
+        for (s in samples) {
+            if (s.categoryId == CategoryIds.UNCLASSIFIED) continue
+            val sp = s.pkg.lowercase(java.util.Locale.ROOT)
+            // 至少三段包名才做同族前缀，避免把 com.tencent.* 不同产品混为一类
+            if (sp.count { it == '.' } >= 2 && targetPkg.startsWith("$sp.")) return s.categoryId
+        }
+        return null
+    }
+
+    private fun labelSuggestion(label: String?): Int? {
+        if (label.isNullOrBlank()) return null
+        val s = label.lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), "")
+        for ((kws, id) in labelRules) {
+            if (kws.any { s.contains(it.lowercase(java.util.Locale.ROOT)) }) return id
+        }
+        return null
+    }
+
+    /** 内置建议：先精确包名，再应用名称明确功能词，再包名关键词，再前缀规则。 */
+    fun builtinSuggestion(pkg: String, label: String? = null): Int? {
         builtinExact[pkg]?.let { return it }
-        pkg.toLowerCase(java.util.Locale.US).let { p ->
+        labelSuggestion(label)?.let { return it }
+        pkg.lowercase(java.util.Locale.US).let { p ->
             for ((kw, id) in keywordRules) {
                 if (p.contains(kw)) return id
             }
@@ -203,6 +284,10 @@ object AppCategoryCatalog {
     private val keywordRules: List<Pair<String, Int>> = listOf(
         "music" to CategoryIds.MUSIC, "audio" to CategoryIds.MUSIC, "podcast" to CategoryIds.MUSIC,
         "cloudmusic" to CategoryIds.MUSIC, "kugou" to CategoryIds.MUSIC, "kuwo" to CategoryIds.MUSIC,
+        // 新闻/阅读类关键词排在视频前，避免同时命中时把新闻归成视频
+        "news" to CategoryIds.NEWS, "zhihu" to CategoryIds.NEWS,
+        "reader" to CategoryIds.READING, "book" to CategoryIds.READING, "read" to CategoryIds.READING,
+        "chaoxing" to CategoryIds.READING,
         "video" to CategoryIds.VIDEO, "bilibili" to CategoryIds.VIDEO, "danmaku" to CategoryIds.VIDEO,
         "douyin" to CategoryIds.VIDEO, "kuaishou" to CategoryIds.VIDEO, "qqlive" to CategoryIds.VIDEO,
         "iqiyi" to CategoryIds.VIDEO, "youku" to CategoryIds.VIDEO,
@@ -214,9 +299,7 @@ object AppCategoryCatalog {
         "unionpay" to CategoryIds.FINANCE,
         "taobao" to CategoryIds.SHOPPING, "jingdong" to CategoryIds.SHOPPING, "pinduoduo" to CategoryIds.SHOPPING,
         "tmall" to CategoryIds.SHOPPING, "idlefish" to CategoryIds.SHOPPING,
-        "news" to CategoryIds.NEWS, "zhihu" to CategoryIds.NEWS, "weibo" to CategoryIds.SOCIAL,
-        "reader" to CategoryIds.READING, "book" to CategoryIds.READING, "read" to CategoryIds.READING,
-        "chaoxing" to CategoryIds.READING,
+        "weibo" to CategoryIds.SOCIAL,
         "office" to CategoryIds.WORK, "wps" to CategoryIds.WORK, "mail" to CategoryIds.WORK,
         "doc" to CategoryIds.WORK, "note" to CategoryIds.WORK, "dingtalk" to CategoryIds.WORK, "lark" to CategoryIds.WORK,
         "health" to CategoryIds.HEALTH, "fitness" to CategoryIds.HEALTH, "sport" to CategoryIds.HEALTH,
@@ -245,11 +328,18 @@ object AppCategoryCatalog {
 
     /**
      * 自动归类（手动归类由调用方先拦截）：
-     * 内置建议 → 系统类别 → 兜底（用户应用=未分类，系统应用=系统）。
-     * 返回 categoryId 与来源 BUILTIN_AUTO / SYSTEM_AUTO。
+     * 学习手动同系列 → 内置包名/名称规则 → 系统类别 → 兜底（用户应用=未分类，系统应用=系统）。
+     * 返回 categoryId 与来源 LEARNED_AUTO / BUILTIN_AUTO / SYSTEM_AUTO。
      */
-    fun autoAssign(pkg: String, androidCategory: Int, isSystemApp: Boolean): Pair<Int, String> {
-        builtinSuggestion(pkg)?.let { return it to "BUILTIN_AUTO" }
+    fun autoAssign(
+        pkg: String,
+        androidCategory: Int,
+        isSystemApp: Boolean,
+        label: String? = null,
+        manualSamples: List<ManualCategorySample> = emptyList(),
+    ): Pair<Int, String> {
+        learnedFromManual(pkg, label, manualSamples)?.let { return it to "LEARNED_AUTO" }
+        builtinSuggestion(pkg, label)?.let { return it to "BUILTIN_AUTO" }
         systemCategorySuggestion(androidCategory)?.let { return it to "SYSTEM_AUTO" }
         return if (isSystemApp) CategoryIds.SYSTEM to "SYSTEM_AUTO"
         else CategoryIds.UNCLASSIFIED to "SYSTEM_AUTO"

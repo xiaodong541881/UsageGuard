@@ -206,7 +206,7 @@ private fun LicenseReader(
         ) {
             val lines = remember(content) { content.lines() }
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
-    state = rememberPersistentLazyListState("LicenseScreens.LicenseReader.1")
+    state = rememberPersistentLazyListState("LicenseScreens.LicenseReader.${title.hashCode()}")
 ) {
                 if (!note.isNullOrBlank()) {
                     item {

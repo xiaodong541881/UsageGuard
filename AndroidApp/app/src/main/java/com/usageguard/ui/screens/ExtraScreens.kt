@@ -134,7 +134,7 @@ private fun SelectRow(label: String, selected: Boolean, enabled: Boolean = true,
 // ================= 显示 D =================
 @Composable
 fun DisplayScreen(themeMode: String, onThemeMode: (String) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.DisplayScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("显示", onBack)
         Spacer(Modifier.height(6.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -161,7 +161,7 @@ fun DisplayScreen(themeMode: String, onThemeMode: (String) -> Unit, onBack: () -
 // ================= 语言 C =================
 @Composable
 fun LanguageScreen(language: String, onLanguage: (String) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.LanguageScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("语言", onBack)
         Spacer(Modifier.height(6.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -203,7 +203,7 @@ fun NetworkDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Unit) 
             "${d.year}-${d.monthValue}-${d.dayOfMonth} ${"%02d".format(d.hour)}:00"
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.NetworkDetail.1")).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.NetworkDetail.$pkg")).padding(horizontal = 16.dp)) {
         SubTopBar("联网详情", onBack)
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
             AppIcon(pkg, label, 36.dp)

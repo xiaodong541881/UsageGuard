@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import com.usageguard.ui.common.rememberPersistentScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
@@ -99,7 +100,7 @@ fun OnlineCategoryResultScreen(
 
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(rememberPersistentScrollState("OnlineCategoryResultScreen.1", ready = !loading))
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(8.dp))

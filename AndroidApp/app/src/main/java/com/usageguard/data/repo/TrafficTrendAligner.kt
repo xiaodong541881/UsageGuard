@@ -69,6 +69,48 @@ internal fun buildAlignedTrafficTrend(
         TrafficTrendPoint(label, rxMap[k] ?: 0L, txMap[k] ?: 0L)
     }
 }
+/**
+ * 流量趋势的分格真实时间窗口（与 [buildAlignedTrafficTrend] 的格子一一对应）。
+ * NetworkStatsManager.querySummary() 对整段时间只返回按 UID 汇总的单个 bucket，
+ * 因此趋势必须按每个小时/天/周窗口分别查询后再填入对应格，不能按 bucket.startTimeStamp 猜小时。
+ */
+internal fun trafficTrendWindows(
+    range: Range,
+    now: Instant,
+    zone: ZoneId,
+): List<Pair<Long, Long>> {
+    val today = now.atZone(zone).toLocalDate()
+    return when (range) {
+        Range.TODAY -> {
+            val dayStart = today.atStartOfDay(zone)
+            (0..23).map { h ->
+                val s = dayStart.plusHours(h.toLong()).toInstant().toEpochMilli()
+                s to dayStart.plusHours(h.toLong() + 1).toInstant().toEpochMilli()
+            }
+        }
+        Range.WEEK -> {
+            val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            (0..6).map { d ->
+                val s = monday.plusDays(d.toLong()).atStartOfDay(zone)
+                s.toInstant().toEpochMilli() to s.plusDays(1).toInstant().toEpochMilli()
+            }
+        }
+        Range.MONTH -> {
+            val first = today.withDayOfMonth(1)
+            (0 until today.lengthOfMonth()).map { d ->
+                val s = first.plusDays(d.toLong()).atStartOfDay(zone)
+                s.toInstant().toEpochMilli() to s.plusDays(1).toInstant().toEpochMilli()
+            }
+        }
+        Range.ALL -> {
+            val thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            (11 downTo 0).map { weeksAgo ->
+                val s = thisMonday.minusWeeks(weeksAgo.toLong()).atStartOfDay(zone)
+                s.toInstant().toEpochMilli() to s.plusWeeks(1).toInstant().toEpochMilli()
+            }
+        }
+    }
+}
 /** 横轴只保留首尾与少量刻度，返回去重后的下标。 */
 internal fun trafficAxisTickIndices(size: Int): List<Int> {
     if (size <= 1) return if (size == 1) listOf(0) else emptyList()
