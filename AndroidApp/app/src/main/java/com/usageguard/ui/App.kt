@@ -75,6 +75,9 @@ import com.usageguard.ui.screens.LanguageScreen
 import com.usageguard.ui.screens.NetworkDetailScreen
 import com.usageguard.ui.screens.InstallTimelineScreen
 import com.usageguard.ui.screens.AppStorageScreen
+import com.usageguard.ui.screens.AppStorageDetailScreen
+import com.usageguard.ui.screens.OwnStorageScreen
+import com.usageguard.ui.screens.PrivacyRiskScanScreen
 import com.usageguard.ui.screens.StandbyScreen
 import com.usageguard.ui.screens.BatteryDiagnosisScreen
 import com.usageguard.ui.screens.DailyReportScreen
@@ -448,6 +451,7 @@ fun UsageGuardApp(
                     onOpenCategories = { navController.navigate("categories") { launchSingleTop = true } },
                     onOpenBatteryDiagnosis = { navController.navigate("battery/diagnosis") { launchSingleTop = true } },
                     onOpenStandby = { navController.navigate("battery/standby") { launchSingleTop = true } },
+                    onOpenStorage = { navController.navigate("storage") { launchSingleTop = true } },
                     refreshKey = dataTick,
                     monitor = AppGraph.monitor,
                 )
@@ -509,7 +513,8 @@ fun UsageGuardApp(
                     onOpenApps = { navController.navigate("usage/apps") { launchSingleTop = true } },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
                     refreshKey = dataTick,
-                    showModeSwitcher = advanced,
+                    showModeSwitcher = true,
+                    onOpenCategories = { navController.navigate("categories") { launchSingleTop = true } },
                 )
             }
             composable("usage/apps") {
@@ -550,6 +555,8 @@ fun UsageGuardApp(
                     onOpenBatteryUsage = { navController.navigate("battery/usage") { launchSingleTop = true } },
                     onOpenApp = { pkg -> navController.navigate("battery/app/$pkg") { launchSingleTop = true } },
                     onOpenAdvanced = { navController.navigate("advanced") { launchSingleTop = true } },
+                    onOpenDiagnosis = { navController.navigate("battery/diagnosis") { launchSingleTop = true } },
+                    onOpenStandby = { navController.navigate("battery/standby") { launchSingleTop = true } },
                     monitor = AppGraph.monitor,
                     refreshKey = dataTick,
                 )
@@ -701,6 +708,7 @@ fun UsageGuardApp(
                     onHistory = { navController.navigate("system_history") { launchSingleTop = true } },
                     onPerms = { navController.navigate("permissions") { launchSingleTop = true } },
                     onPrivacy = { navController.navigate("privacy") { launchSingleTop = true } },
+                    onPrivacyRiskScan = { navController.navigate("privacy_risk_scan") { launchSingleTop = true } },
                     onExclusions = { navController.navigate("exclusions") { launchSingleTop = true } },
                     onCapture = { navController.navigate("capture") { launchSingleTop = true } },
                     onNotifications = { navController.navigate("notifications") { launchSingleTop = true } },
@@ -722,6 +730,9 @@ fun UsageGuardApp(
                     },
                     hasNewVersion = updateState.available != null,
                 )
+            }
+            composable("privacy_risk_scan") {
+                PrivacyRiskScanScreen(repo = repo, monitor = AppGraph.monitor, onBack = { navController.popBackStack() })
             }
             composable("display") {
                 DisplayScreen(
@@ -789,13 +800,27 @@ fun UsageGuardApp(
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     monitor = AppGraph.monitor,
-                    onOpenStorage = { navController.navigate("storage") { launchSingleTop = true } },
+                    onOpenStorage = { navController.navigate("own_storage") { launchSingleTop = true } },
                     onOpenTimeline = { navController.navigate("install_timeline") { launchSingleTop = true } },
                     onOpenReport = { navController.navigate("daily_report") { launchSingleTop = true } },
                 )
             }
             composable("storage") {
-                AppStorageScreen(repo = repo, onBack = { navController.popBackStack() })
+                AppStorageScreen(
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    onOpenDetail = { pkg -> navController.navigate("storage/detail/${Uri.encode(pkg)}") { launchSingleTop = true } },
+                )
+            }
+            composable(
+                "storage/detail/{pkg}",
+                arguments = listOf(navArgument("pkg") { type = NavType.StringType })
+            ) { entry ->
+                val pkg = entry.arguments?.getString("pkg") ?: ""
+                AppStorageDetailScreen(pkg = pkg, repo = repo, onBack = { navController.popBackStack() })
+            }
+            composable("own_storage") {
+                OwnStorageScreen(repo = repo, onBack = { navController.popBackStack() })
             }
             composable("install_timeline") {
                 InstallTimelineScreen(repo = repo, onBack = { navController.popBackStack() })

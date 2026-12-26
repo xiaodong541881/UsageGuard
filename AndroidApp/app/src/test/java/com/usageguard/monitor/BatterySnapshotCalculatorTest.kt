@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 阶段二：电池放电段算法——只按电量下降累计、充电段/上升重置起点、禁止 max-min、computed_mah 恒为毫安时口径。 */
+/** 电池每日放电算法——按非充电放电段的起止电量差取最大一次真实掉电，充电段不计入，禁止把多段或 max-min 累加成全天耗电；computed_mah 恒为毫安时口径。 */
 class BatterySnapshotCalculatorTest {
 
     private fun snap(ts: Long, level: Int, charging: Boolean = false, plugType: Int = 0) =
@@ -35,10 +35,8 @@ class BatterySnapshotCalculatorTest {
 
     @Test
     fun chargingSegment_resetsAccumulator() {
-        // 充电前的放电仍计入今日耗电：90→85=5；
-        // 进入充电段（charging=true）→ 放电段起点重置，充电段内不计下降；
-        // 充电后按相邻下降段继续累计：90→87=3、87→80=7；
-        // 合计 5+3+7=15（充电段只重置起点，不清除已累计的放电量；禁止 max-min=90-80=10 之类）
+        // 充电前为一段真实放电：90→85=5；充电段（charging=true）不计入；
+        // 充电后为另一段放电：87→80=7；全天取最大一次放电 7（不累加多段，也不跨充电段取 max-min）
         val r = BatterySnapshotCalculator.computeDayDrain(
             listOf(
                 snap(1, 90), snap(2, 85),
@@ -46,24 +44,23 @@ class BatterySnapshotCalculatorTest {
                 snap(4, 87), snap(5, 80),
             )
         )
-        assertEquals(15, r.percentDrain)
-        assertTrue(r.estimated)
+        assertEquals(7, r.percentDrain)
+        assertFalse(r.estimated)
     }
 
     @Test
-    fun levelRise_resetsAccumulator() {
-        // 70→65 放电 5；65→72 上升重置；72→60 放电 12；合计 17（不是 70-60=10 或 65-60=5）
+    fun levelRise_staysInSameSegment() {
+        // 未充电的同一段内电量有波动：直接按该段起止电量差 70→60=10（真实显示，不做多段累加）
         val r = BatterySnapshotCalculator.computeDayDrain(
             listOf(snap(1, 70), snap(2, 65), snap(3, 72), snap(4, 60))
         )
-        assertEquals(17, r.percentDrain)
+        assertEquals(10, r.percentDrain)
         assertFalse(r.estimated)
     }
 
     @Test
     fun maxMin_forbidden() {
-        // 充电段跨越高低点：充电前 50→40=10 仍计入；充电后 90→89=1、89→88=1 继续累计；
-        // 合计 10+1+1=12；禁止 max-min（90-40=50 之类的整段猜测）
+        // 充电段跨越高低点：充电前 50→40=10，充电后 89→88=1；取最大放电段 10，禁止跨段 max-min（90-40=50）
         val r = BatterySnapshotCalculator.computeDayDrain(
             listOf(
                 snap(1, 50), snap(2, 40),
@@ -71,8 +68,8 @@ class BatterySnapshotCalculatorTest {
                 snap(4, 89), snap(5, 88),
             )
         )
-        assertEquals(12, r.percentDrain)
-        assertTrue(r.estimated)
+        assertEquals(10, r.percentDrain)
+        assertFalse(r.estimated)
     }
 
     @Test

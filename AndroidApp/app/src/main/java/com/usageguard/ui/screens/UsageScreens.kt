@@ -185,6 +185,7 @@ fun UsageOverviewScreen(
     onOpenApp: (String) -> Unit,
     refreshKey: Long,
     showModeSwitcher: Boolean = true,
+    onOpenCategories: () -> Unit = {},
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val context = LocalContext.current
@@ -327,12 +328,20 @@ fun UsageOverviewScreen(
             .verticalScroll(rememberPersistentScrollState("UsageScreens.UsageOverviewScreen.1"))
             .padding(horizontal = 16.dp)
     ) {
-        UsageHeader(onBack, modeLabelOf(mode), periodTitle)
+        UsageHeader(onBack, "屏幕使用", periodTitle)
         Spacer(Modifier.height(4.dp))
-        if (showModeSwitcher) {
-            UsageModeSwitcher(mode, onModeChange)
-            Spacer(Modifier.height(12.dp))
-        }
+        AppSegmentedControl(
+            labels = listOf("屏幕使用", "后台使用", "应用分类"),
+            selectedIndex = if (mode == UsageMode.SCREEN) 0 else 1,
+            onSelect = { idx ->
+                when (idx) {
+                    0 -> onModeChange(UsageMode.SCREEN)
+                    1 -> onModeChange(UsageMode.BACKGROUND)
+                    else -> onOpenCategories()
+                }
+            },
+        )
+        Spacer(Modifier.height(12.dp))
         RangeSwitcher(range, onRangeChange, options = listOf(Range.TODAY, Range.WEEK, Range.MONTH))
         Spacer(Modifier.height(12.dp))
 

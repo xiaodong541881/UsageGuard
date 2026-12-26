@@ -32,6 +32,11 @@ class HomeScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    @org.junit.Before
+    fun resetScrollMemory() {
+        com.usageguard.ui.common.ScrollMemory.clear()
+    }
+
     private fun setHome() {
         composeRule.setContent {
             UsageGuardTheme {

@@ -42,7 +42,7 @@ class AboutScreensTest {
         }
         compose.onNodeWithText("用量管家").assertIsDisplayed()
         compose.onNodeWithText(
-            "本应用仅在检查更新和下载新版本时联网，联网仅用于软件更新；不会上传您的个人隐私，也不会上传手机中任何应用的信息（包括应用列表、使用记录、权限记录等）。所有监控数据只保存在本机。"
+            "本应用联网仅用于检查更新、下载新版本，以及由您手动触发的未分类应用联网识别（仅向应用宝、酷安等公开商店页面请求该应用包名，不上传其他信息）；不会上传您的个人隐私或手机中其他应用信息，所有监控数据只保存在本机。"
         ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("功能介绍").assertIsDisplayed()
         compose.onNodeWithText("更新日志").assertIsDisplayed()

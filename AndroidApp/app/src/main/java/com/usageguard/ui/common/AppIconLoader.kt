@@ -37,20 +37,36 @@ internal object AppIconCache {
         peek(pkg, px)?.let { return@withContext it }
         val bmp = runCatching {
             val d: Drawable = context.packageManager.getApplicationIcon(pkg)
-            val size = px.coerceIn(24, 256)
-            val out = if (d is BitmapDrawable && d.bitmap != null) {
-                Bitmap.createScaledBitmap(d.bitmap, size, size, true)
-            } else {
-                val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                val c = Canvas(b)
-                d.setBounds(0, 0, size, size)
-                d.draw(c)
-                b
-            }
-            out.asImageBitmap()
-        }.getOrNull() ?: return@withContext null
-        put(pkg, px, bmp)
+            drawToBitmap(d, px)
+        }.getOrNull() ?: loadSystemDefault(context, px)
+        if (bmp != null) put(pkg, px, bmp)
         bmp
+    }
+
+    private fun drawToBitmap(d: Drawable, px: Int): ImageBitmap {
+        val size = px.coerceIn(24, 256)
+        val out = if (d is BitmapDrawable && d.bitmap != null) {
+            Bitmap.createScaledBitmap(d.bitmap, size, size, true)
+        } else {
+            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            d.setBounds(0, 0, size, size)
+            d.draw(c)
+            b
+        }
+        return out.asImageBitmap()
+    }
+
+    private fun loadSystemDefault(context: Context, px: Int): ImageBitmap? {
+        val key = "__sys_default__@$px"
+        cache[key]?.let { return it }
+        val bmp = runCatching {
+            val d = context.getDrawable(android.R.drawable.sym_def_app_icon)
+                ?: context.packageManager.getDefaultActivityIcon()
+            drawToBitmap(d, px)
+        }.getOrNull() ?: return null
+        cache[key] = bmp
+        return bmp
     }
 
     /** 预取一组包名图标（后台 IO，不阻塞调用方） */

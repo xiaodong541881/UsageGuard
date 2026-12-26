@@ -113,7 +113,7 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
         ) {
             Spacer(Modifier.height(42.dp))
             Text("用量管家", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-            Text("联网仅用于软件更新 · 不上传个人隐私及任何应用信息", fontSize = 13.sp, color = TextSub)
+            Text("联网仅用于软件更新与按需分类查询 · 不上传个人隐私", fontSize = 13.sp, color = TextSub)
             Spacer(Modifier.height(22.dp))
             Text("选择使用模式", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Text("默认基础模式，只统计屏幕使用时长；需要高级记录时再开启", fontSize = 12.sp, color = TextSub)

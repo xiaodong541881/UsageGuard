@@ -480,7 +480,10 @@ data class AppStorageRow(
     val cacheBytes: Long,
     val totalBytes: Long,
     val isSystem: Boolean,
+    val lastUsedAt: Long? = null,
 )
+
+data class StorageCleanupResult(val freedBytes: Long, val remainingBytes: Long)
 
 data class TableStorageRow(val name: String, val rows: Long, val bytes: Long)
 
@@ -664,6 +667,9 @@ interface UsageRepository {
 
     /** 应用当前归属分类 ID（无记录先按规则自动归类）。 */
     suspend fun categoryOfApp(pkg: String): Int? = null
+
+    /** 手动触发：按包名查询公开应用商店搜索页（应用宝、酷安等自动回退）识别分类；失败返回 null 与原因。 */
+    suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = null to "当前版本不支持联网识别分类"
     /** 全量应用→分类 ID 映射（补全已安装/历史应用的自动归类后返回）。 */
     suspend fun categoryAssignmentMap(): Map<String, Int> = emptyMap()
 
@@ -695,7 +701,12 @@ interface UsageRepository {
     suspend fun storageBreakdown(): StorageBreakdown =
         StorageBreakdown(0, 0, 0, 0, 0, 0, 0, 0, 0, emptyList())
     suspend fun compressDatabase(): Long = 0
+    suspend fun cleanupStorage(compressDb: Boolean, clearExports: Boolean, clearBackups: Boolean, clearCache: Boolean): StorageCleanupResult =
+        StorageCleanupResult(0, compressDatabase())
     suspend fun appStorageRows(): List<AppStorageRow> = emptyList()
+    /** 一次同步+快照同时产出已安装/已卸载应用，避免重复同步与串行等待。 */
+    suspend fun appsOverview(range: Range, now: Instant = Instant.now()): Pair<List<AppRow>, List<AppRow>> =
+        allApps(range, now) to uninstalledApps(range, now)
 
     // ---- v2.3.0 待机耗电监测 ----
 

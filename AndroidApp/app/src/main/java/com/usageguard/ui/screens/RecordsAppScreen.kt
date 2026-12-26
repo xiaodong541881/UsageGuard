@@ -47,7 +47,8 @@ fun RecordsAppScreen(
     var fromMs by remember(range) { mutableStateOf(range.start(Instant.now(), zone).toEpochMilli()) }
     var title by remember { mutableStateOf(pkg) }
     var events by remember { mutableStateOf<List<EventLogRow>>(emptyList()) }
-    var loadingEvents by remember { mutableStateOf(false) }
+    var loadingEvents by remember { mutableStateOf(true) }
+    var loaded by remember { mutableStateOf(false) }
 
     LaunchedEffect(pkg, range, fgMode) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
@@ -56,12 +57,14 @@ fun RecordsAppScreen(
 
     // 全量读取该应用在当前范围的记录，小时桶计数与列表保持一致
     LaunchedEffect(pkg, range, fgMode) {
+        loaded = false
         loadingEvents = true
         try {
             val toMs = System.currentTimeMillis()
             events = repo.eventLogRange(pkg, fromMs, toMs, fgFilter, 0, Int.MAX_VALUE)
         } finally {
             loadingEvents = false
+            loaded = true
         }
     }
 
@@ -89,7 +92,7 @@ fun RecordsAppScreen(
             expandedHour = expandedHour,
             onExpandedHourChange = { expandedHour = it },
             stateKey = "RecordsAppScreen.${pkg}.${range.name}.$fgMode",
-            ready = !loadingEvents,
+            ready = loaded && !loadingEvents,
         )
     }
 }

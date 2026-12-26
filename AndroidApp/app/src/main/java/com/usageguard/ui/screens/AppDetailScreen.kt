@@ -273,6 +273,8 @@ fun AppDetailScreen(
         value = runCatching { repo.appCategories() }.getOrDefault(emptyList())
     }
     var showCategorySheet by remember { mutableStateOf(false) }
+    var onlineBusy by remember { mutableStateOf(false) }
+    var onlineMsg by remember { mutableStateOf<String?>(null) }
 
     // 标签筛选区数据
     var tab by rememberSaveable { mutableStateOf("TIMELINE") }
@@ -428,6 +430,30 @@ fun AppDetailScreen(
                         curCat?.let { com.usageguard.data.category.AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "未分类",
                         true,
                     ) { showCategorySheet = true }
+                    if (appCategoryId == null || appCategoryId == com.usageguard.data.category.CategoryIds.UNCLASSIFIED) {
+                        DetailFeatureRow(
+                            "联网识别分类",
+                            if (onlineBusy) "正在查询应用宝 / 酷安…" else "手动查询应用商店公开分类",
+                            !onlineBusy,
+                        ) {
+                            if (onlineBusy) return@DetailFeatureRow
+                            onlineBusy = true
+                            onlineMsg = null
+                            scope.launch {
+                                val (cid, note) = runCatching { repo.onlineClassifyCategory(pkg, pkg) }
+                                    .getOrElse { null to "无网络或应用商店无法访问，已保留未分类" }
+                                if (cid != null) {
+                                    repo.assignAppsCategory(listOf(pkg), cid)
+                                    mgmtTick++
+                                }
+                                onlineBusy = false
+                                onlineMsg = if (cid != null) "已识别并归入分类" else note
+                            }
+                        }
+                        onlineMsg?.let { msg ->
+                            Text(msg, fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                        }
+                    }
                     DetailFeatureRow("权限管理", "一键禁用 / 恢复敏感权限", advanced, onOpenPerms)
                     DetailFeatureRow("隐私仪表盘", "应用敏感权限矩阵", advanced, onOpenPrivacy)
                     // 应用画像：只导航到 app_profile/{pkg}（数据在档案页异步读取）

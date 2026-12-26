@@ -186,14 +186,49 @@ object AppCategoryCatalog {
         "com.google.android.gms" to CategoryIds.SYSTEM,
     )
 
-    /** 内置建议：先精确包名，再前缀规则。 */
+    /** 内置建议：先精确包名，再名称/包名关键词，再前缀规则。 */
     fun builtinSuggestion(pkg: String): Int? {
         builtinExact[pkg]?.let { return it }
+        pkg.toLowerCase(java.util.Locale.US).let { p ->
+            for ((kw, id) in keywordRules) {
+                if (p.contains(kw)) return id
+            }
+        }
         for ((prefix, id) in builtinPrefixes) {
             if (pkg.startsWith(prefix)) return id
         }
         return null
     }
+
+    private val keywordRules: List<Pair<String, Int>> = listOf(
+        "music" to CategoryIds.MUSIC, "audio" to CategoryIds.MUSIC, "podcast" to CategoryIds.MUSIC,
+        "cloudmusic" to CategoryIds.MUSIC, "kugou" to CategoryIds.MUSIC, "kuwo" to CategoryIds.MUSIC,
+        "video" to CategoryIds.VIDEO, "bilibili" to CategoryIds.VIDEO, "danmaku" to CategoryIds.VIDEO,
+        "douyin" to CategoryIds.VIDEO, "kuaishou" to CategoryIds.VIDEO, "qqlive" to CategoryIds.VIDEO,
+        "iqiyi" to CategoryIds.VIDEO, "youku" to CategoryIds.VIDEO,
+        "camera" to CategoryIds.PHOTO, "gallery" to CategoryIds.PHOTO, "photo" to CategoryIds.PHOTO,
+        "mtxx" to CategoryIds.PHOTO, "filmora" to CategoryIds.PHOTO, "wondershare" to CategoryIds.PHOTO,
+        "map" to CategoryIds.MAPS, "didi" to CategoryIds.MAPS, "amap" to CategoryIds.MAPS,
+        "baidumap" to CategoryIds.MAPS, "trip" to CategoryIds.MAPS, "travel" to CategoryIds.MAPS,
+        "alipay" to CategoryIds.FINANCE, "wallet" to CategoryIds.FINANCE, "bank" to CategoryIds.FINANCE,
+        "unionpay" to CategoryIds.FINANCE,
+        "taobao" to CategoryIds.SHOPPING, "jingdong" to CategoryIds.SHOPPING, "pinduoduo" to CategoryIds.SHOPPING,
+        "tmall" to CategoryIds.SHOPPING, "idlefish" to CategoryIds.SHOPPING,
+        "news" to CategoryIds.NEWS, "zhihu" to CategoryIds.NEWS, "weibo" to CategoryIds.SOCIAL,
+        "reader" to CategoryIds.READING, "book" to CategoryIds.READING, "read" to CategoryIds.READING,
+        "chaoxing" to CategoryIds.READING,
+        "office" to CategoryIds.WORK, "wps" to CategoryIds.WORK, "mail" to CategoryIds.WORK,
+        "doc" to CategoryIds.WORK, "note" to CategoryIds.WORK, "dingtalk" to CategoryIds.WORK, "lark" to CategoryIds.WORK,
+        "health" to CategoryIds.HEALTH, "fitness" to CategoryIds.HEALTH, "sport" to CategoryIds.HEALTH,
+        "keep" to CategoryIds.HEALTH, "step" to CategoryIds.HEALTH,
+        "game" to CategoryIds.GAME, "tmgp" to CategoryIds.GAME, "mihoyo" to CategoryIds.GAME,
+        "weather" to CategoryIds.LIFE, "meituan" to CategoryIds.LIFE, "ele.me" to CategoryIds.LIFE,
+        "dianping" to CategoryIds.LIFE,
+        "browser" to CategoryIds.TOOLS, "calculator" to CategoryIds.TOOLS, "deskclock" to CategoryIds.TOOLS,
+        "compass" to CategoryIds.TOOLS, "fileexplorer" to CategoryIds.TOOLS, "filemanager" to CategoryIds.TOOLS,
+        "settings" to CategoryIds.SYSTEM, "systemui" to CategoryIds.SYSTEM, "launcher" to CategoryIds.SYSTEM,
+        "provider" to CategoryIds.SYSTEM, "inputmethod" to CategoryIds.SYSTEM, "keyboard" to CategoryIds.SYSTEM,
+    )
 
     /** 将系统 ApplicationInfo.category 映射到预置分类；无明确类别返回 null。 */
     fun systemCategorySuggestion(androidCategory: Int): Int? = when (androidCategory) {

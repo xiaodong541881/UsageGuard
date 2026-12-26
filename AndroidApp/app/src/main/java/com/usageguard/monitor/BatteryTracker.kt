@@ -228,35 +228,36 @@ object BatterySnapshotCalculator {
             return DrainResult(reason = "快照不足（${snapshots.size} 条）")
         }
         val sorted = snapshots.sortedBy { it.ts }
-        var totalDrop = 0
-        var inDischargeSegment = false
+        // v2.4.0：按非充电段的起止电量差取真实最大放电段，充电段不计入、不做多段累加，也不封顶 100%
+        var segStart: Int? = null
+        var segLast = 0
+        var best = 0
         var sawCharge = false
-        for (i in 1 until sorted.size) {
-            val prev = sorted[i - 1]
-            val cur = sorted[i]
-            if (cur.charging) {
-                // 充电段：重置放电段起点
-                inDischargeSegment = false
-                sawCharge = true
-                continue
+        fun flush() {
+            val st = segStart
+            if (st != null) {
+                val drop = st - segLast
+                if (drop > best) best = drop
             }
-            if (cur.level >= prev.level) {
-                // 电量上升（或持平）：重置起点
-                inDischargeSegment = false
-                continue
-            }
-            inDischargeSegment = true
-            totalDrop += prev.level - cur.level
+            segStart = null
         }
-        if (totalDrop == 0) {
+        for (row in sorted) {
+            if (row.charging) {
+                flush()
+                sawCharge = true
+            } else {
+                if (segStart == null) segStart = row.level
+                segLast = row.level
+            }
+        }
+        flush()
+        if (best <= 0) {
             return DrainResult(reason = if (sawCharge) "当日处于充电段，无放电记录" else "当日无放电记录")
         }
-        // 充电段后存在放电段 → 估算（段起点重置，未覆盖充电期间未知变化）
-        val estimated = sawCharge
         return DrainResult(
-            percentDrain = totalDrop.coerceAtMost(100),
-            estimated = estimated,
-            computedMah = null, // 容量换算未接入前保持未知
+            percentDrain = best.coerceIn(0, 100),
+            estimated = false,
+            computedMah = null,
         )
     }
 }

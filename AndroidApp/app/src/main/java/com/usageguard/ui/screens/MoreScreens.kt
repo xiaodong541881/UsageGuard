@@ -1235,70 +1235,14 @@ fun DataScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        // v2.3.0：数据库与文件占用明细 + 压缩数据库
+        // v2.4.0：数据管理页只保留「存储占用 >」入口，进入自有存储占用页查看明细与清理
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("存储占用", fontSize = 15.sp, color = TextSub)
-                Spacer(Modifier.height(8.dp))
-                val sb = storage
-                if (sb == null) {
-                    Text("正在统计本地文件占用…", fontSize = 12.sp, color = TextFaint)
-                } else {
-                    val rows = listOf(
-                        "数据库文件" to sb.dbBytes,
-                        "数据库日志（WAL）" to sb.walBytes,
-                        "共享内存（SHM）" to sb.shmBytes,
-                        "应用备份" to sb.backupBytes,
-                        "导出文件（下载目录）" to sb.exportBytes,
-                        "已安装应用 APK" to sb.apkBytes,
-                        "应用缓存" to sb.cacheBytes,
-                        "应用数据" to sb.dataBytes,
-                    )
-                    rows.forEach { (label, bytes) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Text(label, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
-                            Text(fmtBytes(bytes), fontSize = 13.sp, color = TextSub)
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text("合计", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
-                        Text(fmtBytes(sb.totalBytes), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("数据表行数", fontSize = 12.sp, color = TextFaint)
-                    sb.tables.filter { it.rows > 0 }.forEach { t ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            Text(t.name, fontSize = 11.sp, color = TextSub, modifier = Modifier.weight(1f))
-                            Text(
-                                if (t.bytes > 0) "${t.rows} 行 · ${fmtBytes(t.bytes)}" else "${t.rows} 行",
-                                fontSize = 11.sp, color = TextFaint,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenStorage, modifier = Modifier.weight(1f)) { Text("应用占用排行", fontSize = 13.sp) }
-                    Button(
-                        onClick = {
-                            if (compressing) return@Button
-                            compressing = true
-                            scope.launch {
-                                val after = repo.compressDatabase()
-                                compressing = false
-                                storageTick++
-                                Toast.makeText(
-                                    context,
-                                    if (after > 0) "数据库已压缩，当前占用 ${fmtBytes(after)}" else "数据库已压缩",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                        enabled = !compressing,
-                        modifier = Modifier.weight(1f),
-                    ) { Text(if (compressing) "压缩中…" else "压缩数据库", fontSize = 13.sp) }
-                }
+            Column {
+                SettingsSectionRow(
+                    label = "存储占用",
+                    secondLine = "查看本应用存储明细与清理",
+                    onClick = onOpenStorage
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1480,6 +1424,102 @@ private fun shareText(context: Context, title: String, text: String) {
         putExtra(Intent.EXTRA_TEXT, text)
     }
     context.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+// ---------- 设置子页：隐私风险扫描（v2.4.0，基础/高级两档都可用） ----------
+
+private data class PrivacyScanRow(
+    val pkg: String,
+    val label: String,
+    val perms: List<String>,
+    val level: String,
+    val score: Int,
+    val bgCalls: Int,
+)
+
+@Composable
+fun PrivacyRiskScanScreen(repo: UsageRepository, monitor: MonitorManager?, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val advanced = rememberAdvancedMode(monitor)
+    var tick by remember { mutableStateOf(0) }
+    val rows by produceState<List<PrivacyScanRow>?>(null, tick, advanced) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val apps = repo.allApps(Range.WEEK, Instant.now())
+                val pm = context.packageManager
+                apps.mapNotNull { app ->
+                    val declared = runCatching {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageInfo(app.pkg, PackageManager.GET_PERMISSIONS).requestedPermissions?.toList().orEmpty()
+                    }.getOrDefault(emptyList())
+                    val sensitive = declared.filter { p ->
+                        val info = runCatching { pm.getPermissionInfo(p, 0) }.getOrNull()
+                        info != null && (info.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_DANGEROUS) != 0
+                    }
+                    if (sensitive.isEmpty()) return@mapNotNull null
+                    val labels = sensitive.map { p ->
+                        runCatching { pm.getPermissionInfo(p, 0).loadLabel(pm).toString() }.getOrDefault(p.substringAfterLast('.'))
+                    }.distinct()
+                    val level = when {
+                        sensitive.size >= 5 -> "高"
+                        sensitive.size >= 3 -> "中"
+                        else -> "低"
+                    }
+                    PrivacyScanRow(app.pkg, app.label, labels, level, app.score, app.bgCalls)
+                }.sortedWith(compareByDescending<PrivacyScanRow> { it.perms.size }.thenByDescending { it.score })
+            }.getOrDefault(emptyList())
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
+            Text("隐私风险扫描", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+        }
+        val list = rows
+        LazyColumn(
+            state = rememberPersistentLazyListState("MoreScreens.PrivacyRiskScanScreen.1", ready = list != null),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        ) {
+            item {
+                Text(
+                    if (advanced) "按已声明敏感权限列出风险等级与说明，并补充近 7 天调用次数和风险分。"
+                    else "基础模式：按应用已声明的敏感权限清单给出风险等级与说明（未采集权限调用次数）。",
+                    fontSize = 12.sp, color = TextFaint,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp), lineHeight = 17.sp,
+                )
+            }
+            if (list == null) {
+                item { LoadingState("正在扫描已声明权限…") }
+            } else if (list.isEmpty()) {
+                item { EmptyState("未发现声明敏感权限的应用") }
+            } else {
+                items(list, key = { it.pkg }) { r ->
+                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+                            AppIcon(r.pkg, r.label, 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(r.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("风险${r.level}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = when (r.level) { "高" -> riskColor(RiskLevel.HIGH); "中" -> riskColor(RiskLevel.CAUTION); else -> TextSub })
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text("敏感权限 ${r.perms.size} 项：${r.perms.take(4).joinToString("、")}${if (r.perms.size > 4) " 等" else ""}", fontSize = 12.sp, color = TextSub, lineHeight = 17.sp)
+                                if (advanced) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text("近 7 天后台调用 ${r.bgCalls} 次 · 风险分 ${r.score}", fontSize = 11.sp, color = TextFaint)
+                                } else {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text("调用次数与风险分需开启高级采集后显示", fontSize = 11.sp, color = TextFaint)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
 }
 
 

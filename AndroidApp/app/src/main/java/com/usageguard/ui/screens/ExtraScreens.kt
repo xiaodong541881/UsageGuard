@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +60,7 @@ import com.usageguard.data.repo.UsageRepository
 import com.usageguard.monitor.MonitorManager
 import com.usageguard.notify.ReportAlarms
 import com.usageguard.ui.common.AppIcon
+import com.usageguard.ui.common.BgEventBadge
 import com.usageguard.ui.common.EmptyState
 import com.usageguard.ui.theme.Field
 import com.usageguard.ui.common.InsetDivider
@@ -65,6 +68,7 @@ import com.usageguard.ui.common.LoadingState
 import com.usageguard.ui.theme.Primary
 import com.usageguard.ui.common.RangeSwitcher
 import com.usageguard.ui.common.rememberAdvancedMode
+import com.usageguard.ui.common.rememberPersistentScrollState
 import com.usageguard.ui.theme.TextFaint
 import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
@@ -104,7 +108,7 @@ private fun SelectRow(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 fun DisplayScreen(themeMode: String, onThemeMode: (String) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.DisplayScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("显示", onBack)
         Spacer(Modifier.height(6.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -133,7 +137,7 @@ fun DisplayScreen(themeMode: String, onThemeMode: (String) -> Unit, onBack: () -
 
 @Composable
 fun LanguageScreen(language: String, onLanguage: (String) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.LanguageScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("语言", onBack)
         Spacer(Modifier.height(6.dp))
         Card(Modifier.fillMaxWidth()) {
@@ -177,7 +181,7 @@ fun NetworkDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Unit) 
             "${d.year}-${d.monthValue}-${d.dayOfMonth} ${"%02d".format(d.hour)}:00"
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.NetworkDetail.1")).padding(horizontal = 16.dp)) {
         SubTopBar("联网详情", onBack)
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
             AppIcon(pkg, label, 36.dp)
@@ -247,12 +251,12 @@ private fun NetEventCard(r: NetRecordRow) {
             Column(Modifier.weight(1f)) {
                 Text("${r.proto.uppercase()}  ${r.remoteAddr}:${r.port}", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextMain)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (!r.foreground) "后台 · " else "",
-                        fontSize = 10.sp, color = TextSub,
-                        modifier = Modifier.background(Field, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
-                    )
-                    if (!r.foreground) Spacer(Modifier.width(4.dp))
+                    if (r.foreground) {
+                        Text("前台", fontSize = 10.sp, color = TextFaint)
+                    } else {
+                        BgEventBadge(fontSize = 10.sp, horizontalPadding = 5.dp, corner = 4.dp, height = 16.dp)
+                    }
+                    Spacer(Modifier.width(6.dp))
                     val fmt = DateTimeFormatter.ofPattern("HH:mm:ss")
                     val s = if (r.startTime > 0) Instant.ofEpochMilli(r.startTime).atZone(ZoneId.systemDefault()).format(fmt) else "--:--:--"
                     val e = if (r.endTime > 0) Instant.ofEpochMilli(r.endTime).atZone(ZoneId.systemDefault()).format(fmt) else "--:--:--"
@@ -273,7 +277,7 @@ fun InstallTimelineScreen(repo: UsageRepository, onBack: () -> Unit) {
     val events by produceState<List<InstallEventRow>?>(null) {
         value = runCatching { repo.installEvents(300) }.getOrNull()
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.InstallTimeline.1")).padding(horizontal = 16.dp)) {
         SubTopBar("安装与卸载时间线", onBack)
         Text(
             "记录本机捕获到的应用安装、更新与卸载事件。", fontSize = 12.sp, color = TextFaint,
@@ -332,17 +336,39 @@ fun InstallTimelineScreen(repo: UsageRepository, onBack: () -> Unit) {
 // ================= 应用存储占用 =================
 
 @Composable
-fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit) {
-    val rows by produceState<List<AppStorageRow>?>(null) {
+fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit, onOpenDetail: (String) -> Unit = {}) {
+    var tick by remember { mutableStateOf(0) }
+    var sortMode by remember { mutableStateOf(0) } // 0 大小 1 名称 2 上次使用日期
+    val rows by produceState<List<AppStorageRow>?>(null, tick) {
         value = runCatching { repo.appStorageRows() }.getOrNull()
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.AppStorageScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("应用存储占用", onBack)
-        val list = rows
+        val list0 = rows
         when {
-            list == null -> LoadingState("正在统计应用存储占用…")
-            list.isEmpty() -> EmptyState("没有读取到应用的存储占用信息")
+            list0 == null -> LoadingState("正在统计应用存储占用…")
+            list0.isEmpty() -> EmptyState("没有读取到应用的存储占用信息")
             else -> {
+                val list = remember(list0, sortMode) {
+                    when (sortMode) {
+                        1 -> list0.sortedBy { it.label }
+                        2 -> list0.sortedByDescending { it.lastUsedAt ?: 0L }
+                        else -> list0.sortedByDescending { it.totalBytes }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("大小", "名称", "上次使用日期").forEachIndexed { i, t ->
+                        val sel = sortMode == i
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                                .background(if (sel) Primary else Field)
+                                .clickable { sortMode = i }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text(t, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (sel) Color.White else TextMain) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 val total = list.sumOf { it.totalBytes }
                 Text(
                     "共 ${list.size} 个应用 · 合计 ${fmtAxisMinOf(total)}（APK + 数据 + 缓存）",
@@ -352,13 +378,16 @@ fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit) {
                 Card(Modifier.fillMaxWidth()) {
                     Column {
                         list.forEachIndexed { idx, a ->
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onOpenDetail(a.pkg) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 AppIcon(a.pkg, a.label, 38.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(a.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain)
                                     Text(
-                                        "安装包 ${fmtAxisMinOf(a.apkBytes)} · 数据 ${fmtAxisMinOf(a.dataBytes)} · 缓存 ${fmtAxisMinOf(a.cacheBytes)}",
+                                        "上次使用：${lastUsedLabel(a.lastUsedAt)}",
                                         fontSize = 11.sp, color = TextFaint,
                                     )
                                 }
@@ -373,6 +402,194 @@ fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+private fun lastUsedLabel(ts: Long?): String {
+    if (ts == null || ts <= 0L) return "系统未提供"
+    val d = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    return when {
+        d == today -> "今天"
+        d == today.minusDays(1) -> "昨天"
+        else -> d.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+    }
+}
+
+@Composable
+fun AppStorageDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Unit) {
+    val rows by produceState<List<AppStorageRow>?>(null, pkg) {
+        value = runCatching { repo.appStorageRows() }.getOrNull()
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.AppStorageDetail.$pkg")).padding(horizontal = 16.dp)) {
+        SubTopBar("存储详情", onBack)
+        val row = rows?.firstOrNull { it.pkg == pkg }
+        when {
+            rows == null -> LoadingState("正在读取应用存储详情…")
+            row == null -> EmptyState("系统未提供该应用的存储信息")
+            else -> {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppIcon(row.pkg, row.label, 44.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(row.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                                Text(row.pkg, fontSize = 11.sp, color = TextFaint)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        listOf(
+                            "应用大小（APK）" to row.apkBytes,
+                            "应用数据" to row.dataBytes,
+                            "应用缓存" to row.cacheBytes,
+                        ).forEach { (k, v) ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Text(k, fontSize = 14.sp, color = TextMain, modifier = Modifier.weight(1f))
+                                Text(fmtAxisMinOf(v), fontSize = 14.sp, color = TextSub)
+                            }
+                        }
+                        InsetDivider()
+                        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            Text("合计", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
+                            Text(fmtAxisMinOf(row.totalBytes), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                        }
+                        Text("上次使用：${lastUsedLabel(row.lastUsedAt)}", fontSize = 12.sp, color = TextFaint)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("数据来自系统 StorageStatsManager；第三方应用拿不到的分项不显示。", fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+// ================= 自有存储占用 + 综合清理 =================
+
+@Composable
+fun OwnStorageScreen(repo: UsageRepository, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tick by remember { mutableStateOf(0) }
+    var showClean by remember { mutableStateOf(false) }
+    var cleaning by remember { mutableStateOf(false) }
+    val sb by produceState<com.usageguard.data.repo.StorageBreakdown?>(null, tick) {
+        value = runCatching { repo.storageBreakdown() }.getOrNull()
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.OwnStorageScreen.1")).padding(horizontal = 16.dp)) {
+        SubTopBar("存储占用", onBack)
+        val s = sb
+        if (s == null) {
+            LoadingState("正在统计本地存储占用…")
+        } else {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("用量管家", fontSize = 15.sp, color = TextSub)
+                    Spacer(Modifier.height(6.dp))
+                    listOf(
+                        "总计" to s.totalBytes,
+                        "应用大小" to s.apkBytes,
+                        "用户数据" to s.dataBytes,
+                        "缓存" to s.cacheBytes,
+                    ).forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                            Text(k, fontSize = if (k == "总计") 16.sp else 14.sp, fontWeight = if (k == "总计") FontWeight.Bold else FontWeight.Normal, color = TextMain, modifier = Modifier.weight(1f))
+                            Text(fmtAxisMinOf(v), fontSize = if (k == "总计") 16.sp else 14.sp, fontWeight = if (k == "总计") FontWeight.Bold else FontWeight.Normal, color = if (k == "总计") TextMain else TextSub)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("用户数据明细（不重复计入总计）", fontSize = 14.sp, color = TextSub)
+                    Spacer(Modifier.height(6.dp))
+                    listOf(
+                        "数据库文件" to s.dbBytes,
+                        "数据库日志（WAL）" to s.walBytes,
+                        "共享内存（SHM）" to s.shmBytes,
+                        "应用备份" to s.backupBytes,
+                        "导出文件（下载目录）" to s.exportBytes,
+                    ).forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(k, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
+                            Text(fmtAxisMinOf(v), fontSize = 13.sp, color = TextSub)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("数据表行数", fontSize = 12.sp, color = TextFaint)
+                    s.tables.filter { it.rows > 0 }.forEach { t ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                            Text(t.name, fontSize = 11.sp, color = TextSub, modifier = Modifier.weight(1f))
+                            Text(if (t.bytes > 0) "${t.rows} 行 · ${fmtAxisMinOf(t.bytes)}" else "${t.rows} 行", fontSize = 11.sp, color = TextFaint)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = { showClean = true },
+                enabled = !cleaning,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (cleaning) "清理中…" else "清理存储", fontSize = 15.sp) }
+            Spacer(Modifier.height(6.dp))
+            Text("可清理数据库空闲空间、导出文件、应用备份与自身缓存；清理前可逐项勾选。", fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+    if (showClean && sb != null) {
+        val s = sb!!
+        var cDb by remember { mutableStateOf(false) }
+        var cExport by remember { mutableStateOf(false) }
+        var cBackup by remember { mutableStateOf(false) }
+        var cCache by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!cleaning) showClean = false },
+            title = { Text("清理存储") },
+            text = {
+                Column {
+                    Text("请选择要清理的项目（默认全部不选）：", fontSize = 13.sp, color = TextSub)
+                    Spacer(Modifier.height(8.dp))
+                    @Composable
+                    fun Opt(label: String, size: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onChange)
+                            Column(Modifier.weight(1f)) {
+                                Text(label, fontSize = 13.sp, color = TextMain)
+                                Text(size, fontSize = 11.sp, color = TextFaint)
+                            }
+                        }
+                    }
+                    Opt("数据库压缩（VACUUM）", fmtAxisMinOf(s.dbBytes + s.walBytes + s.shmBytes), cDb) { cDb = it }
+                    Opt("导出文件（下载目录）", fmtAxisMinOf(s.exportBytes), cExport) { cExport = it }
+                    Opt("应用备份（删除后不可恢复）", fmtAxisMinOf(s.backupBytes), cBackup) { cBackup = it }
+                    Opt("自身应用缓存", fmtAxisMinOf(s.cacheBytes), cCache) { cCache = it }
+                    Spacer(Modifier.height(4.dp))
+                    Text("导出文件与应用备份删除后不可恢复；数据库只回收已删除记录的空间，不清除现有记录。", fontSize = 11.sp, color = Danger)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !cleaning && (cDb || cExport || cBackup || cCache),
+                    onClick = {
+                        cleaning = true
+                        showClean = false
+                        scope.launch {
+                            val r = runCatching { repo.cleanupStorage(cDb, cExport, cBackup, cCache) }.getOrNull()
+                            cleaning = false
+                            tick++
+                            Toast.makeText(
+                                context,
+                                r?.let { "已清理，释放 ${fmtAxisMinOf(it.freedBytes)}，当前占用 ${fmtAxisMinOf(it.remainingBytes)}" } ?: "清理失败，请重试",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                ) { Text("清理存储") }
+            },
+            dismissButton = { TextButton(onClick = { showClean = false }, enabled = !cleaning) { Text("取消") } }
+        )
     }
 }
 
@@ -391,12 +608,14 @@ private fun fmtAxisMinOf(bytes: Long): String {
 fun StandbyScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 0L) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE) }
+    var autoEnabled by remember { mutableStateOf(prefs.getBoolean("standby_auto_enabled", true)) }
     var tick by remember { mutableStateOf(0) }
     val summary by produceState<com.usageguard.data.repo.StandbySummary?>(null, tick, refreshKey) {
         value = runCatching { repo.standbySummary() }.getOrNull()
     }
     var busy by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.StandbyScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("待机耗电监测", onBack)
         Text(
             "熄屏且未充电时自动开始记录，亮屏或接通电源时结束；只读取系统电量变化，不修改系统设置。",
@@ -406,54 +625,68 @@ fun StandbyScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 val s = summary
-                if (s == null) {
-                    LoadingState("正在读取待机记录…")
-                } else {
-                    val active = s.active
-                    if (active != null) {
-                        Text("正在监测中", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Primary)
-                        Spacer(Modifier.height(4.dp))
-                        val dur = (System.currentTimeMillis() - active.startAt).coerceAtLeast(0L)
-                        Text(
-                            "开始 ${fmtTime(active.startAt)} · 已持续 ${fmtDuration(dur)} · 起始电量 ${active.startLevel?.let { "$it%" } ?: "未知"}",
-                            fontSize = 12.sp, color = TextSub,
-                        )
-                    } else {
-                        Text("当前未在监测", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                        Spacer(Modifier.height(4.dp))
-                        Text("可手动开始一次待机记录；自动监测依赖系统熄屏广播。", fontSize = 12.sp, color = TextSub)
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+                val active = s?.active
+                val status = when {
+                    active != null -> "正在监测"
+                    !autoEnabled -> "自动监测已关闭（可手动开始）"
+                    bm?.isCharging == true -> "受系统限制：充电中不会自动开始"
+                    pm?.isInteractive == true -> "等待熄屏"
+                    else -> "受系统限制：未收到熄屏广播，可手动开始"
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("自动监测", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                        Text("熄屏且未充电时自动记录", fontSize = 11.sp, color = TextFaint)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (active == null) {
-                            Button(
-                                onClick = {
-                                    if (busy) return@Button
-                                    busy = true
-                                    scope.launch {
-                                        val id = repo.startStandbyMonitor(false)
-                                        busy = false
-                                        tick++
-                                        Toast.makeText(context, if (id > 0) "已开始监测" else "开始失败，请检查电池权限", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                enabled = !busy, modifier = Modifier.weight(1f),
-                            ) { Text("手动开始", fontSize = 13.sp) }
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    if (busy) return@OutlinedButton
-                                    busy = true
-                                    scope.launch {
-                                        repo.stopStandbyMonitor()
-                                        busy = false
-                                        tick++
-                                        Toast.makeText(context, "已结束本次监测", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                enabled = !busy, modifier = Modifier.weight(1f),
-                            ) { Text("结束监测", fontSize = 13.sp) }
-                        }
+                    Switch(checked = autoEnabled, onCheckedChange = { checked ->
+                        autoEnabled = checked
+                        prefs.edit().putBoolean("standby_auto_enabled", checked).apply()
+                    })
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("当前状态：$status", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (active != null) Primary else TextMain)
+                Spacer(Modifier.height(6.dp))
+                if (s == null) {
+                    Text("正在读取待机记录…", fontSize = 12.sp, color = TextFaint)
+                } else if (active != null) {
+                    val dur = (System.currentTimeMillis() - active.startAt).coerceAtLeast(0L)
+                    Text(
+                        "开始 ${fmtTime(active.startAt)} · 已持续 ${fmtDuration(dur)} · 起始电量 ${active.startLevel?.let { "$it%" } ?: "未知"}",
+                        fontSize = 12.sp, color = TextSub,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (active == null) {
+                        Button(
+                            onClick = {
+                                if (busy) return@Button
+                                busy = true
+                                scope.launch {
+                                    val id = repo.startStandbyMonitor(false)
+                                    busy = false
+                                    tick++
+                                    Toast.makeText(context, if (id > 0) "已开始监测" else "开始失败，请检查电池权限", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = !busy, modifier = Modifier.weight(1f),
+                        ) { Text("手动开始", fontSize = 13.sp) }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                if (busy) return@OutlinedButton
+                                busy = true
+                                scope.launch {
+                                    repo.stopStandbyMonitor()
+                                    busy = false
+                                    tick++
+                                    Toast.makeText(context, "已结束本次监测", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = !busy, modifier = Modifier.weight(1f),
+                        ) { Text("结束监测", fontSize = 13.sp) }
                     }
                 }
             }
@@ -516,6 +749,7 @@ fun BatteryDiagnosisScreen(
     monitor: MonitorManager? = null,
 ) {
     val advanced = rememberAdvancedMode(monitor)
+    val context = LocalContext.current
     val zone = remember { ZoneId.systemDefault() }
     val today = remember { LocalDate.now() }
     val from = remember { today.minusDays(6).toString() }
@@ -531,7 +765,7 @@ fun BatteryDiagnosisScreen(
     val power by produceState<List<BatteryAppRow>?>(null, tick, refreshKey, advanced) {
         value = if (advanced) runCatching { repo.appPowerUsage(Instant.now()) }.getOrNull() else emptyList()
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.BatteryDiagnosis.1")).padding(horizontal = 16.dp)) {
         SubTopBar("耗电诊断", onBack)
         Text(
             "基于系统电量快照与电池统计的只读估算，不修改系统省电策略，也不编造系统模块耗电。",
@@ -571,11 +805,18 @@ fun BatteryDiagnosisScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
+            val pm = context.packageManager
+            fun isSystemPkg(pkg: String): Boolean {
+                if (pkg.startsWith("system:")) return true
+                return runCatching {
+                    (pm.getApplicationInfo(pkg, 0).flags and 1) != 0
+                }.getOrDefault(false)
+            }
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("今日应用耗电", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                     Spacer(Modifier.height(8.dp))
-                    val apps = d.second.filter { it.pkg != "screen_est" }
+                    val apps = d.second.filter { it.pkg != "screen_est" && !isSystemPkg(it.pkg) }
                     if (apps.isEmpty()) {
                         Text("今日还没有可用的应用耗电数据；请保持高级采集或等待系统生成电池统计。", fontSize = 12.sp, color = TextFaint)
                     } else {
@@ -585,7 +826,7 @@ fun BatteryDiagnosisScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(a.label, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
                                 Text(
-                                    if (a.totalMah != null) "${a.totalMah} mAh${a.totalPercent?.let { " · $it%" } ?: ""}" else "未知",
+                                    if (a.totalMah != null) "${a.totalMah} mAh${a.totalPercent?.let { " · $it%" } ?: ""}" else "系统未提供 mAh",
                                     fontSize = 12.sp, color = TextSub,
                                 )
                             }
@@ -604,19 +845,29 @@ fun BatteryDiagnosisScreen(
                     when {
                         !advanced -> Text("处于基础模式，系统未提供模块级耗电数据；启用高级采集后可按系统电池统计查看。", fontSize = 12.sp, color = TextSub, lineHeight = 17.sp)
                         p == null -> Text("正在读取系统电池统计…", fontSize = 12.sp, color = TextFaint)
-                        p.isEmpty() -> Text("系统电池统计暂未返回可用的模块耗电数据。", fontSize = 12.sp, color = TextSub)
-                        else -> p.take(15).forEach { a ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AppIcon(a.pkg, a.label, 28.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text(a.label, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
-                                Text(
-                                    if (a.sysTotalMah != null) "${a.sysTotalMah} mAh${a.sysTotalPercent?.let { " · $it%" } ?: ""}"
-                                    else if (a.totalMah != null) "${a.totalMah} mAh${a.totalPercent?.let { " · $it%" } ?: ""}"
-                                    else "未知",
-                                    fontSize = 12.sp, color = TextSub,
-                                )
+                        else -> {
+                            val sysRows = p.filter { isSystemPkg(it.pkg) || (it.wakeLockCount ?: 0) > 0 }
+                            Text("系统组件 / WakeLock", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                            Spacer(Modifier.height(4.dp))
+                            if (sysRows.isEmpty()) {
+                                Text("系统电池统计暂未返回可用的系统组件或 WakeLock 耗电数据。", fontSize = 12.sp, color = TextSub)
+                            } else sysRows.take(12).forEach { a ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    AppIcon(a.pkg, a.label, 28.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(a.label, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
+                                    Text(
+                                        if (a.sysTotalMah != null) "${a.sysTotalMah} mAh${a.sysTotalPercent?.let { " · $it%" } ?: ""}"
+                                        else if (a.totalMah != null) "${a.totalMah} mAh${a.totalPercent?.let { " · $it%" } ?: ""}"
+                                        else "系统未提供 mAh",
+                                        fontSize = 12.sp, color = TextSub,
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(10.dp))
+                            Text("Root 模块进程", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                            Spacer(Modifier.height(4.dp))
+                            Text("未检测到可读取的 Root 模块进程耗电（模块进程级诊断将在第二批 Root 诊断中接入，此处不伪造 mAh）。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
                         }
                     }
                 }
@@ -661,7 +912,7 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
             .apply()
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.DailyReport.1")).padding(horizontal = 16.dp)) {
         SubTopBar("使用总结", onBack)
         Text(
             "${LocalDate.now().monthValue}月${LocalDate.now().dayOfMonth}日 · 今日使用报告",

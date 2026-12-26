@@ -1,5 +1,6 @@
 package com.usageguard.ui.screens
 
+import com.usageguard.ui.theme.Field
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -112,6 +113,8 @@ fun BatteryHomeScreen(
     now: Instant = Instant.now(),
     onOpenAdvanced: () -> Unit = {},
     monitor: MonitorManager? = null,
+    onOpenDiagnosis: () -> Unit = {},
+    onOpenStandby: () -> Unit = {},
 ) {
     val advanced = rememberAdvancedMode(monitor)
     val zone: ZoneId = remember { ZoneId.systemDefault() }
@@ -209,6 +212,29 @@ fun BatteryHomeScreen(
             BatteryHealthCard(health)
         } else {
             BatteryGuideCard(title = "电池健康")
+        }
+        Spacer(Modifier.height(12.dp))
+        // v2.4.0：电池健康与每日耗电之间放双入口卡（耗电诊断 / 待机耗电监测），原首页工具箱删除
+        Card(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.weight(1f).clickable { onOpenDiagnosis() }.padding(vertical = 14.dp, horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("耗电诊断", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Spacer(Modifier.height(3.dp))
+                    Text("应用 / 系统耗电", fontSize = 11.sp, color = TextFaint)
+                }
+                Box(Modifier.width(1.dp).height(46.dp).background(Field).align(Alignment.CenterVertically))
+                Column(
+                    Modifier.weight(1f).clickable { onOpenStandby() }.padding(vertical = 14.dp, horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("待机耗电监测", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                    Spacer(Modifier.height(3.dp))
+                    Text("熄屏待机记录", fontSize = 11.sp, color = TextFaint)
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         DailyDrainCard(days, today, nowVal, zone)

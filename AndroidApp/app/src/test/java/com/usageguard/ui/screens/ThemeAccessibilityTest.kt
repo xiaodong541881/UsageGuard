@@ -25,22 +25,22 @@ class ThemeAccessibilityTest {
     @get:Rule
     val compose = createComposeRule()
 
+    @org.junit.Before
+    fun resetScrollMemory() {
+        com.usageguard.ui.common.ScrollMemory.clear()
+    }
+
     @Test
     fun darkSettings_largeFont_titleAndSegmentedTapHeight() {
         compose.setContent {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale = 1.5f)) {
                 UsageGuardTheme(darkTheme = true) {
-                    SettingsScreen(
-                        repo = MockUsageRepository(),
-                        onRules = {},
-                        monitor = null,
-                        onPairing = {},
-                    )
+                    DisplayScreen(themeMode = "system", onThemeMode = {}, onBack = {})
                 }
             }
         }
-        compose.onNodeWithText("设置").assertIsDisplayed()
+        compose.onNodeWithText("显示").assertIsDisplayed()
         val node = compose.onNodeWithText("跟随系统").fetchSemanticsNode()
         val heightDp = node.size.height / compose.density.density
         assertTrue("分段选项点击高度应 >=44dp，实际 $heightDp", heightDp >= 44f)

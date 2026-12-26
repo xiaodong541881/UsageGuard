@@ -591,36 +591,14 @@ fun AppIcon(pkg: String, label: String, size: Dp = 48.dp) {
                 .clip(RoundedCornerShape(size / 5))
         )
     } else {
-        // 加载中保持中性占位；取不到图标时统一显示灰底安卓机器人占位，不再使用彩色首字
+        // 加载中保持中性占位；系统默认图标也失败时仅保留空白占位，不再手绘机器人
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(RoundedCornerShape(size / 5))
                 .background(if (failed) Field else Line.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center
-        ) {
-            if (failed) {
-                val tint = TextSub
-                val bg = Field
-                Canvas(Modifier.fillMaxSize().padding(size * 0.18f)) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    val stroke = w * 0.075f
-                    drawLine(tint, Offset(w * 0.34f, h * 0.42f), Offset(w * 0.25f, h * 0.22f), strokeWidth = stroke, cap = StrokeCap.Round)
-                    drawLine(tint, Offset(w * 0.66f, h * 0.42f), Offset(w * 0.75f, h * 0.22f), strokeWidth = stroke, cap = StrokeCap.Round)
-                    drawCircle(tint, w * 0.06f, Offset(w * 0.25f, h * 0.2f))
-                    drawCircle(tint, w * 0.06f, Offset(w * 0.75f, h * 0.2f))
-                    drawRoundRect(
-                        color = tint,
-                        topLeft = Offset(w * 0.16f, h * 0.38f),
-                        size = Size(w * 0.68f, h * 0.56f),
-                        cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
-                    )
-                    drawCircle(bg, w * 0.075f, Offset(w * 0.37f, h * 0.62f))
-                    drawCircle(bg, w * 0.075f, Offset(w * 0.63f, h * 0.62f))
-                }
-            }
-        }
+        ) {}
     }
 }
 

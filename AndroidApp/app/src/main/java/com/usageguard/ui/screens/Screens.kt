@@ -219,8 +219,11 @@ fun HomeScreen(
     onOpenCategories: () -> Unit = {},
     onOpenBatteryDiagnosis: () -> Unit = {},
     onOpenStandby: () -> Unit = {},
+    onOpenStorage: () -> Unit = {},
 ) {
     val advanced = rememberAdvancedMode(monitor)
+    var refreshing by remember { mutableStateOf(false) }
+    val appContext = LocalContext.current
     // 首帧直接使用上次快照（若有），不再 6 路 produceState 同时闪动
     val initialSnapshot = remember(repo, range) { HomeSnapshotCache.get(repo, range) }
     var state by remember(repo, range) { mutableStateOf(initialSnapshot?.home) }
@@ -267,6 +270,7 @@ fun HomeScreen(
     LaunchedEffect(range, refreshKey, foreground, repo) {
         if (!foreground) return@LaunchedEffect
         suspend fun loadCore() {
+            refreshing = true
             val now = Instant.now()
             val results = coroutineScope {
                 val h = async { runCatching { repo.home(range, now) }.getOrNull() }
@@ -293,6 +297,7 @@ fun HomeScreen(
             if (loadedEvents != null) recentEvents = loadedEvents
             lastLoadedAt = System.currentTimeMillis()
             lastRefreshKey = refreshKey
+            refreshing = false
             saveSnapshot()
         }
         val hasCache = HomeSnapshotCache.get(repo, range)?.home != null
@@ -351,6 +356,10 @@ fun HomeScreen(
                     // 与「应用 / 记录」统一的无返回箭头大标题顶栏
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("首页", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                        if (refreshing) {
+                            Spacer(Modifier.width(8.dp))
+                            Text("刷新中…", fontSize = 11.sp, color = TextFaint)
+                        }
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -365,15 +374,17 @@ fun HomeScreen(
                         MiniStat("应用", ov?.let { "${it.appCount} 个" } ?: "加载中", onClick = onOpenApps, modifier = Modifier.weight(1f))
                         MiniStat(
                             "权限调用",
-                            if (!advanced) "未开启" else ov?.let { "${it.permissionCalls} 次" } ?: "加载中",
+                            if (!advanced) "不可用" else ov?.let { "${it.permissionCalls} 次" } ?: "加载中",
                             onClick = onOpenRecords,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            enabled = advanced,
                         )
                         MiniStat(
                             "风险应用",
-                            if (!advanced) "未开启" else ov?.let { "${it.riskAppCount} 个" } ?: "加载中",
+                            if (!advanced) "不可用" else ov?.let { "${it.riskAppCount} 个" } ?: "加载中",
                             onClick = onOpenApps,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            enabled = advanced,
                         )
                     }
                 }
@@ -424,13 +435,39 @@ fun HomeScreen(
                     }
                 }
                 item {
-                    // v2.3.0：应用分类卡片（首页使用统计卡之后）
-                    HomeCategoryCard(
-                        repo = repo,
-                        range = range,
-                        refreshKey = refreshKey + lastLoadedAt,
-                        onOpen = onOpenCategories,
-                    )
+                    // v2.4.0：存储占用卡（使用统计卡之后）——显示手机存储已用/总共 + 蓝灰占比条，点击进全机应用占用页
+                    val stat = remember {
+                        runCatching { android.os.StatFs(android.os.Environment.getDataDirectory().path) }.getOrNull()
+                    }
+                    val total = stat?.totalBytes ?: 0L
+                    val used = (total - (stat?.availableBytes ?: 0L)).coerceAtLeast(0L)
+                    val ratio = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
+                    Card(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onOpenStorage() }
+                    ) {
+                        Column(Modifier.padding(20.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("存储占用", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.weight(1f))
+                                Text("查看 >", style = MaterialTheme.typography.labelMedium, color = Primary, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                if (total > 0) "已用 ${android.text.format.Formatter.formatShortFileSize(appContext, used)}，总共 ${android.text.format.Formatter.formatShortFileSize(appContext, total)}" else "系统未提供存储信息",
+                                fontSize = 14.sp, color = TextMain
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Box(
+                                Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Field)
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth(ratio).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Primary)
+                                )
+                            }
+                        }
+                    }
                 }
                 item {
                     // 电池统计入口卡（第三批）：电量 + 今日耗电 + 查看 >
@@ -504,23 +541,6 @@ fun HomeScreen(
                                 style = tnum(MaterialTheme.typography.labelMedium),
                                 color = TextFaint
                             )
-                        }
-                    }
-                }
-                item {
-                    // v2.3.0 工具箱：耗电诊断 / 待机监测（基础与高级模式均可用）
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("工具箱", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                            Spacer(Modifier.height(8.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = onOpenBatteryDiagnosis, modifier = Modifier.weight(1f)) {
-                                    Text("耗电诊断", fontSize = 13.sp)
-                                }
-                                OutlinedButton(onClick = onOpenStandby, modifier = Modifier.weight(1f)) {
-                                    Text("待机监测", fontSize = 13.sp)
-                                }
-                            }
                         }
                     }
                 }
@@ -770,22 +790,27 @@ fun AppsScreen(
     LaunchedEffect(foreground) {
         if (foreground) {
             while (true) {
-                delay(5_000)
+                delay(15_000)
                 tick++
             }
         }
     }
-    val allState by produceState<List<AppRow>?>(null, range, refreshKey, tick) {
-        runCatching { repo.allApps(range, Instant.now()) }.getOrNull()?.let { value = it }
+    val cacheKey = range.name + "_" + java.time.LocalDate.now()
+    val cached = remember(cacheKey) { AppsSnapshotCache.get(cacheKey) }
+    var refreshing by remember { mutableStateOf(false) }
+    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(cached, range, refreshKey, tick) {
+        refreshing = true
+        runCatching { repo.appsOverview(range, Instant.now()) }.getOrNull()?.let {
+            value = it
+            AppsSnapshotCache.put(cacheKey, it)
+        }
+        refreshing = false
     }
-    val all = allState ?: emptyList()
-    val allLoaded = allState != null
+    val all = overviewState?.first ?: emptyList()
+    val allLoaded = overviewState != null
     val allPkgs = remember(all) { all.map { it.pkg } }
-    val uninstalledState by produceState<List<AppRow>?>(null, allPkgs, range, refreshKey) {
-        if (allLoaded) runCatching { repo.uninstalledApps(range, Instant.now()) }.getOrNull()?.let { value = it }
-    }
-    val uninstalled = uninstalledState ?: emptyList()
-    val uninstalledLoaded = uninstalledState != null
+    val uninstalled = overviewState?.second ?: emptyList()
+    val uninstalledLoaded = overviewState != null
     // v2.3.0 应用分类：分类列表、归属映射与筛选
     var categoryFilterId by rememberSaveable { mutableStateOf<Int?>(null) }
     var categorySheet by remember { mutableStateOf(false) }
@@ -842,7 +867,7 @@ fun AppsScreen(
             Spacer(Modifier.weight(1f))
             Text(
                 if (!allLoaded) "正在读取应用列表…"
-                else if (!uninstalledLoaded) "已安装 ${all.size} · 已卸载 读取中…"
+                else if (refreshing) "已安装 ${all.size} · 已卸载 ${uninstalled.size} · 刷新中…"
                 else "已安装 ${all.size} · 已卸载 ${uninstalled.size}",
                 fontSize = 13.sp, color = TextSub
             )
@@ -1029,6 +1054,13 @@ fun AppsScreen(
 }
 
 /** 排序项显示名。 */
+private object AppsSnapshotCache {
+    private var key: String = ""
+    private var data: Pair<List<AppRow>, List<AppRow>>? = null
+    @Synchronized fun get(k: String): Pair<List<AppRow>, List<AppRow>>? = if (key == k) data else null
+    @Synchronized fun put(k: String, v: Pair<List<AppRow>, List<AppRow>>) { key = k; data = v }
+}
+
 private fun sortLabel(s: AppSort): String = when (s) {
     AppSort.USAGE -> "使用时长"
     AppSort.RISK -> "风险分"
@@ -1145,7 +1177,7 @@ fun RecordsScreen(
     var fromMs by remember(range) { mutableStateOf(range.start(Instant.now(), zone).toEpochMilli()) }
     var total by remember { mutableStateOf(0) }
     var totalLoaded by remember { mutableStateOf(false) }
-    val cacheKey = "${range.name}_$fgMode"
+    val cacheKey = "${range.name}_${fgMode}_$advanced"
     var events by remember { mutableStateOf<List<EventLogRow>>(RecordsEventCache.data[cacheKey] ?: emptyList()) }
     var eventsLoaded by remember { mutableStateOf(RecordsEventCache.data.containsKey(cacheKey)) }
     var loadingEvents by remember { mutableStateOf(false) }
@@ -1166,9 +1198,16 @@ fun RecordsScreen(
     LaunchedEffect(range, fgMode) {
         totalLoaded = false
     }
-    LaunchedEffect(range, fgMode, tick) {
+    LaunchedEffect(range, fgMode, advanced, tick) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
         appShown = 20
+        if (!advanced) {
+            events = emptyList()
+            eventsLoaded = true
+            total = 0
+            totalLoaded = true
+            return@LaunchedEffect
+        }
         val cached = RecordsEventCache.data[cacheKey]
         if (cached == null) {
             events = emptyList()
@@ -1183,7 +1222,11 @@ fun RecordsScreen(
 
     // 时间线全量读取当前范围记录：小时桶计数与顶部总数一致，不再固定 500 条截断；
     // 刷新期间保留旧列表（缓存/当前数据），避免列表短暂变空导致滚动位置丢失。
-    LaunchedEffect(range, fgMode, tick) {
+    LaunchedEffect(range, fgMode, advanced, tick) {
+        if (!advanced) {
+            loadingEvents = false
+            return@LaunchedEffect
+        }
         if (!eventsLoaded) loadingEvents = true
         try {
             val toMs = System.currentTimeMillis()
@@ -1206,8 +1249,8 @@ fun RecordsScreen(
     }
 
     // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）
-    val appRows by produceState<List<AppViewRow>>(emptyList(), range, fgMode, tick, view) {
-        if (view != "APPS") {
+    val appRows by produceState<List<AppViewRow>>(emptyList(), range, fgMode, tick, view, advanced) {
+        if (view != "APPS" || !advanced) {
             value = emptyList()
             return@produceState
         }
@@ -1234,8 +1277,8 @@ fun RecordsScreen(
     }
 
     // 分类视图：权限事件按行为大类聚合（覆盖应用数/总次数/后台次数/最近时间）
-    val catRows by produceState<List<CatViewRow>>(emptyList(), range, fgMode, tick, view) {
-        if (view != "CATEGORIES") {
+    val catRows by produceState<List<CatViewRow>>(emptyList(), range, fgMode, tick, view, advanced) {
+        if (view != "CATEGORIES" || !advanced) {
             value = emptyList()
             return@produceState
         }
@@ -1260,10 +1303,10 @@ fun RecordsScreen(
         ) {
             Text("记录", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
-            Text(if (!totalLoaded) "正在读取记录…" else "共 $total 条记录", fontSize = 13.sp, color = TextSub)
+            Text(if (!advanced) "不可用" else if (!totalLoaded) "正在读取记录…" else if (loadingEvents) "共 $total 条 · 刷新中…" else "共 $total 条记录", fontSize = 13.sp, color = TextSub)
         }
         Spacer(Modifier.height(6.dp))
-        if (!advanced && totalLoaded && total == 0) {
+        if (!advanced && view != "TRAFFIC") {
             Column(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.Center,
@@ -1275,7 +1318,7 @@ fun RecordsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            "高级采集未开启", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                            "不可用", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                             color = TextSub, modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(8.dp))
@@ -1290,20 +1333,6 @@ fun RecordsScreen(
             }
         } else {
             Column(Modifier.padding(horizontal = 16.dp)) {
-                if (!advanced && totalLoaded) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Box(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp).alpha(0.45f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "高级采集未开启，当前显示历史记录",
-                                fontSize = 12.sp, color = TextSub, textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
                 if (totalLoaded || advanced) {
                     AppSegmentedControl(
                         labels = listOf("时间线", "应用", "分类", "流量"),
@@ -1618,11 +1647,6 @@ private fun TrafficRowItem(row: AppTrafficRow, sortMode: Int, onClick: () -> Uni
                 Text(
                     subText, fontSize = 11.sp, color = TextSub
                 )
-                if (sortMode == 3 && row.connectionEvents <= 0) {
-                    Text("可点卡片查看已记录的联网详情", fontSize = 10.sp, color = TextFaint)
-                } else if (sortMode != 3) {
-                    Text("点卡片查看联网详情", fontSize = 10.sp, color = TextFaint)
-                }
             }
             Spacer(Modifier.width(8.dp))
             Text(
@@ -1918,6 +1942,7 @@ fun SettingsScreen(
     onDisplay: () -> Unit = {},
     onLanguage: () -> Unit = {},
     language: String = "system",
+    onPrivacyRiskScan: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val info by produceState<SyncInfo?>(null) { value = repo.syncInfo() }
@@ -2074,6 +2099,12 @@ fun SettingsScreen(
                     secondLine = "查看应用被授予的敏感权限，一键跳转系统设置",
                     onClick = onPerms
                 )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "隐私风险扫描",
+                    secondLine = if (advanced) "已声明敏感权限 + 调用次数与风险分" else "已声明敏感权限清单与风险等级",
+                    onClick = onPrivacyRiskScan
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -2106,7 +2137,7 @@ fun SettingsScreen(
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "关于本应用",
-                    secondLine = "版本 v$versionName · 联网仅用于软件更新",
+                    secondLine = "版本 v$versionName · 联网仅用于软件更新与按需分类查询",
                     onClick = onAbout,
                     trailing = {
                         if (hasNewVersion) {
@@ -2508,13 +2539,14 @@ private fun MiniStat(
     value: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Card(
         modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable { onClick() }
+            .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
     ) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp).alpha(if (enabled) 1f else 0.45f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, fontSize = 12.sp, color = TextFaint)
             Spacer(Modifier.height(4.dp))
             Text(value, style = tnum(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)), color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)

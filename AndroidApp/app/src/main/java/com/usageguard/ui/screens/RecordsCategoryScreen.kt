@@ -86,11 +86,13 @@ fun RecordsCategoryScreen(
     var fgMode by rememberSaveable { mutableStateOf(0) }
     val fgFilter: Boolean? = when (fgMode) { 1 -> true; 2 -> false; else -> null }
     var query by rememberSaveable { mutableStateOf("") }
-    var dataReady by remember(cat, range, fgMode) { mutableStateOf(false) }
-    val zone = remember { ZoneId.systemDefault() }
+    var rankingDone by remember(cat, range, fgMode) { mutableStateOf(false) }
+    var eventsDone by remember(cat, range, fgMode) { mutableStateOf(false) }
+    val dataReady = rankingDone && eventsDone
+    val zone = ZoneId.systemDefault()
 
     val ranking by produceState<List<CategoryRankRow>>(emptyList(), cat, range, fgMode) {
-        dataReady = false
+        rankingDone = false
         val z = ZoneId.systemDefault()
         val n = Instant.now()
         val from = range.start(n, z).toEpochMilli()
@@ -107,6 +109,7 @@ fun RecordsCategoryScreen(
                 lastTs = list.maxOf { it.ts },
             )
         }.sortedByDescending { it.total }
+        rankingDone = true
     }
 
     val events by produceState<List<EventLogRow>>(emptyList(), cat, range, fgMode) {
@@ -117,7 +120,7 @@ fun RecordsCategoryScreen(
             .filter { behaviorCategory(it.op ?: "其他") == cat }
             .map { it.copy(label = AppLabel.readable(it.label, it.pkg)) }
             .sortedByDescending { it.ts }
-        dataReady = true
+        eventsDone = true
     }
 
     val q = query.trim()

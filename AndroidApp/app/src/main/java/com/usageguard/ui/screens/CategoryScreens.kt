@@ -69,6 +69,9 @@ import com.usageguard.data.repo.CategoryStatsResult
 import com.usageguard.data.repo.RealUsageRepository
 import com.usageguard.data.repo.UsageRepository
 import com.usageguard.monitor.MonitorManager
+import com.usageguard.ui.common.rememberPersistentLazyListState
+import com.usageguard.ui.common.rememberPersistentScrollState
+import com.usageguard.ui.common.SearchField
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.EmptyState
@@ -180,7 +183,7 @@ fun CategoryStatsScreen(
     val result by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced) {
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryStatsScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -278,7 +281,7 @@ fun CategoryDetailScreen(
     }
     val cat = stats?.stats?.firstOrNull { it.category.id == categoryId }?.category
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryDetail.$categoryId.$range")).padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -409,8 +412,7 @@ private fun CategoryBars(
             if (selected != null && selected in values.indices) {
                 val i = selected!!
                 Box(
-                    Modifier.clip(RoundedCornerShape(10.dp)).background(Field)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text("${labels[i]} · ${fmtDuration(values[i] * 60_000L)}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = TextMain)
                 }
@@ -446,7 +448,7 @@ private fun CategoryBars(
                                 if (v > 0) {
                                     Box(
                                         Modifier
-                                            .fillMaxWidth(if (n > 20) 0.78f else 0.62f)
+                                            .let { if (n == 1) it.width(22.dp) else it.fillMaxWidth(if (n > 20) 0.78f else 0.62f) }
                                             .fillMaxHeight(frac.coerceIn(0.02f, 1f))
                                             .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
                                             .background(if (selected == i) color else color.copy(alpha = 0.92f))
@@ -544,7 +546,7 @@ fun CategoryManageScreen(
     var deleteTarget by remember { mutableStateOf<AppCategory?>(null) }
     var reclassifyCount by remember { mutableStateOf<Int?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryManageScreen.1")).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -713,15 +715,28 @@ fun CategoryAssignScreen(
     val allApps by produceState<List<com.usageguard.data.repo.AppRow>?>(null, tick, refreshKey) {
         value = runCatching { repo.allApps(Range.ALL) }.getOrNull()
     }
-    val assignments by produceState<Map<String, Int>>(emptyMap(), tick, refreshKey) {
-        value = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
+    var assignMap by remember { mutableStateOf<Map<String, Int>?>(null) }
+    LaunchedEffect(tick, refreshKey) {
+        assignMap = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
     }
     val cats by produceState<List<AppCategory>>(emptyList(), tick) { value = repo.appCategories() }
     val category = cats.firstOrNull { it.id == categoryId }
     var query by remember { mutableStateOf("") }
-    val selected = remember { mutableStateOf(setOf<String>()) }
-    val filtered = remember(allApps, query) {
-        allApps.orEmpty().filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var initialized by remember { mutableStateOf(false) }
+    val initialAssigned = remember(assignMap) { assignMap.orEmpty().filterValues { it == categoryId }.keys }
+    LaunchedEffect(assignMap) {
+        if (!initialized) {
+            assignMap?.let {
+                selected = it.filterValues { v -> v == categoryId }.keys
+                initialized = true
+            }
+        }
+    }
+    val filtered = remember(allApps, query, initialAssigned, assignMap) {
+        allApps.orEmpty()
+            .filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
+            .sortedWith(compareByDescending<com.usageguard.data.repo.AppRow> { it.pkg in initialAssigned }.thenBy { it.label })
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -734,17 +749,17 @@ fun CategoryAssignScreen(
                 )
             }
         }
-        OutlinedTextField(
+        SearchField(
             value = query, onValueChange = { query = it },
-            placeholder = { Text("搜索应用名或包名") }, singleLine = true,
+            placeholder = "搜索应用名或包名",
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("共 ${filtered.size} 个应用 · 已选 ${selected.value.size} 个", fontSize = 12.sp, color = TextFaint, modifier = Modifier.weight(1f))
+            Text("共 ${filtered.size} 个应用 · 已选 ${selected.size} 个", fontSize = 12.sp, color = TextFaint, modifier = Modifier.weight(1f))
             TextButton(onClick = {
-                selected.value = if (filtered.isNotEmpty() && filtered.all { it.pkg in selected.value }) emptySet() else filtered.map { it.pkg }.toSet()
+                selected = if (filtered.isNotEmpty() && filtered.all { it.pkg in selected }) emptySet() else filtered.map { it.pkg }.toSet()
             }) {
-                Text(if (filtered.isNotEmpty() && filtered.all { it.pkg in selected.value }) "取消全选" else "全选当前结果", fontSize = 12.sp, color = Primary)
+                Text(if (filtered.isNotEmpty() && filtered.all { it.pkg in selected }) "取消全选" else "全选当前结果", fontSize = 12.sp, color = Primary)
             }
         }
         val list = allApps
@@ -753,19 +768,19 @@ fun CategoryAssignScreen(
         } else if (filtered.isEmpty()) {
             EmptyState("没有匹配的应用", Modifier.weight(1f))
         } else {
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            LazyColumn(
+                state = rememberPersistentLazyListState("CategoryScreens.CategoryAssign.$categoryId", ready = list.isNotEmpty()),
+                modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+            ) {
                 items(filtered, key = { it.pkg }) { app ->
-                    val checked = app.pkg in selected.value
-                    val curCat = assignments[app.pkg]
+                    val checked = app.pkg in selected
+                    val curCat = assignMap?.get(app.pkg)
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            selected.value = if (checked) selected.value - app.pkg else selected.value + app.pkg
+                            selected = if (checked) selected - app.pkg else selected + app.pkg
                         }.padding(vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(checked = checked, onCheckedChange = { c ->
-                            selected.value = if (c) selected.value + app.pkg else selected.value - app.pkg
-                        })
                         AppIcon(app.pkg, app.label, 38.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
@@ -775,6 +790,10 @@ fun CategoryAssignScreen(
                                 fontSize = 11.sp, color = TextFaint, maxLines = 1,
                             )
                         }
+                        androidx.compose.material3.Switch(
+                            checked = checked,
+                            onCheckedChange = { c -> selected = if (c) selected + app.pkg else selected - app.pkg },
+                        )
                     }
                 }
             }
@@ -782,28 +801,30 @@ fun CategoryAssignScreen(
         Row(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 onClick = {
-                    val pkgs = selected.value.toList()
+                    val pkgs = selected.toList()
                     if (pkgs.isEmpty()) return@OutlinedButton
+                    assignMap = assignMap.orEmpty() + pkgs.associateWith { CategoryIds.UNCLASSIFIED }
+                    selected = emptySet()
                     scope.launch {
                         repo.assignAppsCategory(pkgs, CategoryIds.UNCLASSIFIED)
-                        selected.value = emptySet(); tick++
                         android.widget.Toast.makeText(context, "已移出分类（${pkgs.size} 个）", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
-                enabled = selected.value.isNotEmpty(),
+                enabled = selected.isNotEmpty(),
                 modifier = Modifier.weight(1f),
             ) { Text("移出分类", fontSize = 14.sp) }
             Button(
                 onClick = {
-                    val pkgs = selected.value.toList()
+                    val pkgs = selected.toList()
                     if (pkgs.isEmpty()) return@Button
+                    assignMap = assignMap.orEmpty() + pkgs.associateWith { categoryId }
+                    selected = emptySet()
                     scope.launch {
                         repo.assignAppsCategory(pkgs, categoryId)
-                        selected.value = emptySet(); tick++
                         android.widget.Toast.makeText(context, "已归入分类（${pkgs.size} 个）", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
-                enabled = selected.value.isNotEmpty(),
+                enabled = selected.isNotEmpty(),
                 modifier = Modifier.weight(1f),
             ) { Text("归入此分类", fontSize = 14.sp) }
         }

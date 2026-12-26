@@ -482,8 +482,12 @@ class RealUsageRepository(
     }
 
     override suspend fun uninstalledApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
-        syncInstallHistory(now.toEpochMilli())
-        val snaps = systemQuery.snapshots()
+        val nowMs = now.toEpochMilli()
+        syncInstallHistory(nowMs)
+        buildUninstalled(systemQuery.snapshots())
+    }
+
+    private suspend fun buildUninstalled(snaps: List<com.usageguard.data.source.AppSnapshot>): List<AppRow> {
         val installedPkgs = snaps.filter { it.installed }.map { it.pkg }.toSet()
         val out = LinkedHashMap<String, AppRow>()
         // 1) 系统仍保留数据的已卸载包（-u / 其它用户）
@@ -511,16 +515,22 @@ class RealUsageRepository(
                 score = 0, level = RiskLevel.NORMAL, source = com.usageguard.data.source.AppSource.OTHER,
             )
         }
-        out.values.sortedBy { it.label }
+        return out.values.sortedBy { it.label }
     }
 
     override suspend fun allApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
-        syncInstallHistory(now.toEpochMilli())
+        val nowMs = now.toEpochMilli()
+        syncInstallHistory(nowMs)
+        buildInstalled(range, now, systemQuery.snapshots())
+    }
+
+    private suspend fun buildInstalled(range: Range, now: Instant, snaps: List<com.usageguard.data.source.AppSnapshot>): List<AppRow> {
+        val nowMs = now.toEpochMilli()
         val fromMs = range.start(now, zone).toEpochMilli()
         val fromDate = java.time.Instant.ofEpochMilli(fromMs).atZone(zone).toLocalDate().format(fmt)
         val toDate = now.atZone(zone).toLocalDate().format(fmt)
         val usage = dao.usageBetween(fromDate, toDate)
-        val events = dao.permissionEventsBetween(fromMs, now.toEpochMilli())
+        val events = dao.permissionEventsBetween(fromMs, nowMs)
         val deviceFg = usage.sumOf { it.foregroundMs }
         val usageByPkg = usage.associateBy { it.pkg }
         val eventsByPkg = events.groupBy { it.pkg }
@@ -529,7 +539,7 @@ class RealUsageRepository(
             .filter { !it.foreground }
             .groupingBy { it.pkg }
             .eachCount()
-        systemQuery.snapshots().filter { it.installed }.map { s ->
+        return snaps.filter { it.installed }.map { s ->
             val pkg = s.pkg
             val agg = usageByPkg[pkg]
             val pkgEvents = eventsByPkg[pkg].orEmpty()
@@ -551,6 +561,13 @@ class RealUsageRepository(
                 bgCalls = bgCallsOf[pkg] ?: 0,
             )
         }
+    }
+
+    override suspend fun appsOverview(range: Range, now: Instant): Pair<List<AppRow>, List<AppRow>> = withContext(Dispatchers.IO) {
+        val nowMs = now.toEpochMilli()
+        syncInstallHistory(nowMs)
+        val snaps = systemQuery.snapshots()
+        buildInstalled(range, now, snaps) to buildUninstalled(snaps)
     }
 
     /** 实时应用级停用包集合：以 PackageManager 当前设置为准（与快照缓存无关）。 */
@@ -2315,7 +2332,7 @@ class RealUsageRepository(
         val byPkg = HashMap<String, Acc>()
         for (r in rows) {
             if (r.foregroundMs <= 0 && r.launches <= 0 && (r.bgMs ?: 0L) <= 0 && r.bgCalls <= 0) continue
-            if (!includeSystem && isSystem(r.pkg)) continue
+            if (!includeSystem && (isSystem(r.pkg) || assignments[r.pkg] == com.usageguard.data.category.CategoryIds.SYSTEM)) continue
             val a = byPkg.getOrPut(r.pkg) { Acc() }
             a.fg += r.foregroundMs
             a.launches += r.launches
@@ -2358,7 +2375,8 @@ class RealUsageRepository(
                 percent = if (totalAll > 0) catTotal.toFloat() / totalAll else 0f,
                 apps = appStats,
             )
-        }.sortedWith(compareByDescending<CategoryStat> { it.category.id == com.usageguard.data.category.CategoryIds.UNCLASSIFIED }
+        }.filter { includeSystem || it.category.id != com.usageguard.data.category.CategoryIds.SYSTEM }
+            .sortedWith(compareByDescending<CategoryStat> { it.category.id == com.usageguard.data.category.CategoryIds.UNCLASSIFIED }
             .thenByDescending { it.totalMs })
         Triple(stats, totalAll, unAvail)
     }
@@ -2396,6 +2414,65 @@ class RealUsageRepository(
         ensureCategoriesSeeded()
         ensureAutoAssignments()
         dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
+    }
+
+    override suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = withContext(Dispatchers.IO) {
+        val sources = listOf(
+            "应用宝" to "https://sj.qq.com/appdetail/$pkg",
+            "酷安" to "https://www.coolapk.com/apk/$pkg",
+        )
+        val keywords = listOf(
+            "社交" to com.usageguard.data.category.CategoryIds.SOCIAL,
+            "聊天" to com.usageguard.data.category.CategoryIds.SOCIAL,
+            "视频" to com.usageguard.data.category.CategoryIds.VIDEO,
+            "影视" to com.usageguard.data.category.CategoryIds.VIDEO,
+            "音乐" to com.usageguard.data.category.CategoryIds.MUSIC,
+            "音频" to com.usageguard.data.category.CategoryIds.MUSIC,
+            "游戏" to com.usageguard.data.category.CategoryIds.GAME,
+            "新闻" to com.usageguard.data.category.CategoryIds.NEWS,
+            "资讯" to com.usageguard.data.category.CategoryIds.NEWS,
+            "阅读" to com.usageguard.data.category.CategoryIds.READING,
+            "学习" to com.usageguard.data.category.CategoryIds.READING,
+            "办公" to com.usageguard.data.category.CategoryIds.WORK,
+            "效率" to com.usageguard.data.category.CategoryIds.WORK,
+            "金融" to com.usageguard.data.category.CategoryIds.FINANCE,
+            "银行" to com.usageguard.data.category.CategoryIds.FINANCE,
+            "购物" to com.usageguard.data.category.CategoryIds.SHOPPING,
+            "电商" to com.usageguard.data.category.CategoryIds.SHOPPING,
+            "生活" to com.usageguard.data.category.CategoryIds.LIFE,
+            "外卖" to com.usageguard.data.category.CategoryIds.LIFE,
+            "地图" to com.usageguard.data.category.CategoryIds.MAPS,
+            "导航" to com.usageguard.data.category.CategoryIds.MAPS,
+            "出行" to com.usageguard.data.category.CategoryIds.MAPS,
+            "旅行" to com.usageguard.data.category.CategoryIds.MAPS,
+            "健康" to com.usageguard.data.category.CategoryIds.HEALTH,
+            "运动" to com.usageguard.data.category.CategoryIds.HEALTH,
+            "摄影" to com.usageguard.data.category.CategoryIds.PHOTO,
+            "剪辑" to com.usageguard.data.category.CategoryIds.PHOTO,
+            "工具" to com.usageguard.data.category.CategoryIds.TOOLS,
+        )
+        var sawNetwork = false
+        for ((src, url) in sources) {
+            val html = runCatching {
+                val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection)
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) UsageGuard/2.4")
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    conn.inputStream.use { ins ->
+                        val buf = ByteArray(300_000)
+                        val n = ins.read(buf)
+                        if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+                    }
+                } finally { conn.disconnect() }
+            }.getOrNull() ?: continue
+            sawNetwork = true
+            val cid = keywords.firstOrNull { html.contains(it.first) }?.second ?: continue
+            return@withContext cid to "ONLINE_AUTO（$src）"
+        }
+        null to if (sawNetwork) "应用宝与酷安均未识别到分类，已保留未分类" else "无网络或应用商店无法访问，已保留未分类"
     }
 
     override suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
@@ -2466,10 +2543,11 @@ class RealUsageRepository(
             ensureAutoAssignments()
             val pkgs = dao.allCategoryAssignments().filter { it.categoryId == categoryId }.map { it.pkg }.toSet()
             if (pkgs.isEmpty()) return@withContext CategoryChartData(emptyList(), emptyList(), range == Range.TODAY)
+            val assignments = dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
             val today = now.atZone(zone).toLocalDate()
             val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
             val filteredPkgs = pkgs.filter { p ->
-                includeSystem || !(snaps[p]?.system ?: (com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(p) == com.usageguard.data.category.CategoryIds.SYSTEM || isSystemPackage(p)))
+                includeSystem || !(assignments[p] == com.usageguard.data.category.CategoryIds.SYSTEM || snaps[p]?.system ?: (com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(p) == com.usageguard.data.category.CategoryIds.SYSTEM || isSystemPackage(p)))
             }.toSet()
             suspend fun sumBetween(from: LocalDate, to: LocalDate): Long =
                 dao.dailyUsageBetween(from.format(fmt), to.format(fmt))
@@ -2552,24 +2630,14 @@ class RealUsageRepository(
             return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }
         val backupBytes = dirSize(backupRoot())
-        val exportDir = runCatching { android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
-        val exportBytes = exportDir?.listFiles()?.filter {
-            it.isFile && (it.name.startsWith("usageguard", true) || it.name.startsWith("使用记录", true) || it.name.startsWith("permission", true) || it.name.startsWith("network", true))
-        }?.sumOf { it.length() } ?: 0L
-        val appSizes = runCatching {
+        val exportBytes = exportFiles().sumOf { it.second }
+        // 自有存储只统计 com.usageguard 自身，与系统 App 信息页同口径（应用大小 + 用户数据 + 缓存）
+        val ownSizes = runCatching {
             val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
-            val pm = appContext.packageManager
-            val flags = 0
-            var apk = 0L; var data = 0L; var cache = 0L
+            val ai = appContext.packageManager.getApplicationInfo(appContext.packageName, 0)
             val um = android.os.UserHandle.getUserHandleForUid(android.os.Process.myUid())
-            @Suppress("DEPRECATION")
-            val installedApps = pm.getInstalledApplications(flags)
-            for (i in installedApps.indices) {
-                val ai = installedApps[i]
-                val st = runCatching { stats?.queryStatsForPackage(ai.storageUuid, ai.packageName, um) }.getOrNull() ?: continue
-                apk += st.appBytes; data += st.dataBytes; cache += st.cacheBytes
-            }
-            Triple(apk, data, cache)
+            val st = stats?.queryStatsForPackage(ai.storageUuid, appContext.packageName, um)
+            Triple(st?.appBytes ?: 0L, st?.dataBytes ?: 0L, st?.cacheBytes ?: 0L)
         }.getOrElse { Triple(0L, 0L, 0L) }
         val tableNames = listOf(
             "permission_event", "net_event", "abnormal_event", "risk_snapshot", "app_daily_usage",
@@ -2603,9 +2671,9 @@ class RealUsageRepository(
             }.getOrDefault(0L)
             TableStorageRow(name, rows, bytes)
         }
-        val total = dbBytes + walBytes + shmBytes + backupBytes + exportBytes + appSizes.first + appSizes.second + appSizes.third
+        val total = ownSizes.first + ownSizes.second + ownSizes.third
         StorageBreakdown(dbBytes, walBytes, shmBytes, backupBytes, exportBytes,
-            appSizes.first, appSizes.third, appSizes.second, total, tables)
+            ownSizes.first, ownSizes.third, ownSizes.second, total, tables)
     }
 
     override suspend fun compressDatabase(): Long = withContext(Dispatchers.IO) {
@@ -2619,20 +2687,80 @@ class RealUsageRepository(
 
     private fun lenOf(f: File?): Long = if (f != null && f.exists()) f.length() else 0L
 
+    /** 用量管家导出到公共下载目录（API29+ MediaStore）或旧版应用外部目录的文件列表：Uri + 大小。 */
+    private fun exportFiles(): List<Pair<Any, Long>> {
+        val out = ArrayList<Pair<Any, Long>>()
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            runCatching {
+                val uri = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val cols = arrayOf(android.provider.MediaStore.MediaColumns._ID, android.provider.MediaStore.MediaColumns.SIZE, android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
+                val sel = "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+                val args = arrayOf("用量管家%", "usageguard%")
+                appContext.contentResolver.query(uri, cols, sel, args, null)?.use { c ->
+                    val idIdx = c.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID)
+                    val sizeIdx = c.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns.SIZE)
+                    while (c.moveToNext()) {
+                        val id = c.getLong(idIdx)
+                        out += android.content.ContentUris.withAppendedId(uri, id) to c.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+        } else {
+            val dir = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
+            dir?.listFiles()?.filter {
+                it.isFile && (it.name.startsWith("用量管家") || it.name.startsWith("usageguard", true) ||
+                    it.name.startsWith("使用记录", true) || it.name.startsWith("permission", true) || it.name.startsWith("network", true))
+            }?.forEach { out += it to it.length() }
+        }
+        return out
+    }
+
+    override suspend fun cleanupStorage(compressDb: Boolean, clearExports: Boolean, clearBackups: Boolean, clearCache: Boolean): StorageCleanupResult =
+        withContext(Dispatchers.IO) {
+            val before = runCatching { storageBreakdown().totalBytes }.getOrDefault(0L)
+            if (compressDb) runCatching {
+                val db = database.openHelper.writableDatabase
+                db.execSQL("VACUUM")
+            }
+            if (clearExports) runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    exportFiles().forEach { (uri, _) ->
+                        runCatching { appContext.contentResolver.delete(uri as android.net.Uri, null, null) }
+                    }
+                } else {
+                    exportFiles().forEach { (f, _) -> runCatching { (f as File).delete() } }
+                }
+            }
+            if (clearBackups) runCatching {
+                backupRoot()?.listFiles()?.forEach { it.deleteRecursively() }
+            }
+            if (clearCache) runCatching {
+                appContext.cacheDir?.listFiles()?.forEach { it.deleteRecursively() }
+            }
+            val after = runCatching { storageBreakdown().totalBytes }.getOrDefault(0L)
+            StorageCleanupResult((before - after).coerceAtLeast(0L), after)
+        }
+
     override suspend fun appStorageRows(): List<AppStorageRow> = withContext(Dispatchers.IO) {
         runCatching {
             val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
             val pm = appContext.packageManager
             val um = android.os.UserHandle.getUserHandleForUid(android.os.Process.myUid())
+            val usageStats = runCatching {
+                val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+                usm?.queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_DAILY, System.currentTimeMillis() - 30L * 86_400_000L, System.currentTimeMillis())
+                    .orEmpty().associateBy { it.packageName }
+            }.getOrDefault(emptyMap())
             @Suppress("DEPRECATION")
             val list = pm.getInstalledApplications(0)
             list.mapNotNull { ai ->
                 val st = stats?.let { s -> runCatching { s.queryStatsForPackage(ai.storageUuid, ai.packageName, um) }.getOrNull() } ?: return@mapNotNull null
                 val sys = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val last = usageStats[ai.packageName]?.lastTimeUsed?.takeIf { it > 0L }
                 AppStorageRow(
                     pkg = ai.packageName, label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName),
                     apkBytes = st.appBytes, dataBytes = st.dataBytes, cacheBytes = st.cacheBytes,
-                    totalBytes = st.appBytes + st.dataBytes + st.cacheBytes, isSystem = sys,
+                    totalBytes = st.appBytes + st.dataBytes + st.cacheBytes, isSystem = sys, lastUsedAt = last,
                 )
             }.sortedByDescending { it.totalBytes }
         }.getOrDefault(emptyList())
