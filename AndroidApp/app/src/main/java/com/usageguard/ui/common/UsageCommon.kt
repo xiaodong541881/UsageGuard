@@ -121,6 +121,22 @@ fun niceTickMax(max: Int): Int {
     return (nice * exp).roundToInt()
 }
 
+/** 次数口径纵轴取整（Long 口径，用于字节数等可能超过 Int 的值；1/2/2.5/5 × 10^k）。 */
+fun niceTickMaxLong(max: Long): Long {
+    if (max <= 0L) return 1L
+    var exp = 1L
+    while (exp <= max / 10L) exp *= 10L
+    val base = max.toDouble() / exp
+    val nice = when {
+        base <= 1.0 -> 1.0
+        base <= 2.0 -> 2.0
+        base <= 2.5 -> 2.5
+        base <= 5.0 -> 5.0
+        else -> 10.0
+    }
+    return (nice * exp).toLong().coerceAtLeast(1L)
+}
+
 /** 次数口径纵轴取整（1/2/5 × 10^k，不带 2.5 档）：240 → 500、1675 → 2000、88 → 100，均为整数刻度。 */
 fun niceCountMax(max: Int): Int {
     if (max <= 0) return 1
@@ -192,18 +208,79 @@ fun UsageBars(
     modifier: Modifier = Modifier,
     chargingHours: Set<Int>? = null,
     maxCap: Int? = null,
+    axisValueOf: (Double) -> String = { v ->
+        if (v % 1.0 == 0.0) v.toLong().toString() else String.format(java.util.Locale.US, "%.1f", v)
+    },
+    labelWidth: Dp = 34.dp,
 ) {
     if (values.all { it == 0 }) {
         Text("暂无按小时数据", fontSize = 13.sp, color = TextFaint)
         return
     }
     val tickMax = if (maxCap != null) niceTickMax(values.maxOrNull() ?: 1).coerceAtMost(maxCap)
-        else niceTickMax(values.maxOrNull() ?: 1)
-    val midTick = if (tickMax % 2 == 0) "${tickMax / 2}" else String.format("%.1f", tickMax / 2.0)
+    else niceTickMax(values.maxOrNull() ?: 1)
+    UsageBarsImpl(
+        values = LongArray(values.size) { values[it].toLong() },
+        tickMax = tickMax.toLong(),
+        valueLabel = valueLabel,
+        valueOf = { v -> valueOf(v.toInt()) },
+        axisValueOf = axisValueOf,
+        selectedHour = selectedHour,
+        onSelect = onSelect,
+        modifier = modifier,
+        chargingHours = chargingHours,
+        labelWidth = labelWidth,
+    )
+}
+
+/** Long 口径（流量字节等大数值），沿用同一柱状图样式与交互。 */
+@Composable
+fun UsageBars(
+    values: LongArray,
+    valueLabel: String,
+    valueOf: (Long) -> String,
+    selectedHour: Int?,
+    onSelect: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+    axisValueOf: (Double) -> String = { v ->
+        if (v % 1.0 == 0.0) v.toLong().toString() else String.format(java.util.Locale.US, "%.1f", v)
+    },
+    labelWidth: Dp = 34.dp,
+) {
+    if (values.all { it == 0L }) {
+        Text("暂无按小时数据", fontSize = 13.sp, color = TextFaint)
+        return
+    }
+    UsageBarsImpl(
+        values = values,
+        tickMax = niceTickMaxLong(values.maxOrNull() ?: 1L),
+        valueLabel = valueLabel,
+        valueOf = valueOf,
+        axisValueOf = axisValueOf,
+        selectedHour = selectedHour,
+        onSelect = onSelect,
+        modifier = modifier,
+        chargingHours = null,
+        labelWidth = labelWidth,
+    )
+}
+
+@Composable
+private fun UsageBarsImpl(
+    values: LongArray,
+    tickMax: Long,
+    valueLabel: String,
+    valueOf: (Long) -> String,
+    axisValueOf: (Double) -> String,
+    selectedHour: Int?,
+    onSelect: (Int?) -> Unit,
+    modifier: Modifier,
+    chargingHours: Set<Int>?,
+    labelWidth: Dp,
+) {
     val barAreaHeight = 96.dp
     val bubbleZone = 52.dp
     val totalHeight = bubbleZone + barAreaHeight + 18.dp
-    val labelWidth = 34.dp
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
@@ -269,11 +346,11 @@ fun UsageBars(
                 .width(labelWidth)
                 .height(barAreaHeight)
         ) {
-            Text("$tickMax", style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+            Text(axisValueOf(tickMax.toDouble()), style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
             Spacer(Modifier.weight(1f))
-            Text(midTick, style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+            Text(axisValueOf(tickMax / 2.0), style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
             Spacer(Modifier.weight(1f))
-            Text("0", style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+            Text(axisValueOf(0.0), style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
         }
         // 柱状区（网格线在柱后；零值显示最小可见底色条）
         Box(
@@ -308,7 +385,7 @@ fun UsageBars(
                                 .background(
                                     when {
                                         chargingHours?.contains(i) == true -> ChargeColor
-                                        v > 0 -> Primary
+                                        v > 0L -> Primary
                                         else -> Line
                                     }
                                 )

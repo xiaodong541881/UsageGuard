@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -308,7 +309,7 @@ private fun BatchItemRow(
     val relation = if (isPending) "未分类 → 建议：$targetName" else "未分类 → $targetName"
     val sourceText = "来源：${item.source.ifBlank { "联网识别" }}"
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AppIcon(item.pkg, item.label, 42.dp)
             Spacer(Modifier.width(10.dp))
@@ -337,19 +338,36 @@ private fun BatchItemRow(
                 Spacer(Modifier.height(2.dp))
                 Text(sourceText, fontSize = 11.sp, color = TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (!isPending) {
+                Spacer(Modifier.width(4.dp))
+                CompactBatchAction("修改", Primary, onChange)
+            }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (isPending) {
-                TextButton(onClick = onConfirm) { Text("确认", fontSize = 12.sp, color = Primary) }
-                TextButton(onClick = onChange) { Text("修改", fontSize = 12.sp, color = Primary) }
-                TextButton(onClick = onIgnore) { Text("忽略", fontSize = 12.sp, color = TextSub) }
-            } else {
-                TextButton(onClick = onChange) { Text("修改", fontSize = 12.sp, color = Primary) }
+        if (isPending) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CompactBatchAction("确认", Primary, onConfirm)
+                Spacer(Modifier.width(2.dp))
+                CompactBatchAction("修改", Primary, onChange)
+                Spacer(Modifier.width(2.dp))
+                CompactBatchAction("忽略", TextSub, onIgnore)
             }
         }
     }
+}
+
+@Composable
+private fun CompactBatchAction(text: String, color: Color, onClick: () -> Unit) {
+    Text(
+        text,
+        fontSize = 12.sp,
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
 }

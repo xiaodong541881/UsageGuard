@@ -723,13 +723,17 @@ fun TrendBars(
     showAverage: Boolean = points.size in 7..31,
     tickBaseMs: Long? = 60_000L,
     axisValueOf: (Long) -> String = { v -> fmtAxisMin(v / 60_000) },
+    tickMaxOf: ((Long) -> Long)? = null,
+    yAxisWidth: Dp = 34.dp,
 ) {
     if (points.isEmpty()) {
         Text("该时间范围暂无数据", fontSize = 14.sp, color = TextFaint)
         return
     }
     val rawMax = points.maxOf { it.ms }.coerceAtLeast(1L)
-    val tickMax = if (tickBaseMs != null) {
+    val tickMax = if (tickMaxOf != null) {
+        tickMaxOf(rawMax)
+    } else if (tickBaseMs != null) {
         // 时长口径：以小时为单位取整齐刻度（1/2/2.5/5 ×10^k），7 小时 → 10 小时；
         // 不再直接显示原始分钟数（如 166/333），刻度为整点小时或 30 分钟档。
         niceTickMax((rawMax / 3_600_000L).coerceAtLeast(1).toInt()).toLong() * 3_600_000L
@@ -744,7 +748,6 @@ fun TrendBars(
     val legendZone = if (avg != null) 18.dp else 0.dp
     val barAreaHeight = 96.dp
     val bubbleZone = 52.dp
-    val yAxisWidth = 34.dp
     val labelsZone = 20.dp
     val barW = if (points.size <= 8) 16.dp else 6.dp
     BoxWithConstraints(

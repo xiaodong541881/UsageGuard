@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -50,6 +49,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -98,7 +98,6 @@ import com.usageguard.data.repo.AppTrafficRow
 import com.usageguard.data.repo.AppRow
 import com.usageguard.data.repo.AppSort
 import com.usageguard.data.repo.TrafficSummary
-import com.usageguard.data.repo.trafficAxisTickIndices
 import com.usageguard.data.repo.BatteryDayRow
 import com.usageguard.data.repo.BatteryStateRow
 import com.usageguard.data.repo.EventLogRow
@@ -138,8 +137,10 @@ import com.usageguard.ui.common.SettingsSectionRow
 import com.usageguard.ui.common.SwitchRow
 import com.usageguard.ui.common.TimelineCurve
 import com.usageguard.ui.common.TrendBars
+import com.usageguard.ui.common.UsageBars
 import com.usageguard.ui.common.UsageHeader
 import com.usageguard.ui.common.UsageProgressBar
+import com.usageguard.ui.common.niceTickMaxLong
 import com.usageguard.ui.common.fmtDateTime
 import com.usageguard.ui.common.fmtDuration
 import com.usageguard.ui.common.rememberAdvancedMode
@@ -240,6 +241,12 @@ fun HomeScreen(
     val homeNow = remember(range, refreshKey, lastLoadedAt) { Instant.now() }
     // 前台感知自动刷新：合并为一次后台刷新后统一提交；返回首页先展示缓存，转场约 280ms 后再查
     var foreground by remember { mutableStateOf(true) }
+    var pendingInstallPkgs by remember { mutableStateOf<List<String>>(emptyList()) }
+    val homeScope = rememberCoroutineScope()
+    LaunchedEffect(refreshKey, foreground, repo) {
+        if (!foreground) return@LaunchedEffect
+        pendingInstallPkgs = runCatching { repo.pendingNewInstallApps() }.getOrDefault(emptyList())
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -365,6 +372,40 @@ fun HomeScreen(
                     }
                 }
                 item { Spacer(Modifier.height(4.dp)) }
+                if (pendingInstallPkgs.isNotEmpty()) {
+                    item(key = "new-install-category-tip") {
+                        Card(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onOpenCategories() },
+                            colors = CardDefaults.cardColors(containerColor = Primary.copy(alpha = 0.08f)),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "有 ${pendingInstallPkgs.size} 个新装应用待分类",
+                                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text("点击前往应用分类，给新应用归类", fontSize = 11.sp, color = TextSub)
+                                }
+                                Text("去分类", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Primary, modifier = Modifier.padding(horizontal = 6.dp))
+                                Box(
+                                    Modifier.size(28.dp).clip(CircleShape).clickable {
+                                        pendingInstallPkgs = emptyList()
+                                        homeScope.launch {
+                                            runCatching { repo.dismissNewInstallApps() }
+                                        }
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Filled.Close, "关闭提示", tint = TextSub, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                }
                 item { HomeStatusBar(sync, monitor, advanced = advanced, onClick = onOpenSettings, onOpenAdvanced = onOpenAdvanced) }
                 item { RangeSwitcher(range, onChange = onRangeChange) }
                 item {
@@ -1577,6 +1618,7 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
     // 只做降序：0=总流量 1=下载 2=上传 3=连接次数，默认总流量降序
     var sortMode by rememberSaveable { mutableStateOf(0) }
     var netFilter by rememberSaveable { mutableStateOf(0) } // 0全部 1Wi-Fi 2移动
+    var selectedHour by rememberSaveable { mutableStateOf<Int?>(null) }
     val sortedRows = remember(traffic.rows, sortMode) {
         when (sortMode) {
             1 -> traffic.rows.sortedWith(compareByDescending<AppTrafficRow> { it.rxBytes }.thenByDescending { it.rxBytes + it.txBytes })
@@ -1645,41 +1687,34 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
                         Spacer(Modifier.height(6.dp))
                         if (traffic.trend.isEmpty()) {
                             Text("该时间范围暂无流量记录。", fontSize = 11.sp, color = TextFaint)
+                        } else if (range == Range.TODAY) {
+                            val totals = LongArray(24) { i ->
+                                traffic.trend.getOrNull(i)?.let { it.rxBytes + it.txBytes } ?: 0L
+                            }
+                            if (totals.all { it == 0L }) {
+                                Text("该时间范围暂无流量记录。", fontSize = 11.sp, color = TextFaint)
+                            } else {
+                                UsageBars(
+                                    values = totals,
+                                    valueLabel = " 流量",
+                                    valueOf = { bytes -> formatTrafficBytes(bytes) },
+                                    selectedHour = selectedHour,
+                                    onSelect = { selectedHour = it },
+                                    axisValueOf = { v -> formatTrafficBytes(v.toLong().coerceAtLeast(0L)) },
+                                    labelWidth = 44.dp,
+                                )
+                            }
                         } else {
-                            val shown = traffic.trend
-                            val maxV = shown.maxOfOrNull { it.rxBytes + it.txBytes }?.coerceAtLeast(1L) ?: 1L
-                            Text(
-                                "峰值 ${formatTrafficBytes(maxV)}",
-                                fontSize = 10.sp, color = TextFaint,
-                                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.End,
+                            val points = traffic.trend.map { TrendPoint(it.label, it.rxBytes + it.txBytes) }
+                            TrendBars(
+                                points = points,
+                                valueLabel = "流量",
+                                valueOf = { bytes -> formatTrafficBytes(bytes) },
+                                tickBaseMs = null,
+                                axisValueOf = { bytes -> formatTrafficBytes(bytes) },
+                                tickMaxOf = { raw -> niceTickMaxLong(raw) },
+                                yAxisWidth = 44.dp,
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Row(
-                                Modifier.fillMaxWidth().height(100.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.Bottom,
-                            ) {
-                                shown.forEach { p ->
-                                    val total = p.rxBytes + p.txBytes
-                                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
-                                        val barW = (maxWidth * 0.72f).coerceAtMost(18.dp)
-                                        if (total > 0L) {
-                                            val frac = (total.toFloat() / maxV).coerceIn(0.03f, 1f)
-                                            Box(
-                                                Modifier.width(barW).fillMaxHeight(frac)
-                                                    .background(Primary, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            val ticks = trafficAxisTickIndices(shown.size)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                ticks.forEach { idx ->
-                                    Text(shown.getOrNull(idx)?.label ?: "", fontSize = 9.sp, color = TextFaint)
-                                }
-                            }
                         }
                     }
                 }

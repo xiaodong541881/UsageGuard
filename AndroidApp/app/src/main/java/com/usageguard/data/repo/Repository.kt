@@ -669,6 +669,10 @@ interface UsageRepository {
     suspend fun categoryPkgs(categoryId: Int): Set<String> = emptySet()
     /** 手动归类（source=USER，永久优先）；categoryId=未分类 表示手动移出分类。 */
     suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = false
+    /** 新装且本地自动归类未命中、当前仍未分类的包名（已归类或已卸载的不再返回）。 */
+    suspend fun pendingNewInstallApps(): List<String> = emptyList()
+    /** 临时收起当前全部新装应用分类提示；后续再有新未分类应用安装时会重新出现。 */
+    suspend fun dismissNewInstallApps() = Unit
     /** 批量手动归类。 */
     suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = 0
     /** 对未分类与自动归类项重新按建议/系统类别归类，返回受影响应用数（执行前可 dryRun 预估）。 */

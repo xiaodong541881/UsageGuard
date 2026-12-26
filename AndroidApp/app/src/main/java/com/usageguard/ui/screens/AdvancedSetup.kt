@@ -119,7 +119,7 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
             Spacer(Modifier.height(10.dp))
             OnboardModeCard(
                 title = "基础模式",
-                badge = "推荐",
+                badge = null,
                 desc = "只记录屏幕使用时长、应用列表和电量统计，无需 Root 或无线调试",
                 selected = basicMode,
                 icon = { Icon(Icons.Filled.Check, null, tint = if (basicMode) Primary else TextSub, modifier = Modifier.size(18.dp)) },
@@ -128,7 +128,7 @@ fun OnboardScreen(repo: UsageRepository, monitor: MonitorManager, onDone: () -> 
             Spacer(Modifier.height(8.dp))
             OnboardModeCard(
                 title = "高级模式",
-                badge = null,
+                badge = "推荐",
                 desc = "通过 Root / 无线调试 / Shizuku 记录权限调用、网络活动与风险分析",
                 selected = !basicMode,
                 icon = { Icon(Icons.Filled.Lock, null, tint = if (!basicMode) Primary else TextSub, modifier = Modifier.size(18.dp)) },

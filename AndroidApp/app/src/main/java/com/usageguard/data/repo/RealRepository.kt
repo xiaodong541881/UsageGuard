@@ -2294,6 +2294,31 @@ class RealUsageRepository(
             cid
         }
     }
+    override suspend fun pendingNewInstallApps(): List<String> = withContext(Dispatchers.IO) {
+        val prefs = appContext.getSharedPreferences(
+            com.usageguard.data.category.NewInstallCategoryPrompt.PREFS_NAME, Context.MODE_PRIVATE
+        )
+        val key = com.usageguard.data.category.NewInstallCategoryPrompt.KEY_PKGS
+        val stored = prefs.getStringSet(key, emptySet()).orEmpty().toSet()
+        if (stored.isEmpty()) return@withContext emptyList()
+        val kept = stored.filter { pkg ->
+            val installed = runCatching { pm.getApplicationInfo(pkg, 0) }.isSuccess
+            val cid = dao.categoryAssignmentOf(pkg)?.categoryId
+                ?: com.usageguard.data.category.CategoryIds.UNCLASSIFIED
+            installed && cid == com.usageguard.data.category.CategoryIds.UNCLASSIFIED
+        }.sorted()
+        if (kept.toSet() != stored) {
+            prefs.edit().putStringSet(key, kept.toSet()).apply()
+        }
+        kept
+    }
+    override suspend fun dismissNewInstallApps() = withContext(Dispatchers.IO) {
+        val prefs = appContext.getSharedPreferences(
+            com.usageguard.data.category.NewInstallCategoryPrompt.PREFS_NAME, Context.MODE_PRIVATE
+        )
+        prefs.edit().remove(com.usageguard.data.category.NewInstallCategoryPrompt.KEY_PKGS).apply()
+        Unit
+    }
     override suspend fun categoryAssignmentMap(): Map<String, Int> = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         ensureAutoAssignments()

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.usageguard.data.category.AppCategoryCatalog
+import com.usageguard.data.category.CategoryIds
+import com.usageguard.data.category.NewInstallCategoryPrompt
 import com.usageguard.data.db.AppCategoryAssignment
 import com.usageguard.data.db.AppInstallHistory
 import com.usageguard.data.db.InstallEventEntity
@@ -32,6 +34,7 @@ class AppChangeReceiver : BroadcastReceiver() {
         when (intent.action) {
             Intent.ACTION_PACKAGE_REMOVED -> {
                 if (replacing) return
+                NewInstallCategoryPrompt.remove(context.applicationContext, pkg)
                 AppGraph.scope.launch {
                     dao.markUninstalled(pkg, now)
                     dao.insertInstallEvent(
@@ -62,6 +65,9 @@ class AppChangeReceiver : BroadcastReceiver() {
                                 pkg, appInfo?.category ?: ApplicationInfo.CATEGORY_UNDEFINED, isSys
                             )
                             dao.upsertCategoryAssignment(AppCategoryAssignment(pkg, cid, src, now))
+                            if (cid == CategoryIds.UNCLASSIFIED) {
+                                NewInstallCategoryPrompt.add(context.applicationContext, pkg)
+                            }
                         }
                     }
                 }
