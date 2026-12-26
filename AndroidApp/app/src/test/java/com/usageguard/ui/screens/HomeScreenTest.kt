@@ -81,7 +81,7 @@ class HomeScreenTest {
         // 复测修正四：充电文案不再带括号（避免"（交流）"被折行），插头类型为行内小标签
         composeRule.onNodeWithText("电量 78% · 充电中", substring = true).assertExists()
         composeRule.onNodeWithText("交流", substring = true).assertExists()
-        composeRule.onNodeWithText("今日耗电 34% · 较昨日全天 +2 个百分点", substring = true).assertExists()
+        composeRule.onNodeWithText("今日耗电 34% · 较昨日全天 +2%", substring = true).assertExists()
     }
 
     @Test

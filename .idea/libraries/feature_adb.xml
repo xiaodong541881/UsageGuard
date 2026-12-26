@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="feature-adb">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/AndroidApp/core/adb/build/intermediates/merged_java_res/debug/mergeDebugJavaResource/feature-adb.jar!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>

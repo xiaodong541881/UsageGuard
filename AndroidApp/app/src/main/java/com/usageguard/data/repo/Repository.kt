@@ -289,7 +289,15 @@ data class TrafficSummary(
     val totalTxBytes: Long = 0L,
     val unavailableReason: String? = null,
     val sourceNote: String = "",
+    val wifiRxBytes: Long = 0L,
+    val wifiTxBytes: Long = 0L,
+    val mobileRxBytes: Long = 0L,
+    val mobileTxBytes: Long = 0L,
+    /** 趋势桶：标签与上下行字节（按小时/天/周聚合自系统 bucket 时间戳，拿不到时为空）。 */
+    val trend: List<TrafficTrendPoint> = emptyList(),
 )
+
+data class TrafficTrendPoint(val label: String, val rxBytes: Long, val txBytes: Long)
 
 /** 区间内通知次数摘要（notification_daily 按包统计；仅日期/包名/次数，无内容）。 */
 data class NotificationCountRow(val pkg: String, val label: String, val count: Int)
@@ -514,6 +522,24 @@ data class StandbySummary(
     val active: StandbyRecordRow?,
 )
 
+/** 待机时段内单个应用的真实后台时长与系统电池统计耗电（拿不到区间 mAh 时 powerMah=null）。 */
+data class StandbyAppRow(
+    val pkg: String,
+    val label: String,
+    val backgroundMs: Long,
+    val powerMah: Long?,
+    val powerPercent: Int?,
+)
+
+/** 批量联网分类结果：自动归类数、存为建议数、失败数、是否被取消（含总数）。 */
+data class OnlineBatchResult(
+    val total: Int,
+    val autoClassified: Int,
+    val suggested: Int,
+    val failed: Int,
+    val canceled: Boolean,
+)
+
 /** 仓库接口（计划 §3：Repository 接口先行，UI 用 Mock 驱动）。 */
 interface UsageRepository {
     suspend fun home(range: Range, now: Instant = Instant.now()): HomeOverview
@@ -670,6 +696,16 @@ interface UsageRepository {
 
     /** 手动触发：按包名查询公开应用商店搜索页（应用宝、酷安等自动回退）识别分类；失败返回 null 与原因。 */
     suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = null to "当前版本不支持联网识别分类"
+    /** 批量联网分类：只处理未分类用户应用，不改动任何已有分类；返回统计结果。 */
+    suspend fun classifyUncategorizedOnline(
+        onProgress: (done: Int, total: Int, currentLabel: String) -> Unit = { _, _, _ -> },
+    ): OnlineBatchResult = OnlineBatchResult(0, 0, 0, 0, true)
+    /** 读取某未分类应用的低置信联网分类建议（categoryId 与来源）；无建议返回 null。 */
+    suspend fun onlineCategorySuggestion(pkg: String): Pair<Int, String>? = null
+    /** 忽略某应用的建议（本地记录，不再重复展示）。 */
+    suspend fun ignoreOnlineCategorySuggestion(pkg: String) = Unit
+    /** 读取批量联网分类取消后/上次结束的摘要（用于页面重新进入提示）。 */
+    suspend fun lastOnlineClassifySummary(): String = ""
     /** 全量应用→分类 ID 映射（补全已安装/历史应用的自动归类后返回）。 */
     suspend fun categoryAssignmentMap(): Map<String, Int> = emptyMap()
 
@@ -704,6 +740,9 @@ interface UsageRepository {
     suspend fun cleanupStorage(compressDb: Boolean, clearExports: Boolean, clearBackups: Boolean, clearCache: Boolean): StorageCleanupResult =
         StorageCleanupResult(0, compressDatabase())
     suspend fun appStorageRows(): List<AppStorageRow> = emptyList()
+
+    /** 只查询单个应用的存储占用（存储详情页不再遍历全机应用）。 */
+    suspend fun appStorageRow(pkg: String): AppStorageRow? = appStorageRows().firstOrNull { it.pkg == pkg }
     /** 一次同步+快照同时产出已安装/已卸载应用，避免重复同步与串行等待。 */
     suspend fun appsOverview(range: Range, now: Instant = Instant.now()): Pair<List<AppRow>, List<AppRow>> =
         allApps(range, now) to uninstalledApps(range, now)
@@ -713,6 +752,8 @@ interface UsageRepository {
     suspend fun startStandbyMonitor(auto: Boolean): Long = -1
     suspend fun stopStandbyMonitor(): Boolean = false
     suspend fun standbySummary(): StandbySummary = StandbySummary(emptyList(), null)
+    /** 待机时段内各应用后台时长/区间耗电（真实系统使用事件；系统不提供区间 mAh 时为空/说明原因）。 */
+    suspend fun standbyAppDetails(startAt: Long, endAt: Long): List<StandbyAppRow> = emptyList()
     suspend fun deleteStandbyRecord(id: Long): Boolean = false
 }
 

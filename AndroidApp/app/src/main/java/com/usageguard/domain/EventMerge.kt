@@ -43,6 +43,8 @@ private data class MergeSlot(val key: String, val group: EventGroupRow)
  * LazyColumn 重复 key 闪退，复测真机铁证 2026-12-21）；跨零点/跨天/跨小时不合并；
  * count = 合并的原始条数；firstTs/lastTs = 组内首/末条 ts；foreground = 末条值。
  */
+private val ISO_DATE = DateTimeFormatter.ISO_LOCAL_DATE
+
 fun mergeEventGroups(
     rows: List<EventLogRow>,
     zone: ZoneId,
@@ -51,20 +53,28 @@ fun mergeEventGroups(
 ): List<EventGroupRow> {
     val asc = rows.sortedBy { it.ts }
     val slots = mutableListOf<MergeSlot>()
+    // 同一合并键只可能合并到它最近的一组：按时间升序维护 key -> 最近组索引，整体 O(n)。
+    val lastByKey = HashMap<String, Int>(asc.size.coerceAtMost(4096))
+    // 同一自然日只格式化一次，减少上万条事件在主线程/后台的重复日期格式化。
+    var cachedDate = ""
+    var cachedEpochDay = Long.MIN_VALUE
     for (r in asc) {
         val zoned = Instant.ofEpochMilli(r.ts).atZone(zone)
-        val date = zoned.toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val epochDay = zoned.toLocalDate().toEpochDay()
+        val date = if (epochDay == cachedEpochDay) cachedDate else zoned.toLocalDate().format(ISO_DATE).also {
+            cachedEpochDay = epochDay
+            cachedDate = it
+        }
         val hour = zoned.hour
         val key = groupKey(r.type, r.pkg, r.op, r.detail, date, hour)
-        // 找该键最近一组且间隔 ≤ gapMs：处理顺序按 ts 升序，故候选组的 firstTs 必 ≤ 当前行 ts；
-        // 同 ts 行间隔为 0 必然命中，突发（交错行）也能并入同一组
-        val idx = slots.indexOfLast { it.key == key && r.ts - it.group.lastTs <= gapMs }
-        if (idx >= 0) {
+        val idx = lastByKey[key]
+        if (idx != null && r.ts - slots[idx].group.lastTs <= gapMs) {
             val s = slots[idx]
             slots[idx] = s.copy(
                 group = s.group.copy(count = s.group.count + 1, lastTs = r.ts, foreground = r.foreground)
             )
         } else {
+            lastByKey[key] = slots.size
             slots += MergeSlot(key, EventGroupRow(r.type, r.pkg, r.label, r.op, r.detail, r.foreground, r.ts, r.ts, 1))
         }
     }

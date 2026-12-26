@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.padding
@@ -46,7 +47,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
+import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -535,7 +536,7 @@ fun HomeScreen(
                                     delta?.let {
                                         append(" · 较昨日全天 ")
                                         append(if (it > 0) "+$it" else if (it == 0) "持平" else "$it")
-                                        if (it != 0) append(" 个百分点")
+                                        if (it != 0) append("%")
                                     }
                                 },
                                 style = tnum(MaterialTheme.typography.labelMedium),
@@ -1150,9 +1151,14 @@ fun FilterChip(text: String, selected: Boolean, onToggle: () -> Unit) {
 
 // ---------- 记录 ----------
 
-/** v2.3.0：时间线事件内存缓存（返回记录页立即显示旧数据，配合滚动位置恢复）。 */
+/** v2.3.0：时间线事件内存缓存（返回记录页立即显示旧数据，配合滚动位置恢复）。
+ * v2.5.0：同时缓存已合并好的小时桶（后台线程完成）、应用/分类聚合与流量，切回记录页首帧直接渲染，不重新计算。 */
 private object RecordsEventCache {
     val data = HashMap<String, List<EventLogRow>>()
+    val flow = HashMap<String, RecordFlowState>()
+    val appRows = HashMap<String, List<AppViewRow>>()
+    val catRows = HashMap<String, List<CatViewRow>>()
+    val traffic = HashMap<String, TrafficSummary>()
 }
 
 @Composable
@@ -1179,8 +1185,14 @@ fun RecordsScreen(
     var totalLoaded by remember { mutableStateOf(false) }
     val cacheKey = "${range.name}_${fgMode}_$advanced"
     var events by remember { mutableStateOf<List<EventLogRow>>(RecordsEventCache.data[cacheKey] ?: emptyList()) }
+    var flowState by remember { mutableStateOf<RecordFlowState?>(RecordsEventCache.flow[cacheKey]) }
     var eventsLoaded by remember { mutableStateOf(RecordsEventCache.data.containsKey(cacheKey)) }
     var loadingEvents by remember { mutableStateOf(false) }
+    var appRows by remember { mutableStateOf<List<AppViewRow>>(RecordsEventCache.appRows[cacheKey] ?: emptyList()) }
+    var appLoaded by remember { mutableStateOf(RecordsEventCache.appRows.containsKey(cacheKey)) }
+    var catRows by remember { mutableStateOf<List<CatViewRow>>(RecordsEventCache.catRows[cacheKey] ?: emptyList()) }
+    var catLoaded by remember { mutableStateOf(RecordsEventCache.catRows.containsKey(cacheKey)) }
+    var traffic by remember { mutableStateOf<TrafficSummary?>(RecordsEventCache.traffic[range.name]) }
     var appShown by remember { mutableStateOf(20) }
     var tick by remember { mutableStateOf(0) }
 
@@ -1194,15 +1206,24 @@ fun RecordsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 切范围/筛选：重置分页计数与总数（不在此取列表，避免与下面的取数 effect 重复请求）
-    LaunchedEffect(range, fgMode) {
+    // 切范围/筛选/模式：重置“查看更多”分页计数与总数（不随 ON_RESUME 的 tick 重置）
+    LaunchedEffect(range, fgMode, advanced) {
+        appShown = 20
         totalLoaded = false
+        appRows = RecordsEventCache.appRows[cacheKey] ?: emptyList()
+        appLoaded = RecordsEventCache.appRows.containsKey(cacheKey)
+        catRows = RecordsEventCache.catRows[cacheKey] ?: emptyList()
+        catLoaded = RecordsEventCache.catRows.containsKey(cacheKey)
+        events = RecordsEventCache.data[cacheKey] ?: emptyList()
+        flowState = RecordsEventCache.flow[cacheKey]
+        eventsLoaded = RecordsEventCache.data.containsKey(cacheKey)
+        traffic = RecordsEventCache.traffic[range.name]
     }
     LaunchedEffect(range, fgMode, advanced, tick) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
-        appShown = 20
         if (!advanced) {
             events = emptyList()
+            flowState = RecordFlowState(emptyList())
             eventsLoaded = true
             total = 0
             totalLoaded = true
@@ -1211,17 +1232,19 @@ fun RecordsScreen(
         val cached = RecordsEventCache.data[cacheKey]
         if (cached == null) {
             events = emptyList()
+            flowState = null
             eventsLoaded = false
         } else {
             events = cached
+            flowState = RecordsEventCache.flow[cacheKey]
             eventsLoaded = true
         }
-        total = repo.eventLogCount(null, fromMs, System.currentTimeMillis(), fgFilter)
+        total = withContext(Dispatchers.IO) { repo.eventLogCount(null, fromMs, System.currentTimeMillis(), fgFilter) }
         totalLoaded = true
     }
 
     // 时间线全量读取当前范围记录：小时桶计数与顶部总数一致，不再固定 500 条截断；
-    // 刷新期间保留旧列表（缓存/当前数据），避免列表短暂变空导致滚动位置丢失。
+    // 刷新期间保留旧列表；合并与分桶全部在后台线程完成并缓存，切回记录页不再在主线程重算。
     LaunchedEffect(range, fgMode, advanced, tick) {
         if (!advanced) {
             loadingEvents = false
@@ -1231,30 +1254,44 @@ fun RecordsScreen(
         try {
             val toMs = System.currentTimeMillis()
             val loaded = repo.eventLogRange(null, fromMs, toMs, fgFilter, 0, Int.MAX_VALUE)
+            val prepared = withContext(Dispatchers.Default) {
+                val z = ZoneId.systemDefault()
+                val now = Instant.now()
+                val groups = mergeEventGroups(loaded, z, now)
+                val map = LinkedHashMap<String, MutableList<EventGroupRow>>()
+                for (g in groups) map.getOrPut(hourBucketLabel(g.firstTs, now, z)) { mutableListOf() }.add(g)
+                RecordFlowState(map.toList())
+            }
             events = loaded
+            flowState = prepared
             RecordsEventCache.data[cacheKey] = loaded
+            RecordsEventCache.flow[cacheKey] = prepared
             eventsLoaded = true
         } finally {
             loadingEvents = false
         }
     }
 
-    // 流量视图：系统 NetworkStats 按应用汇总上传/下载 + 本地连接地址数
-    val traffic by produceState<TrafficSummary?>(null, range, tick, view) {
-        if (view != "TRAFFIC") {
-            value = null
-            return@produceState
+    // 流量视图：系统 NetworkStats 按应用汇总上传/下载 + 本地连接地址数；保留缓存静默刷新
+    LaunchedEffect(range, tick, view) {
+        if (view != "TRAFFIC") return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) { runCatching { repo.networkTraffic(range, Instant.now()) }.getOrNull() }
+        if (loaded != null) {
+            traffic = loaded
+            RecordsEventCache.traffic[range.name] = loaded
         }
-        value = repo.networkTraffic(range, Instant.now())
     }
 
-    // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）
-    val appRows by produceState<List<AppViewRow>>(emptyList(), range, fgMode, tick, view, advanced) {
-        if (view != "APPS" || !advanced) {
-            value = emptyList()
-            return@produceState
+    // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）；保留缓存静默刷新
+    LaunchedEffect(range, fgMode, tick, view, advanced) {
+        if (view != "APPS") return@LaunchedEffect
+        if (!advanced) {
+            appRows = emptyList()
+            appLoaded = true
+            return@LaunchedEffect
         }
-        value = withContext(Dispatchers.Default) {
+        if (!appLoaded) appRows = emptyList()
+        val computed = withContext(Dispatchers.Default) {
             val now = Instant.now()
             val z = ZoneId.systemDefault()
             val from = range.start(now, z).toEpochMilli()
@@ -1274,21 +1311,30 @@ fun RecordsScreen(
                 )
             }.sortedByDescending { it.total }
         }
+        appRows = computed
+        RecordsEventCache.appRows[cacheKey] = computed
+        appLoaded = true
     }
 
-    // 分类视图：权限事件按行为大类聚合（覆盖应用数/总次数/后台次数/最近时间）
-    val catRows by produceState<List<CatViewRow>>(emptyList(), range, fgMode, tick, view, advanced) {
-        if (view != "CATEGORIES" || !advanced) {
-            value = emptyList()
-            return@produceState
+    // 分类视图：权限事件按行为大类聚合；保留缓存静默刷新
+    LaunchedEffect(range, fgMode, tick, view, advanced) {
+        if (view != "CATEGORIES") return@LaunchedEffect
+        if (!advanced) {
+            catRows = emptyList()
+            catLoaded = true
+            return@LaunchedEffect
         }
-        value = withContext(Dispatchers.Default) {
+        if (!catLoaded) catRows = emptyList()
+        val computed = withContext(Dispatchers.Default) {
             val now = Instant.now()
             val z = ZoneId.systemDefault()
             val from = range.start(now, z).toEpochMilli()
             val rows = repo.permissionEventRows(null, from, now.toEpochMilli(), fgFilter)
             buildCategoryViewRows(rows)
         }
+        catRows = computed
+        RecordsEventCache.catRows[cacheKey] = computed
+        catLoaded = true
     }
 
     var timelineExpandedHour by rememberSaveable(range, fgMode) { mutableStateOf<String?>(null) }
@@ -1362,15 +1408,22 @@ fun RecordsScreen(
                         onShowMore = { appShown += 20 },
                         onOpenApp = onOpenApp,
                         stateKey = "RecordsAppView.${range.name}.$fgMode",
+                        ready = appLoaded,
                     )
                     "CATEGORIES" -> RecordsCategoriesView(
                         rows = catRows,
                         emptyText = "该时间范围暂无${emptyScope}分类记录",
                         onOpenCategory = onOpenCategory,
                         stateKey = "RecordsCategoriesView.${range.name}.$fgMode",
+                        ready = catLoaded,
                     )
-                    "TRAFFIC" -> RecordsTrafficView(traffic = traffic, onOpenNet = onOpenNet)
-                    else -> if (!eventsLoaded) {
+                    "TRAFFIC" -> RecordsTrafficView(
+                        traffic = traffic,
+                        range = range,
+                        onOpenNet = onOpenNet,
+                        stateKey = "Screens.RecordsTrafficView.${range.name}.${if (advanced) "A" else "B"}",
+                    )
+                    else -> if (!eventsLoaded && flowState == null) {
                         LoadingState("正在读取时间线记录…", modifier = Modifier.fillMaxSize())
                     } else {
                         RecordsTimelineFlow(
@@ -1384,6 +1437,7 @@ fun RecordsScreen(
                             onExpandedHourChange = { timelineExpandedHour = it },
                             stateKey = "RecordsTimeline.${range.name}.$fgMode",
                             ready = eventsLoaded,
+                            preparedFlow = flowState,
                         )
                     }
                 }
@@ -1521,8 +1575,9 @@ internal fun RecordsTimelineFlow(
     stateKey: String,
     horizontalPadding: Dp = 16.dp,
     ready: Boolean = true,
+    preparedFlow: RecordFlowState? = null,
 ) {
-    val flow = rememberRecordFlowState(events)
+    val flow = preparedFlow ?: rememberRecordFlowState(events)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1536,7 +1591,7 @@ internal fun RecordsTimelineFlow(
 
 /** 流量视图：系统 NetworkStats 汇总上传/下载 + 本地联网记录的去重地址数；不可用时明确说明原因。 */
 @Composable
-internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) -> Unit = {}) {
+internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) -> Unit = {}, stateKey: String = "Screens.RecordsTrafficView.1", range: Range = Range.TODAY) {
     if (traffic == null) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -1549,6 +1604,7 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
     }
     // 只做降序：0=总流量 1=下载 2=上传 3=连接次数，默认总流量降序
     var sortMode by rememberSaveable { mutableStateOf(0) }
+    var netFilter by rememberSaveable { mutableStateOf(0) } // 0全部 1Wi-Fi 2移动
     val sortedRows = remember(traffic.rows, sortMode) {
         when (sortMode) {
             1 -> traffic.rows.sortedWith(compareByDescending<AppTrafficRow> { it.rxBytes }.thenByDescending { it.rxBytes + it.txBytes })
@@ -1560,7 +1616,7 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        state = rememberPersistentLazyListState("Screens.RecordsTrafficView.1"),
+        state = rememberPersistentLazyListState(stateKey, ready = traffic != null),
     ) {
         if (traffic.unavailableReason == null) {
             item(key = "summary") {
@@ -1582,6 +1638,69 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
                         if (traffic.sourceNote.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
                             Text(traffic.sourceNote, fontSize = 10.sp, color = TextFaint)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        AppSegmentedControl(
+                            labels = listOf("全部", "Wi-Fi", "移动网络"),
+                            selectedIndex = netFilter,
+                            onSelect = { netFilter = it },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val rx = when (netFilter) { 1 -> traffic.wifiRxBytes; 2 -> traffic.mobileRxBytes; else -> traffic.totalRxBytes }
+                        val tx = when (netFilter) { 1 -> traffic.wifiTxBytes; 2 -> traffic.mobileTxBytes; else -> traffic.totalTxBytes }
+                        Text(
+                            when (netFilter) {
+                                1 -> "Wi-Fi 流量：下载 ${formatTrafficBytes(rx)} · 上传 ${formatTrafficBytes(tx)}"
+                                2 -> "移动网络流量：下载 ${formatTrafficBytes(rx)} · 上传 ${formatTrafficBytes(tx)}"
+                                else -> "全部网络：Wi-Fi ${formatTrafficBytes(traffic.wifiRxBytes + traffic.wifiTxBytes)} · 移动 ${formatTrafficBytes(traffic.mobileRxBytes + traffic.mobileTxBytes)}"
+                            },
+                            fontSize = 12.sp, color = TextSub,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            when (range) {
+                                Range.TODAY -> "今天 · 每小时流量趋势"
+                                Range.WEEK -> "本周 · 每天流量趋势"
+                                Range.MONTH -> "本月 · 每天流量趋势"
+                                Range.ALL -> "总共 · 每周流量趋势"
+                            },
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TextMain,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (traffic.trend.isEmpty()) {
+                            Text("系统未返回带时间戳的流量桶，无法按小时/天拆分趋势。", fontSize = 11.sp, color = TextFaint)
+                        } else {
+                            val maxV = traffic.trend.maxOfOrNull { it.rxBytes + it.txBytes }?.coerceAtLeast(1L) ?: 1L
+                            val shown = traffic.trend.takeLast(24)
+                            Row(
+                                Modifier.fillMaxWidth().height(100.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                shown.forEach { p ->
+                                    val frac = ((p.rxBytes + p.txBytes).toFloat() / maxV).coerceIn(0.02f, 1f)
+                                    Column(
+                                        Modifier.weight(1f).fillMaxHeight(),
+                                        verticalArrangement = Arrangement.Bottom,
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Box(
+                                            Modifier.fillMaxWidth(0.72f).fillMaxHeight(frac)
+                                                .background(Primary, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(shown.firstOrNull()?.label ?: "", fontSize = 10.sp, color = TextFaint)
+                                Text("峰值 ${formatTrafficBytes(maxV)}", fontSize = 10.sp, color = TextFaint)
+                                Text(shown.lastOrNull()?.label ?: "", fontSize = 10.sp, color = TextFaint)
+                            }
                         }
                     }
                 }
@@ -1679,6 +1798,7 @@ internal fun RecordsAppView(
     onShowMore: () -> Unit,
     onOpenApp: (String) -> Unit,
     stateKey: String = "Screens.RecordsAppView.1",
+    ready: Boolean = true,
 ) {
     val visible = rows.take(shown)
     val maxTotal = rows.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
@@ -1687,7 +1807,7 @@ internal fun RecordsAppView(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        state = rememberPersistentLazyListState(stateKey),
+        state = rememberPersistentLazyListState(stateKey, ready = ready),
     ) {
         if (rows.isEmpty()) {
             item { EmptyState(emptyText, modifier = Modifier.fillMaxWidth()) }
@@ -1761,6 +1881,7 @@ internal fun RecordsCategoriesView(
     emptyText: String,
     onOpenCategory: (String) -> Unit,
     stateKey: String = "Screens.RecordsCategoriesView.1",
+    ready: Boolean = true,
 ) {
     val maxTotal = rows.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
     LazyColumn(
@@ -1768,7 +1889,7 @@ internal fun RecordsCategoriesView(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        state = rememberPersistentLazyListState(stateKey),
+        state = rememberPersistentLazyListState(stateKey, ready = ready),
     ) {
         item(key = "hint") {
             Text(
@@ -1943,6 +2064,8 @@ fun SettingsScreen(
     onLanguage: () -> Unit = {},
     language: String = "system",
     onPrivacyRiskScan: () -> Unit = {},
+    onNotificationStats: () -> Unit = {},
+    onReminders: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val info by produceState<SyncInfo?>(null) { value = repo.syncInfo() }
@@ -1966,7 +2089,7 @@ fun SettingsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("Screens.SettingsScreen.1")).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(10.dp))
         Text("设置", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
         Spacer(Modifier.height(8.dp))
@@ -2056,6 +2179,19 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
+        // ---- 新增独立分组：提醒与目标 ----
+        Card(Modifier.fillMaxWidth()) {
+            Column {
+                Text("提醒与目标", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                SettingsSectionRow(
+                    label = "提醒与目标",
+                    secondLine = "屏幕时间目标、夜间使用、休息提醒、久未使用与新装提示等（默认关闭）",
+                    onClick = onReminders,
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         // ---- 组4：数据 ----
         Card(Modifier.fillMaxWidth()) {
             Column {
@@ -2101,6 +2237,13 @@ fun SettingsScreen(
                 )
                 SettingsDivider()
                 SettingsSectionRow(
+                    label = "通知统计",
+                    secondLine = if (advanced) "按应用统计通知数量与最频繁应用" else "需开启高级采集",
+                    onClick = onNotificationStats,
+                    enabled = advanced,
+                )
+                SettingsDivider()
+                SettingsSectionRow(
                     label = "隐私风险扫描",
                     secondLine = if (advanced) "已声明敏感权限 + 调用次数与风险分" else "已声明敏感权限清单与风险等级",
                     onClick = onPrivacyRiskScan
@@ -2117,6 +2260,16 @@ fun SettingsScreen(
                     label = "显示",
                     secondLine = "深色模式",
                     onClick = onDisplay,
+                )
+                SettingsDivider()
+                SettingsSectionRow(
+                    label = "语言",
+                    secondLine = when (language) {
+                        "zh" -> "简体中文"
+                        "en" -> "English"
+                        else -> "跟随系统"
+                    },
+                    onClick = onLanguage,
                 )
                 SettingsDivider()
                 SwitchRow(
@@ -2137,7 +2290,7 @@ fun SettingsScreen(
                 SettingsDivider()
                 SettingsSectionRow(
                     label = "关于本应用",
-                    secondLine = "版本 v$versionName · 联网仅用于软件更新与按需分类查询",
+                    secondLine = "版本 v$versionName",
                     onClick = onAbout,
                     trailing = {
                         if (hasNewVersion) {

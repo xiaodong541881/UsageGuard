@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/AndroidApp/core/adb/adb.iml" filepath="$PROJECT_DIR$/AndroidApp/core/adb/adb.iml" />
+      <module fileurl="file://$PROJECT_DIR$/AndroidApp/app/src/androidTest/androidTest.iml" filepath="$PROJECT_DIR$/AndroidApp/app/src/androidTest/androidTest.iml" />
+      <module fileurl="file://$PROJECT_DIR$/AndroidApp/app/src/main/main.iml" filepath="$PROJECT_DIR$/AndroidApp/app/src/main/main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/AndroidApp/core/probe/probe.iml" filepath="$PROJECT_DIR$/AndroidApp/core/probe/probe.iml" />
+      <module fileurl="file://$PROJECT_DIR$/AndroidApp/app/src/test/test.iml" filepath="$PROJECT_DIR$/AndroidApp/app/src/test/test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/xiaodong的APP.iml" filepath="$PROJECT_DIR$/.idea/xiaodong的APP.iml" />
+    </modules>
+  </component>
+</project>

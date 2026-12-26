@@ -48,8 +48,8 @@ class BatteryHomeScreenTest {
     fun rendersDailyDrainEntriesAndTopApps() {
         setContent()
         compose.onNodeWithText("较昨日", substring = true).assertExists()
-        // 较昨日必须严格对昨天（Mock：今天 34%、昨天 32% → +2 个百分点），不能取最早一天 26%
-        compose.onNodeWithText("较昨日全天 +2 个百分点", substring = true).assertExists()
+        // 较昨日必须严格对昨天（Mock：今天 34%、昨天 32% → +2%），不能取最早一天 26%
+        compose.onNodeWithText("较昨日全天 +2%", substring = true).assertExists()
         compose.onNodeWithText("查看所有电池用量").assertExists()
         compose.onNodeWithText("电池健康", substring = true).assertExists()
         compose.onNodeWithText("应用活动", substring = true).assertExists()

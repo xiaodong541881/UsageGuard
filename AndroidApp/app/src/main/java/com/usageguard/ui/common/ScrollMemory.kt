@@ -8,12 +8,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 页面滚动位置记忆：返回/重进页面时恢复到上次离开的位置。
@@ -29,40 +33,72 @@ internal object ScrollMemory {
     @Synchronized fun saveScroll(key: String, value: Int) { scrolls[key] = value }
     /** 仅测试使用：清空所有页面的滚动记忆，避免用例之间互相影响。 */
     @Synchronized fun clear() { lists.clear(); scrolls.clear() }
+    @Synchronized fun clearKey(key: String) { lists.remove(key); scrolls.remove(key) }
+}
+
+/** 页面销毁（退出该页面导航栈）时清除记忆：从详情返回列表仍保留，离开后重新点进来恢复顶部。 */
+@Composable
+private fun ClearMemoryOnDestroy(key: String) {
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, key) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) ScrollMemory.clearKey(key)
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
 }
 
 @Composable
-internal fun rememberPersistentScrollState(key: String): ScrollState {
-    val state = rememberScrollState(ScrollMemory.scroll(key))
-    LaunchedEffect(key, state) {
-        // 等内容高度就绪后再开始保存，避免初始 maxValue=0 时把已保存位置写成 0
-        snapshotFlow { state.maxValue }.first { it > 0 }
-        snapshotFlow { state.value }.collect { ScrollMemory.saveScroll(key, it) }
+internal fun rememberPersistentScrollState(key: String, ready: Boolean = true): ScrollState {
+    ClearMemoryOnDestroy(key)
+    val state = rememberScrollState(0)
+    var restored by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key, ready, state) {
+        if (!ready || restored) return@LaunchedEffect
+        val target = ScrollMemory.scroll(key)
+        if (target > 0) {
+            // 异步内容高度没就绪前不写回 0：等高度足够（最多等 800ms），再恢复保存位置。
+            withTimeoutOrNull(800L) {
+                snapshotFlow { state.maxValue }.first { it >= target }
+            }
+            if (state.maxValue > 0) state.scrollTo(target.coerceIn(0, state.maxValue))
+        }
+        restored = true
+    }
+    LaunchedEffect(key, ready, state) {
+        if (!ready) return@LaunchedEffect
+        snapshotFlow { if (restored && state.maxValue > 0) state.value else null }
+            .collect { v -> if (v != null) ScrollMemory.saveScroll(key, v) }
     }
     return state
 }
 
 @Composable
 internal fun rememberPersistentLazyListState(key: String, ready: Boolean = true): LazyListState {
-    val saved = remember(key) { ScrollMemory.list(key) }
+    ClearMemoryOnDestroy(key)
     val state = rememberLazyListState(0, 0)
     var restored by remember(key) { mutableStateOf(false) }
-    // 等异步数据就绪、列表项真正出现后再恢复，避免目标项不存在时被夹到顶部后误写 0
+    // 等异步数据就绪、目标项真正出现后再恢复，避免目标项不存在时被夹到顶部后误写 0
     LaunchedEffect(key, ready, state) {
-        if (ready && !restored) {
-            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > 0 }
-            delay(32)
-            val target = ScrollMemory.list(key)
-            if (target != null && (target.first > 0 || target.second > 0)) {
-                val last = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                state.scrollToItem(target.first.coerceIn(0, last), target.second.coerceAtLeast(0))
+        if (!ready || restored) return@LaunchedEffect
+        val target = ScrollMemory.list(key)
+        if (target != null && (target.first > 0 || target.second > 0)) {
+            withTimeoutOrNull(800L) {
+                snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > target.first }
             }
-            restored = true
+            val count = state.layoutInfo.totalItemsCount
+            if (count > 0) {
+                val idx = target.first.coerceIn(0, count - 1)
+                state.scrollToItem(idx, if (idx == target.first) target.second.coerceAtLeast(0) else 0)
+            }
         }
+        restored = true
     }
     LaunchedEffect(key, ready, state) {
+        if (!ready) return@LaunchedEffect
         snapshotFlow {
-            if (ready && restored && state.layoutInfo.totalItemsCount > 0) {
+            if (restored && state.layoutInfo.totalItemsCount > 0) {
                 state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset
             } else null
         }.collect { pos ->

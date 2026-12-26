@@ -33,7 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
@@ -867,6 +867,44 @@ fun AppDetailScreen(
                         }
                     }
                 }
+                }
+                Spacer(Modifier.height(12.dp))
+                SectionTitle("系统管理")
+                val sysCtx = LocalContext.current
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        val actions = listOf(
+                            Triple("权限", "打开系统应用权限页", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS),
+                            Triple("通知", "打开系统通知设置页", android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS),
+                            Triple("存储", "打开系统应用信息页查看存储", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS),
+                            Triple("电池优化", "打开系统电池优化列表", android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                            Triple("安装信息", "打开系统应用信息页", android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS),
+                        )
+                        actions.forEachIndexed { i, (title, desc, action) ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    val intent = android.content.Intent(action).apply {
+                                        if (action == android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+                                            data = android.net.Uri.parse("package:$pkg")
+                                        }
+                                        if (action == android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS) {
+                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, pkg)
+                                        }
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { sysCtx.startActivity(intent) }
+                                }.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                                    Text(desc, fontSize = 11.sp, color = TextFaint)
+                                }
+                                Text("打开 ›", fontSize = 12.sp, color = TextSub)
+                            }
+                            if (i != actions.lastIndex) Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(Line))
+                        }
+                    }
                 }
                 Spacer(Modifier.height(24.dp))
             }

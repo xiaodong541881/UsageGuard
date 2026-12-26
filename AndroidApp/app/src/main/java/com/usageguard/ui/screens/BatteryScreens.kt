@@ -36,7 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
+import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -445,7 +445,7 @@ private fun DailyDrainCard(
                 !todayHasData -> if (prev != null) "今天暂无数据 · 昨天全天 ${prev}%" else "今天暂无数据 · 昨天也无记录"
                 delta == null -> "较昨日全天 暂无足够历史数据"
                 delta == 0 -> "较昨日全天 持平"
-                else -> "较昨日全天 ${if (delta > 0) "+" else ""}$delta 个百分点"
+                else -> "较昨日全天 ${if (delta > 0) "+" else ""}$delta%"
             }
             Text(deltaText, style = tnum(MaterialTheme.typography.labelMedium), color = TextSub)
             avg?.let {

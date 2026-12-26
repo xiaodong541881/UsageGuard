@@ -40,7 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.usageguard.ui.common.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -178,9 +178,19 @@ fun CategoryStatsScreen(
     monitor: MonitorManager? = null,
 ) {
     val advanced = rememberAdvancedMode(monitor)
+    val scope = rememberCoroutineScope()
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var includeSystem by rememberSaveable { mutableStateOf(false) }
-    val result by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced) {
+    var localTick by remember { mutableStateOf(0) }
+    var autoRunning by remember { mutableStateOf(false) }
+    var autoDone by remember { mutableStateOf(0) }
+    var autoTotal by remember { mutableStateOf(0) }
+    var autoSummary by remember { mutableStateOf("") }
+    var autoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    LaunchedEffect(Unit) {
+        autoSummary = runCatching { repo.lastOnlineClassifySummary() }.getOrDefault("")
+    }
+    val result by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced, localTick) {
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryStatsScreen.1")).padding(horizontal = 16.dp)) {
@@ -209,6 +219,62 @@ fun CategoryStatsScreen(
                 if (!advanced) {
                     Spacer(Modifier.height(6.dp))
                     Text("当前为基础模式：展示前台时长、占比、启动次数与使用天数；开启高级采集后可查看后台、流量、电量与通知次数。", fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        // 一键自动联网分类：仅处理未分类用户应用，不动已有分类
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    if (autoRunning) {
+                        autoJob?.cancel(); autoJob = null
+                    } else if (autoJob?.isActive != true) {
+                        autoRunning = true
+                        autoDone = 0
+                        autoTotal = 0
+                        autoSummary = "正在联网分类…"
+                        autoJob = scope.launch {
+                            var lastDone = 0
+                            var lastTotal = 0
+                            try {
+                                val r = repo.classifyUncategorizedOnline { done, total, label ->
+                                    autoDone = done
+                                    autoTotal = total
+                                    lastDone = done
+                                    lastTotal = total
+                                    if (total > 0) autoSummary = "正在联网分类 $done/$total：$label"
+                                }
+                                autoSummary = "共 ${r.total} 个未分类应用：自动归类 ${r.autoClassified} 个，待确认建议 ${r.suggested} 个，未识别 ${r.failed} 个" +
+                                    if (r.canceled) "（已停止）" else ""
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                autoSummary = "已停止：已处理 $lastDone/$lastTotal 个未分类应用，已有归类结果已保留"
+                            } catch (t: Throwable) {
+                                autoSummary = "联网分类未完成：${t.message ?: "未知错误"}"
+                            } finally {
+                                autoRunning = false
+                                autoJob = null
+                                localTick++
+                            }
+                        }
+                    }
+                }.padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (autoRunning) "正在联网分类 ${autoDone}/${autoTotal.coerceAtLeast(1)}…（点击停止）" else "一键自动联网分类",
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Primary,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        if (autoSummary.isNotEmpty()) autoSummary else "自动识别未分类应用，仅查询应用宝 / 酷安公开页面，不修改已有分类",
+                        fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp,
+                    )
+                }
+                if (!autoRunning) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("开始 ›", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Primary)
                 }
             }
         }
@@ -273,10 +339,11 @@ fun CategoryDetailScreen(
     val advanced = rememberAdvancedMode(monitor)
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var includeSystem by rememberSaveable { mutableStateOf(false) }
-    val stats by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced) {
+    var detailTick by remember { mutableStateOf(0) }
+    val stats by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced, detailTick) {
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
-    val chart by produceState<CategoryChartData?>(null, categoryId, range, includeSystem, refreshKey) {
+    val chart by produceState<CategoryChartData?>(null, categoryId, range, includeSystem, refreshKey, detailTick) {
         value = runCatching { repo.categoryChart(categoryId, range, includeSystem, Instant.now()) }.getOrNull()
     }
     val cat = stats?.stats?.firstOrNull { it.category.id == categoryId }?.category
@@ -383,6 +450,10 @@ fun CategoryDetailScreen(
                             categoryTotal = st?.totalMs ?: 0L,
                             advanced = advanced,
                             onClick = { onOpenApp(app.pkg) },
+                            repo = repo,
+                            showSuggestion = categoryId == CategoryIds.UNCLASSIFIED,
+                            onSuggestionChanged = { detailTick++ },
+                            refreshKey = detailTick,
                         )
                         if (idx != apps.lastIndex) InsetDivider()
                     }
@@ -487,7 +558,20 @@ private fun CategoryAppRow(
     categoryTotal: Long,
     advanced: Boolean,
     onClick: () -> Unit,
+    repo: UsageRepository? = null,
+    showSuggestion: Boolean = false,
+    onSuggestionChanged: () -> Unit = {},
+    refreshKey: Int = 0,
 ) {
+    val scope = rememberCoroutineScope()
+    val suggestion by produceState<Pair<Int, String>?>(null, app.pkg, showSuggestion, refreshKey) {
+        value = if (showSuggestion && repo != null) runCatching { repo.onlineCategorySuggestion(app.pkg) }.getOrNull() else null
+    }
+    val sugCat by produceState<AppCategory?>(null, suggestion?.first) {
+        val cid = suggestion?.first
+        value = if (cid != null && repo != null) runCatching { repo.appCategories().firstOrNull { it.id == cid } }.getOrNull() else null
+    }
+    Column {
     Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         AppIcon(app.pkg, app.label, 42.dp)
         Spacer(Modifier.width(10.dp))
@@ -520,6 +604,33 @@ private fun CategoryAppRow(
             Text(String.format("%.1f%%", p), fontSize = 10.sp, color = TextFaint)
         }
     }
+    val sg = suggestion
+    if (showSuggestion && sg != null && repo != null) {
+        val cid = sg.first
+        val src = sg.second
+        Row(
+            Modifier.fillMaxWidth().padding(start = 66.dp, end = 12.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "建议：${sugCat?.let { AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "#$cid"}（$src）",
+                fontSize = 11.sp, color = Primary, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = {
+                scope.launch {
+                    repo.assignAppCategory(app.pkg, cid)
+                    onSuggestionChanged()
+                }
+            }) { Text("确认", fontSize = 12.sp, color = Primary) }
+            TextButton(onClick = {
+                scope.launch {
+                    repo.ignoreOnlineCategorySuggestion(app.pkg)
+                    onSuggestionChanged()
+                }
+            }) { Text("忽略", fontSize = 12.sp, color = TextSub) }
+        }
+    }
+    }
 }
 
 // ==================== 分类管理页 ====================
@@ -546,7 +657,7 @@ fun CategoryManageScreen(
     var deleteTarget by remember { mutableStateOf<AppCategory?>(null) }
     var reclassifyCount by remember { mutableStateOf<Int?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryManageScreen.1")).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }

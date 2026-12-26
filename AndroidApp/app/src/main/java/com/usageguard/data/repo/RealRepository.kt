@@ -708,6 +708,8 @@ class RealUsageRepository(
         val usm = appContext.getSystemService(Context.NETWORK_STATS_SERVICE) as? NetworkStatsManager
             ?: return@withContext TrafficSummary(emptyList(), unavailableReason = "当前系统不支持 NetworkStatsManager")
         val byUid = HashMap<Int, LongArray>() // [rx, tx]
+        var wifiRx = 0L; var wifiTx = 0L; var mobileRx = 0L; var mobileTx = 0L
+        val trendRx = HashMap<Long, Long>(); val trendTx = HashMap<Long, Long>()
         var okCount = 0
         val types = listOf(
             ConnectivityManager.TYPE_WIFI,
@@ -725,6 +727,13 @@ class RealUsageRepository(
                         val arr = byUid.getOrPut(bucket.uid) { LongArray(2) }
                         arr[0] += bucket.rxBytes
                         arr[1] += bucket.txBytes
+                        if (type == ConnectivityManager.TYPE_WIFI) { wifiRx += bucket.rxBytes; wifiTx += bucket.txBytes }
+                        if (type == ConnectivityManager.TYPE_MOBILE) { mobileRx += bucket.rxBytes; mobileTx += bucket.txBytes }
+                        val bts = bucket.startTimeStamp
+                        if (bts > 0L) {
+                            trendRx.merge(bts, bucket.rxBytes, Long::plus)
+                            trendTx.merge(bts, bucket.txBytes, Long::plus)
+                        }
                     }
                 } finally {
                     stats.close()
@@ -785,11 +794,46 @@ class RealUsageRepository(
             if (failMsgs.isNotEmpty()) append("；部分类型不可用：${failMsgs.distinct().joinToString("、")}")
             append("；连接地址数来自本地已采集的联网记录（去重 IP:端口）")
         }
+        // 趋势桶：按时间范围聚合（今天按小时、本周/本月按天、总共按周）
+        val trend = if (trendRx.isEmpty()) emptyList() else {
+            val z = ZoneId.systemDefault()
+            fun bucketKey(ts: Long): Long {
+                val d = Instant.ofEpochMilli(ts).atZone(z)
+                return when (range) {
+                    Range.TODAY -> d.truncatedTo(java.time.temporal.ChronoUnit.HOURS).toInstant().toEpochMilli()
+                    Range.WEEK, Range.MONTH -> d.toLocalDate().atStartOfDay(z).toInstant().toEpochMilli()
+                    Range.ALL -> d.toLocalDate().with(java.time.DayOfWeek.MONDAY).atStartOfDay(z).toInstant().toEpochMilli()
+                }
+            }
+            val agg = HashMap<Long, LongArray>()
+            for ((ts, v) in trendRx) {
+                val k = bucketKey(ts)
+                agg.getOrPut(k) { LongArray(2) }[0] += v
+            }
+            for ((ts, v) in trendTx) {
+                val k = bucketKey(ts)
+                agg.getOrPut(k) { LongArray(2) }[1] += v
+            }
+            agg.toSortedMap().map { (k, v) ->
+                val d = Instant.ofEpochMilli(k).atZone(z)
+                val label = when (range) {
+                    Range.TODAY -> "%02d时".format(d.hour)
+                    Range.WEEK, Range.MONTH -> "%d/%d".format(d.monthValue, d.dayOfMonth)
+                    Range.ALL -> "%d/%d".format(d.monthValue, d.dayOfMonth)
+                }
+                TrafficTrendPoint(label, v[0], v[1])
+            }
+        }
         TrafficSummary(
             rows = list,
             totalRxBytes = list.sumOf { it.rxBytes },
             totalTxBytes = list.sumOf { it.txBytes },
             sourceNote = note,
+            wifiRxBytes = wifiRx,
+            wifiTxBytes = wifiTx,
+            mobileRxBytes = mobileRx,
+            mobileTxBytes = mobileTx,
+            trend = trend,
         )
     }
 
@@ -2417,67 +2461,130 @@ class RealUsageRepository(
     }
 
     override suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = withContext(Dispatchers.IO) {
+        // 1) 本地高置信优先：系统 ApplicationInfo.category 与应用内置包名/名称规则，不联网
+        com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(pkg)?.let {
+            return@withContext it to "本地规则识别"
+        }
+        runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrNull()?.let { cat ->
+            com.usageguard.data.category.AppCategoryCatalog.systemCategorySuggestion(cat)?.let {
+                return@withContext it to "系统应用类别识别"
+            }
+        }
+        // 2) 联网：只解析结构化分类字段/分类标签，逐源重试，多源交叉校验
         val sources = listOf(
             "应用宝" to "https://sj.qq.com/appdetail/$pkg",
             "酷安" to "https://www.coolapk.com/apk/$pkg",
         )
-        val keywords = listOf(
-            "社交" to com.usageguard.data.category.CategoryIds.SOCIAL,
-            "聊天" to com.usageguard.data.category.CategoryIds.SOCIAL,
-            "视频" to com.usageguard.data.category.CategoryIds.VIDEO,
-            "影视" to com.usageguard.data.category.CategoryIds.VIDEO,
-            "音乐" to com.usageguard.data.category.CategoryIds.MUSIC,
-            "音频" to com.usageguard.data.category.CategoryIds.MUSIC,
-            "游戏" to com.usageguard.data.category.CategoryIds.GAME,
-            "新闻" to com.usageguard.data.category.CategoryIds.NEWS,
-            "资讯" to com.usageguard.data.category.CategoryIds.NEWS,
-            "阅读" to com.usageguard.data.category.CategoryIds.READING,
-            "学习" to com.usageguard.data.category.CategoryIds.READING,
-            "办公" to com.usageguard.data.category.CategoryIds.WORK,
-            "效率" to com.usageguard.data.category.CategoryIds.WORK,
-            "金融" to com.usageguard.data.category.CategoryIds.FINANCE,
-            "银行" to com.usageguard.data.category.CategoryIds.FINANCE,
-            "购物" to com.usageguard.data.category.CategoryIds.SHOPPING,
-            "电商" to com.usageguard.data.category.CategoryIds.SHOPPING,
-            "生活" to com.usageguard.data.category.CategoryIds.LIFE,
-            "外卖" to com.usageguard.data.category.CategoryIds.LIFE,
-            "地图" to com.usageguard.data.category.CategoryIds.MAPS,
-            "导航" to com.usageguard.data.category.CategoryIds.MAPS,
-            "出行" to com.usageguard.data.category.CategoryIds.MAPS,
-            "旅行" to com.usageguard.data.category.CategoryIds.MAPS,
-            "健康" to com.usageguard.data.category.CategoryIds.HEALTH,
-            "运动" to com.usageguard.data.category.CategoryIds.HEALTH,
-            "摄影" to com.usageguard.data.category.CategoryIds.PHOTO,
-            "剪辑" to com.usageguard.data.category.CategoryIds.PHOTO,
-            "工具" to com.usageguard.data.category.CategoryIds.TOOLS,
-        )
-        var sawNetwork = false
+        val results = ArrayList<Pair<String, com.usageguard.data.category.OnlineCategoryClassifier.Parsed>>()
+        val errors = ArrayList<String>()
         for ((src, url) in sources) {
-            val html = runCatching {
-                val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection)
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.instanceFollowRedirects = true
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) UsageGuard/2.4")
-                try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    conn.inputStream.use { ins ->
-                        val buf = ByteArray(300_000)
-                        val n = ins.read(buf)
-                        if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
-                    }
-                } finally { conn.disconnect() }
-            }.getOrNull() ?: continue
-            sawNetwork = true
-            val cid = keywords.firstOrNull { html.contains(it.first) }?.second ?: continue
-            return@withContext cid to "ONLINE_AUTO（$src）"
+            when (val r = com.usageguard.data.category.OnlineCategoryClassifier.fetch(url)) {
+                is com.usageguard.data.category.OnlineFetch.Ok -> {
+                    val p = com.usageguard.data.category.OnlineCategoryClassifier.parsePage(r.html, pkg, label)
+                    if (p.categoryId != null) results.add(src to p) else errors.add("$src 未识别到分类")
+                }
+                is com.usageguard.data.category.OnlineFetch.Err -> errors.add("$src ${r.reason}")
+            }
         }
-        null to if (sawNetwork) "应用宝与酷安均未识别到分类，已保留未分类" else "无网络或应用商店无法访问，已保留未分类"
+        val (cid, tag) = com.usageguard.data.category.OnlineCategoryClassifier.combine(results)
+        if (cid != null && tag.startsWith("HIGH")) {
+            clearOnlineSuggestion(pkg)
+            return@withContext cid to "ONLINE_AUTO $tag"
+        }
+        if (cid != null && tag.startsWith("LOW")) {
+            saveOnlineSuggestion(pkg, cid, tag)
+            return@withContext null to "低置信建议：${catNameById(cid)}（$tag），已保留未分类，请在未分类详情确认或忽略"
+        }
+        null to if (errors.isNotEmpty()) "未识别到可靠分类（${errors.joinToString("；")}）" else "应用宝与酷安均未识别到分类，已保留未分类"
+    }
+
+    private fun autoPrefs() = appContext.getSharedPreferences("online_classify_auto", Context.MODE_PRIVATE)
+
+    private fun saveOnlineSuggestion(pkg: String, cid: Int, source: String) {
+        autoPrefs().edit().putString("s_$pkg", "$cid|$source").apply()
+    }
+
+    private fun clearOnlineSuggestion(pkg: String) {
+        autoPrefs().edit().remove("s_$pkg").apply()
+    }
+
+    private suspend fun catNameById(cid: Int): String {
+        ensureCategoriesSeeded()
+        return dao.appCategoryById(cid)?.name ?: "#$cid"
+    }
+
+    override suspend fun onlineCategorySuggestion(pkg: String): Pair<Int, String>? = withContext(Dispatchers.IO) {
+        val p = autoPrefs()
+        if (p.getBoolean("ignored_$pkg", false)) return@withContext null
+        val raw = p.getString("s_$pkg", null) ?: return@withContext null
+        val cid = raw.substringBefore('|').toIntOrNull() ?: return@withContext null
+        val src = raw.substringAfter('|', "")
+        cid to src
+    }
+
+    override suspend fun ignoreOnlineCategorySuggestion(pkg: String) = withContext(Dispatchers.IO) {
+        autoPrefs().edit().remove("s_$pkg").putBoolean("ignored_$pkg", true).apply()
+    }
+
+    override suspend fun lastOnlineClassifySummary(): String =
+        autoPrefs().getString("last_summary", "") ?: ""
+
+    override suspend fun classifyUncategorizedOnline(
+        onProgress: (done: Int, total: Int, currentLabel: String) -> Unit,
+    ): OnlineBatchResult = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        ensureAutoAssignments()
+        val assigned = dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
+        val targets = ArrayList<Pair<String, String>>()
+        for (ai in pm.getInstalledApplications(0)) {
+            if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
+            val pkg = ai.packageName
+            if (assigned[pkg] != com.usageguard.data.category.CategoryIds.UNCLASSIFIED) continue
+            targets.add(pkg to runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(pkg))
+        }
+        val total = targets.size
+        var done = 0
+        var auto = 0
+        var suggested = 0
+        var failed = 0
+        var canceled = false
+        for ((pkg, label) in targets) {
+            try {
+                kotlinx.coroutines.yield()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                canceled = true
+                break
+            }
+            onProgress(done, total, label)
+            val (cid, msg) = onlineClassifyCategory(pkg, label)
+            if (cid != null) {
+                val ok = runCatching {
+                    val now = System.currentTimeMillis()
+                    val updated = dao.upsertCategoryAssignment(
+                        com.usageguard.data.db.AppCategoryAssignment(pkg, cid, "ONLINE_AUTO", now)
+                    )
+                    true
+                }.getOrDefault(false)
+                if (ok) auto++ else failed++
+            } else if (msg.startsWith("低置信建议")) {
+                suggested++
+            } else {
+                failed++
+            }
+            done++
+            onProgress(done, total, label)
+        }
+        val result = OnlineBatchResult(total, auto, suggested, failed, canceled)
+        val summary = "共 $total 个未分类应用：自动归类 $auto 个，生成待确认建议 $suggested 个，未识别 $failed 个" +
+            if (canceled) "（已停止）" else ""
+        autoPrefs().edit().putString("last_summary", summary).apply()
+        result
     }
 
     override suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         if (dao.appCategoryById(categoryId) == null) return@withContext false
+        clearOnlineSuggestion(pkg)
         dao.upsertCategoryAssignment(
             com.usageguard.data.db.AppCategoryAssignment(pkg, categoryId, "USER", System.currentTimeMillis())
         )
@@ -2741,6 +2848,27 @@ class RealUsageRepository(
             StorageCleanupResult((before - after).coerceAtLeast(0L), after)
         }
 
+    override suspend fun appStorageRow(pkg: String): AppStorageRow? = withContext(Dispatchers.IO) {
+        runCatching {
+            val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
+            val pm = appContext.packageManager
+            val um = android.os.UserHandle.getUserHandleForUid(android.os.Process.myUid())
+            val ai = pm.getApplicationInfo(pkg, 0)
+            val st = stats?.queryStatsForPackage(ai.storageUuid, ai.packageName, um) ?: return@runCatching null
+            val last = runCatching {
+                val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+                usm?.queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_DAILY, System.currentTimeMillis() - 30L * 86_400_000L, System.currentTimeMillis())
+                    .orEmpty().firstOrNull { it.packageName == pkg }?.lastTimeUsed?.takeIf { it > 0L }
+            }.getOrNull()
+            AppStorageRow(
+                pkg = ai.packageName, label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName),
+                apkBytes = st.appBytes, dataBytes = st.dataBytes, cacheBytes = st.cacheBytes,
+                totalBytes = st.appBytes + st.dataBytes + st.cacheBytes,
+                isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0, lastUsedAt = last,
+            )
+        }.getOrNull()
+    }
+
     override suspend fun appStorageRows(): List<AppStorageRow> = withContext(Dispatchers.IO) {
         runCatching {
             val stats = appContext.getSystemService(Context.STORAGE_STATS_SERVICE) as? android.app.usage.StorageStatsManager
@@ -2805,6 +2933,45 @@ class RealUsageRepository(
         if (open?.id == id) return@withContext false
         dao.deleteStandbyRecord(id)
         true
+    }
+
+    override suspend fun standbyAppDetails(startAt: Long, endAt: Long): List<StandbyAppRow> = withContext(Dispatchers.IO) {
+        if (endAt <= startAt) return@withContext emptyList()
+        runCatching {
+            val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+                ?: return@withContext emptyList()
+            val events = usm.queryEvents(startAt, endAt) ?: return@withContext emptyList()
+            val ev = android.app.usage.UsageEvents.Event()
+            val fgStart = HashMap<String, Long>()
+            val fgTotal = HashMap<String, Long>()
+            val seen = HashSet<String>()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                val pkg = ev.packageName ?: continue
+                when (ev.eventType) {
+                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        if (seen.add(pkg)) fgStart[pkg] = ev.timeStamp
+                    }
+                    android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,
+                    android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        val s = fgStart.remove(pkg)
+                        if (s != null) fgTotal[pkg] = (fgTotal[pkg] ?: 0L) + (ev.timeStamp - s).coerceAtLeast(0L)
+                    }
+                }
+            }
+            val span = endAt - startAt
+            val rows = seen.mapNotNull { pkg ->
+                val fg = (fgTotal[pkg] ?: 0L) + (fgStart[pkg]?.let { (endAt - it).coerceAtLeast(0L) } ?: 0L)
+                val bg = (span - fg).coerceAtLeast(0L)
+                if (bg <= 0L) return@mapNotNull null
+                val label = runCatching {
+                    val ai = pm.getApplicationInfo(pkg, 0)
+                    pm.getApplicationLabel(ai).toString()
+                }.getOrDefault(pkg)
+                StandbyAppRow(pkg, label, bg, null, null)
+            }
+            rows.sortedByDescending { it.backgroundMs }
+        }.getOrDefault(emptyList())
     }
 
     companion object {

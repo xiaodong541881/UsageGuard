@@ -28,7 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import com.usageguard.ui.common.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -79,6 +79,9 @@ import com.usageguard.ui.screens.AppStorageDetailScreen
 import com.usageguard.ui.screens.OwnStorageScreen
 import com.usageguard.ui.screens.PrivacyRiskScanScreen
 import com.usageguard.ui.screens.StandbyScreen
+import com.usageguard.ui.screens.StandbyDetailScreen
+import com.usageguard.ui.screens.NotificationStatsScreen
+import com.usageguard.ui.screens.ReminderSettingsScreen
 import com.usageguard.ui.screens.BatteryDiagnosisScreen
 import com.usageguard.ui.screens.DailyReportScreen
 import com.usageguard.ui.screens.AboutScreen
@@ -144,14 +147,24 @@ class MainActivity : ComponentActivity() {
             // 主题档位由设置页写入 prefs（切换时 Activity.recreate() 使此处重新执行）
             val prefs = applicationContext.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE)
             val themeMode = prefs.getString("theme_mode", "system")
-            UsageGuardTheme(
-                darkTheme = when (themeMode) {
-                    "light" -> false
-                    "dark" -> true
-                    else -> null
-                }
+            val lang = prefs.getString("language", "system") ?: "system"
+            val english = when (lang) {
+                "en" -> true
+                "zh" -> false
+                else -> java.util.Locale.getDefault().language == "en"
+            }
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.usageguard.ui.common.LocalUiLanguage provides english
             ) {
-                UsageGuardApp()
+                UsageGuardTheme(
+                    darkTheme = when (themeMode) {
+                        "light" -> false
+                        "dark" -> true
+                        else -> null
+                    }
+                ) {
+                    UsageGuardApp()
+                }
             }
         }
     }
@@ -574,7 +587,12 @@ fun UsageGuardApp(
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     refreshKey = dataTick,
+                    onOpenDetail = { id -> navController.navigate("battery/standby/$id") { launchSingleTop = true } },
                 )
+            }
+            composable("battery/standby/{id}") { entry ->
+                val id = entry.arguments?.getString("id")?.toLongOrNull() ?: return@composable
+                StandbyDetailScreen(repo = repo, recordId = id, onBack = { navController.popBackStack() })
             }
             composable("battery/usage") {
                 BatteryUsageScreen(
@@ -712,6 +730,8 @@ fun UsageGuardApp(
                     onExclusions = { navController.navigate("exclusions") { launchSingleTop = true } },
                     onCapture = { navController.navigate("capture") { launchSingleTop = true } },
                     onNotifications = { navController.navigate("notifications") { launchSingleTop = true } },
+                    onNotificationStats = { navController.navigate("notification_stats") { launchSingleTop = true } },
+                    onReminders = { navController.navigate("reminders") { launchSingleTop = true } },
                     onData = { navController.navigate("data") { launchSingleTop = true } },
                     onWeekly = { navController.navigate("weekly") { launchSingleTop = true } },
                     onAbout = { navController.navigate("about") { launchSingleTop = true } },
@@ -733,6 +753,12 @@ fun UsageGuardApp(
             }
             composable("privacy_risk_scan") {
                 PrivacyRiskScanScreen(repo = repo, monitor = AppGraph.monitor, onBack = { navController.popBackStack() })
+            }
+            composable("notification_stats") {
+                NotificationStatsScreen(repo = repo, onBack = { navController.popBackStack() })
+            }
+            composable("reminders") {
+                ReminderSettingsScreen(onBack = { navController.popBackStack() })
             }
             composable("display") {
                 DisplayScreen(
@@ -817,7 +843,12 @@ fun UsageGuardApp(
                 arguments = listOf(navArgument("pkg") { type = NavType.StringType })
             ) { entry ->
                 val pkg = entry.arguments?.getString("pkg") ?: ""
-                AppStorageDetailScreen(pkg = pkg, repo = repo, onBack = { navController.popBackStack() })
+                AppStorageDetailScreen(
+                    pkg = pkg, repo = repo, onBack = { navController.popBackStack() },
+                    onOpenAppDetail = { target ->
+                        navController.navigate("detail/${Uri.encode(target)}") { launchSingleTop = true }
+                    },
+                )
             }
             composable("own_storage") {
                 OwnStorageScreen(repo = repo, onBack = { navController.popBackStack() })
