@@ -176,6 +176,36 @@ class ChannelFallback(
         return parsed.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * 其他用户 / 应用分身 / 工作资料下的已安装包：先读 `pm list users`，再逐个非 0 用户读取包清单，
+     * 按包名去重并带上所属 userId。无通道或没有多用户时返回空列表（不伪造数据）。
+     */
+    suspend fun otherUserSnapshots(): List<Pair<Int, AppSnapshot>> {
+        val usersOut = run("pm list users") ?: return emptyList()
+        val userIds = Regex("UserInfo\\{(\\d+):").findAll(usersOut)
+            .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+            .filter { it != 0 }
+            .distinct()
+            .toList()
+        if (userIds.isEmpty()) return emptyList()
+        val dump = run("dumpsys package packages") ?: return emptyList()
+        val out = ArrayList<Pair<Int, AppSnapshot>>()
+        for (uid in userIds) {
+            val pmList = run("pm list packages -U -i --user $uid") ?: continue
+            val pmAll = run("pm list packages -u --user $uid")
+            val launcher = run(
+                "cmd package query-activities --components --user $uid " +
+                    "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER",
+            )
+            val overlay = run("cmd overlay list --user $uid")
+            val parsed = com.usageguard.data.source.InventoryParser.inventory(
+                pmList, dump, launcher, overlay, pmAll,
+            )
+            parsed.filter { it.installed }.forEach { out.add(uid to it) }
+        }
+        return out
+    }
+
     private fun pmFallback(includeDisabled: Boolean): List<AppSnapshot> =
         pm?.installedSnapshots(includeDisabled).orEmpty()
 }

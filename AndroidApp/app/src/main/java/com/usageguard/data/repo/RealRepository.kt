@@ -530,6 +530,30 @@ class RealUsageRepository(
         }
         return out.values.sortedBy { it.label }
     }
+    override suspend fun otherUserApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
+        val currentInstalled = runCatching { systemQuery.snapshots() }
+            .getOrDefault(emptyList()).filter { it.installed }.map { it.pkg }.toSet()
+        val others = runCatching { systemQuery.otherUserSnapshots() }.getOrDefault(emptyList())
+        others.filter { it.second.pkg !in currentInstalled }
+            .distinctBy { it.second.pkg }
+            .map { (userId, s) ->
+                AppRow(
+                    pkg = s.pkg,
+                    label = labelOf(s.pkg),
+                    usageMs = 0L,
+                    launches = 0,
+                    score = 0,
+                    level = RiskLevel.NORMAL,
+                    installer = s.installer,
+                    isSystem = s.system,
+                    isDisabled = s.isDisabled,
+                    isSuspended = s.suspended,
+                    source = s.source,
+                    userId = userId,
+                )
+            }
+            .sortedBy { AppLabel.readable(it.label, it.pkg) }
+    }
     override suspend fun allApps(range: Range, now: Instant): List<AppRow> = withContext(Dispatchers.IO) {
         val nowMs = now.toEpochMilli()
         syncInstallHistory(nowMs)
@@ -1199,13 +1223,15 @@ class RealUsageRepository(
     override suspend fun appArchive(pkg: String): AppArchiveRow? = withContext(Dispatchers.IO) {
         systemQuery.appArchive(pkg)
     }
-    override suspend fun manageApp(pkg: String, action: String): Boolean {
-        val m = AppGraph.monitor ?: return false
-        val res = m.managePackage(action, pkg) ?: return false
-        val ok = runCatching { JSONObject(res).optBoolean("ok", false) }.getOrDefault(false)
-        // 停用/启用成功后让包清单缓存失效，应用页「已停用」筛选与详情状态下次查询即刷新
-        if (ok) systemQuery.invalidate()
-        return ok
+    override suspend fun manageApp(pkg: String, action: String): Boolean = manageAppDetailed(pkg, action).ok
+    override suspend fun manageAppDetailed(pkg: String, action: String): ManageResult {
+        val m = AppGraph.monitor ?: return ManageResult(false, "未开启监控服务")
+        val res = m.managePackageDetailed(action, pkg)
+        if (res.ok) {
+            // 停用/启用/卸载成功后让包清单缓存失效，应用页筛选与详情状态下次查询即刷新
+            systemQuery.invalidate()
+        }
+        return res
     }
     /** 备份根目录：外部文件 backups/（shell 身份可读，探针 reinstall 从此恢复）。 */
     private fun backupRoot(): File? = appContext.getExternalFilesDir(null)?.let { File(it, "backups") }
@@ -2221,32 +2247,36 @@ class RealUsageRepository(
         manualSamplesCache = list
         return list
     }
-    /** 规则升级一次性重算：保留用户手动分类，其余自动项（含旧的联网自动项）按新规则重新计算。 */
+    private fun autoPrefs(): android.content.SharedPreferences =
+        appContext.getSharedPreferences("online_classify_auto", Context.MODE_PRIVATE)
+
+    /** 规则升级：仅把系统组件/系统模块的自动归类改为“系统”，用户手动分类与既有其他分类保持不变。 */
     private suspend fun migrateCategoryRulesIfNeeded() {
         val p = autoPrefs()
-        if (p.getInt("category_rules_version", 1) >= 2) return
+        if (p.getInt("category_rules_version", 1) >= 3) return
         val all = dao.allCategoryAssignments()
         val now = System.currentTimeMillis()
-        val samples = manualCategorySamples()
         val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
         val updates = ArrayList<com.usageguard.data.db.AppCategoryAssignment>()
         for (a in all) {
             if (a.source == "USER") continue
-            val isSys = snaps[a.pkg]?.system ?: isSystemPackage(a.pkg)
-            val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }
-                .getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
-            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
-                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples,
-            )
-            if (cid != a.categoryId || src != a.source) {
-                updates += a.copy(categoryId = cid, source = src, updatedAt = now)
+            val src = snaps[a.pkg]?.source
+            if ((src == com.usageguard.data.source.AppSource.SYSTEM_COMPONENT ||
+                    src == com.usageguard.data.source.AppSource.SYSTEM_MODULE) &&
+                a.categoryId != com.usageguard.data.category.CategoryIds.SYSTEM
+            ) {
+                updates += a.copy(
+                    categoryId = com.usageguard.data.category.CategoryIds.SYSTEM,
+                    source = "SYSTEM_AUTO",
+                    updatedAt = now,
+                )
             }
         }
         if (updates.isNotEmpty()) dao.upsertCategoryAssignments(updates)
         p.edit()
-            .putInt("category_rules_version", 2)
+            .putInt("category_rules_version", 3)
             .remove("last_batch")
-            .putString("last_summary", "已按新的高可信分类规则重算自动归类（手动分类保持不变），可重新一键联网分类")
+            .remove("last_summary")
             .apply()
     }
     /** 补全已安装 + 历史 + 用量记录出现过的应用的自动归类（不覆盖任何已有归属）。 */
@@ -2255,7 +2285,7 @@ class RealUsageRepository(
         val existing = dao.allCategoryAssignments().associateBy { it.pkg }.toMutableMap()
         val samples = manualCategorySamples()
         val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList())
-        val installedSystems = snaps.associate { it.pkg to it.system }
+        val installedSnaps = snaps.associateBy { it.pkg }
         val known = LinkedHashSet<String>()
         known += snaps.filter { it.installed }.map { it.pkg }
         known += dao.allInstallHistory().map { it.pkg }
@@ -2265,10 +2295,11 @@ class RealUsageRepository(
         for (pkg in known) {
             if (pkg in existing) continue
             if (!AppLabel.isPackageName(pkg)) continue
-            val isSys = installedSystems[pkg] ?: isSystemPackage(pkg)
+            val snap = installedSnaps[pkg]
+            val isSys = snap?.system ?: isSystemPackage(pkg)
             val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
             val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
-                pkg, androidCat, isSys, pkgLabelForCategory(pkg), samples,
+                pkg, androidCat, isSys, pkgLabelForCategory(pkg), samples, snap?.source,
             )
             fresh += com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, now)
         }
@@ -2313,11 +2344,13 @@ class RealUsageRepository(
         // 自定义分类删除后，其下应用回到自动归类（不强制留在未分类，允许后续自动匹配）
         manualSamplesCache = null
         val samples = manualCategorySamples().filter { it.categoryId != id }
+        val snapsForDelete = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
         for (a in affected) {
-            val isSys = isSystemPackage(a.pkg)
+            val snap = snapsForDelete[a.pkg]
+            val isSys = snap?.system ?: isSystemPackage(a.pkg)
             val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
             val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
-                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples,
+                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples, snap?.source,
             )
             dao.upsertCategoryAssignment(a.copy(categoryId = if (cid == id) fallback else cid, source = src, updatedAt = now))
         }
@@ -2438,10 +2471,11 @@ class RealUsageRepository(
     override suspend fun categoryOfApp(pkg: String): Int? = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         dao.categoryAssignmentOf(pkg)?.categoryId ?: run {
-            val isSys = isSystemPackage(pkg)
+            val snap = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).firstOrNull { it.pkg == pkg }
+            val isSys = snap?.system ?: isSystemPackage(pkg)
             val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
             val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
-                pkg, androidCat, isSys, pkgLabelForCategory(pkg), manualCategorySamples(),
+                pkg, androidCat, isSys, pkgLabelForCategory(pkg), manualCategorySamples(), snap?.source,
             )
             dao.upsertCategoryAssignment(
                 com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, System.currentTimeMillis())
@@ -2479,295 +2513,38 @@ class RealUsageRepository(
         ensureAutoAssignments()
         dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
     }
-    override suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = withContext(Dispatchers.IO) {
-        // 1) 本地高置信优先：用户手动同系列学习 > 应用内置包名/名称规则 > 系统类别，不联网
-        com.usageguard.data.category.AppCategoryCatalog.learnedFromManual(pkg, label, manualCategorySamples())?.let {
-            return@withContext it to "学习手动分类"
-        }
-        com.usageguard.data.category.AppCategoryCatalog.builtinSuggestion(pkg, label)?.let {
-            return@withContext it to "本地规则识别"
-        }
-        runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrNull()?.let { cat ->
-            com.usageguard.data.category.AppCategoryCatalog.systemCategorySuggestion(cat)?.let {
-                return@withContext it to "系统应用类别识别"
-            }
-        }
-        // 2) 联网：只解析结构化分类字段/分类标签，逐源重试，多源交叉校验
-        val sources = listOf(
-            "应用宝" to "https://sj.qq.com/appdetail/$pkg",
-            "酷安" to "https://www.coolapk.com/apk/$pkg",
-        )
-        val results = ArrayList<Pair<String, com.usageguard.data.category.OnlineCategoryClassifier.Parsed>>()
-        val errors = ArrayList<String>()
-        for ((src, url) in sources) {
-            when (val r = com.usageguard.data.category.OnlineCategoryClassifier.fetch(url)) {
-                is com.usageguard.data.category.OnlineFetch.Ok -> {
-                    val p = com.usageguard.data.category.OnlineCategoryClassifier.parsePage(r.html, pkg, label)
-                    if (p.categoryId != null) results.add(src to p) else errors.add("$src 未识别到分类")
-                }
-                is com.usageguard.data.category.OnlineFetch.Err -> errors.add("$src ${r.reason}")
-            }
-        }
-        val (cid, tag) = com.usageguard.data.category.OnlineCategoryClassifier.combine(results)
-        if (cid != null && tag.startsWith("HIGH")) {
-            clearOnlineSuggestion(pkg)
-            return@withContext cid to "ONLINE_AUTO $tag"
-        }
-        if (tag.startsWith("CONFLICT")) {
-            return@withContext null to "分类来源冲突（${tag.removePrefix("CONFLICT")}），已保留未分类，请手动选择"
-        }
-        if (cid != null && tag.startsWith("LOW")) {
-            saveOnlineSuggestion(pkg, cid, tag)
-            return@withContext null to "低置信建议：${catNameById(cid)}（$tag），已保留未分类，请在未分类详情确认或忽略"
-        }
-        null to if (errors.isNotEmpty()) "未识别到可靠分类（${errors.joinToString("；")}）" else "应用宝与酷安均未识别到分类，已保留未分类"
-    }
-    private fun autoPrefs() = appContext.getSharedPreferences("online_classify_auto", Context.MODE_PRIVATE)
-    private fun saveOnlineSuggestion(pkg: String, cid: Int, source: String) {
-        autoPrefs().edit().putString("s_$pkg", "$cid|$source").apply()
-    }
-    private fun clearOnlineSuggestion(pkg: String) {
-        autoPrefs().edit().remove("s_$pkg").apply()
-    }
-    private suspend fun catNameById(cid: Int): String {
-        ensureCategoriesSeeded()
-        return dao.appCategoryById(cid)?.name ?: "#$cid"
-    }
-    override suspend fun onlineCategorySuggestion(pkg: String): Pair<Int, String>? = withContext(Dispatchers.IO) {
-        val p = autoPrefs()
-        if (p.getBoolean("ignored_$pkg", false)) return@withContext null
-        val raw = p.getString("s_$pkg", null) ?: return@withContext null
-        val cid = raw.substringBefore('|').toIntOrNull() ?: return@withContext null
-        val src = raw.substringAfter('|', "")
-        cid to src
-    }
-    override suspend fun ignoreOnlineCategorySuggestion(pkg: String) = withContext(Dispatchers.IO) {
-        autoPrefs().edit().remove("s_$pkg").putBoolean("ignored_$pkg", true).apply()
-    }
-    override suspend fun lastOnlineClassifySummary(): String =
-        autoPrefs().getString("last_summary", "") ?: ""
-    private fun onlineSourceLabel(raw: String): String {
-        val cleaned = raw.removePrefix("ONLINE_AUTO ").trim()
-        val inside = Regex("（([^）]*)）").find(cleaned)?.groupValues?.getOrNull(1)
-            ?.replace("一致", "")?.trim()
-        return when {
-            !inside.isNullOrBlank() -> inside
-            cleaned.isNotBlank() -> cleaned
-            else -> "联网识别"
-        }
-    }
-    private fun persistOnlineBatch(batch: OnlineBatch) {
-        val arr = org.json.JSONArray()
-        batch.items.forEach { it ->
-            arr.put(org.json.JSONObject().apply {
-                put("pkg", it.pkg)
-                put("label", it.label)
-                put("kind", it.kind)
-                if (it.categoryId != null) put("categoryId", it.categoryId) else put("categoryId", org.json.JSONObject.NULL)
-                put("source", it.source)
-                put("status", it.status)
-            })
-        }
-        val json = org.json.JSONObject().apply {
-            put("timestamp", batch.timestamp)
-            put("total", batch.total)
-            put("autoClassified", batch.autoClassified)
-            put("suggested", batch.suggested)
-            put("failed", batch.failed)
-            put("canceled", batch.canceled)
-            put("items", arr)
-        }.toString()
-        autoPrefs().edit().putString("last_batch", json).apply()
-    }
-    private fun parseOnlineBatch(): OnlineBatch? {
-        val json = autoPrefs().getString("last_batch", null) ?: return null
-        return runCatching {
-            val o = org.json.JSONObject(json)
-            val arr = o.optJSONArray("items") ?: org.json.JSONArray()
-            val items = ArrayList<OnlineBatchItem>()
-            for (i in 0 until arr.length()) {
-                val x = arr.optJSONObject(i) ?: continue
-                val rawCat = x.opt("categoryId")
-                val cat = if (rawCat == null || rawCat == org.json.JSONObject.NULL) null else x.optInt("categoryId", -1).takeIf { it >= 0 }
-                items.add(
-                    OnlineBatchItem(
-                        pkg = x.optString("pkg", ""),
-                        label = x.optString("label", x.optString("pkg", "")),
-                        kind = x.optString("kind", "AUTO"),
-                        categoryId = cat,
-                        source = x.optString("source", ""),
-                        status = x.optString("status", "AUTO"),
-                    )
-                )
-            }
-            OnlineBatch(
-                timestamp = o.optLong("timestamp", 0L),
-                total = o.optInt("total", 0),
-                autoClassified = o.optInt("autoClassified", 0),
-                suggested = o.optInt("suggested", 0),
-                failed = o.optInt("failed", 0),
-                canceled = o.optBoolean("canceled", false),
-                items = items,
-            )
-        }.getOrNull()
-    }
-    private fun updateOnlineBatchItem(pkg: String, transform: (OnlineBatchItem) -> OnlineBatchItem): Boolean {
-        val batch = parseOnlineBatch() ?: return false
-        var changed = false
-        val items = batch.items.map {
-            if (it.pkg == pkg) {
-                changed = true
-                transform(it)
-            } else it
-        }
-        if (!changed) return false
-        persistOnlineBatch(batch.copy(items = items))
-        return true
-    }
-    override suspend fun lastOnlineBatch(): OnlineBatch? = withContext(Dispatchers.IO) {
-        parseOnlineBatch()
-    }
-    override suspend fun confirmOnlineBatchSuggestion(pkg: String): Boolean = withContext(Dispatchers.IO) {
-        val item = parseOnlineBatch()?.items?.firstOrNull { it.pkg == pkg && it.kind == "SUGGEST" && it.status == "PENDING" }
-            ?: return@withContext false
-        val cid = item.categoryId ?: return@withContext false
-        val ok = assignAppCategory(pkg, cid)
-        if (ok) {
-            updateOnlineBatchItem(pkg) {
-                it.copy(categoryId = cid, source = "手动确认", status = "CONFIRMED")
-            }
-        }
-        ok
-    }
-    override suspend fun modifyOnlineBatchItem(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
-        val ok = assignAppCategory(pkg, categoryId)
-        if (ok) {
-            updateOnlineBatchItem(pkg) {
-                it.copy(categoryId = categoryId, source = "手动修改", status = "MODIFIED")
-            }
-        }
-        ok
-    }
-    override suspend fun ignoreOnlineBatchSuggestion(pkg: String): Boolean = withContext(Dispatchers.IO) {
-        val item = parseOnlineBatch()?.items?.firstOrNull { it.pkg == pkg && it.kind == "SUGGEST" && it.status == "PENDING" }
-            ?: return@withContext false
-        ignoreOnlineCategorySuggestion(pkg)
-        updateOnlineBatchItem(pkg) {
-            it.copy(categoryId = com.usageguard.data.category.CategoryIds.UNCLASSIFIED, source = "已忽略建议", status = "IGNORED")
-        }
-        true
-    }
-    override suspend fun classifyUncategorizedOnline(
-        onProgress: (done: Int, total: Int, currentLabel: String) -> Unit,
-    ): OnlineBatchResult = withContext(Dispatchers.IO) {
-        ensureCategoriesSeeded()
-        ensureAutoAssignments()
-        val assigned = dao.allCategoryAssignments().associate { it.pkg to it.categoryId }
-        val targets = ArrayList<Pair<String, String>>()
-        for (ai in pm.getInstalledApplications(0)) {
-            if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
-            val pkg = ai.packageName
-            if (assigned[pkg] != com.usageguard.data.category.CategoryIds.UNCLASSIFIED) continue
-            targets.add(pkg to runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(pkg))
-        }
-        val total = targets.size
-        var done = 0
-        var auto = 0
-        var suggested = 0
-        var failed = 0
-        var canceled = false
-        val batchItems = ArrayList<OnlineBatchItem>()
-        try {
-            for ((pkg, label) in targets) {
-                kotlinx.coroutines.yield()
-                onProgress(done, total, label)
-                val (cid, msg) = onlineClassifyCategory(pkg, label)
-                if (cid != null) {
-                    val ok = runCatching {
-                        val now = System.currentTimeMillis()
-                        val src = when {
-                            msg == "学习手动分类" -> "LEARNED_AUTO"
-                            msg == "本地规则识别" -> "BUILTIN_AUTO"
-                            msg == "系统应用类别识别" -> "SYSTEM_AUTO"
-                            else -> "ONLINE_AUTO"
-                        }
-                        dao.upsertCategoryAssignment(
-                            com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, now)
-                        )
-                        true
-                    }.getOrDefault(false)
-                    if (ok) {
-                        auto++
-                        batchItems.add(
-                            OnlineBatchItem(
-                                pkg = pkg,
-                                label = label,
-                                kind = "AUTO",
-                                categoryId = cid,
-                                source = onlineSourceLabel(msg),
-                                status = "AUTO",
-                            )
-                        )
-                    } else {
-                        failed++
-                    }
-                } else if (msg.startsWith("低置信建议")) {
-                    val sug = onlineCategorySuggestion(pkg)
-                    if (sug != null) {
-                        suggested++
-                        batchItems.add(
-                            OnlineBatchItem(
-                                pkg = pkg,
-                                label = label,
-                                kind = "SUGGEST",
-                                categoryId = sug.first,
-                                source = onlineSourceLabel(sug.second),
-                                status = "PENDING",
-                            )
-                        )
-                    } else {
-                        failed++
-                    }
-                } else {
-                    failed++
-                }
-                done++
-                onProgress(done, total, label)
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            canceled = true
-        }
-        val result = OnlineBatchResult(total, auto, suggested, failed, canceled)
-        val summary = "共 $total 个未分类应用：自动归类 $auto 个，生成待确认建议 $suggested 个，未识别 $failed 个" +
-            if (canceled) "（已停止）" else ""
-        // 取消协程后仍要可靠落盘最近批次，供结果页展示已处理部分
-        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            autoPrefs().edit().putString("last_summary", summary).apply()
-            if (total > 0) {
-                persistOnlineBatch(
-                    OnlineBatch(
-                        timestamp = System.currentTimeMillis(),
-                        total = total,
-                        autoClassified = auto,
-                        suggested = suggested,
-                        failed = failed,
-                        canceled = canceled,
-                        items = batchItems,
-                    )
-                )
-            }
-        }
-        result
-    }
     override suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         if (dao.appCategoryById(categoryId) == null) return@withContext false
         manualSamplesCache = null
-        clearOnlineSuggestion(pkg)
         dao.upsertCategoryAssignment(
             com.usageguard.data.db.AppCategoryAssignment(pkg, categoryId, "USER", System.currentTimeMillis())
         )
         true
+    }
+    override suspend fun autoAssignApp(pkg: String): Int? = withContext(Dispatchers.IO) {
+        ensureCategoriesSeeded()
+        val snap = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).firstOrNull { it.pkg == pkg }
+        val isSys = snap?.system ?: isSystemPackage(pkg)
+        val androidCat = runCatching { pm.getApplicationInfo(pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
+        val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
+            pkg, androidCat, isSys, pkgLabelForCategory(pkg), manualCategorySamples(), snap?.source,
+        )
+        if (cid == com.usageguard.data.category.CategoryIds.UNCLASSIFIED) return@withContext cid
+        manualSamplesCache = null
+        dao.upsertCategoryAssignment(
+            com.usageguard.data.db.AppCategoryAssignment(pkg, cid, src, System.currentTimeMillis())
+        )
+        cid
+    }
+    override suspend fun categoryIncludeSystem(): Boolean = withContext(Dispatchers.IO) {
+        appContext.getSharedPreferences("usageguard_ui_prefs", Context.MODE_PRIVATE)
+            .getBoolean("category_include_system", false)
+    }
+    override suspend fun setCategoryIncludeSystem(value: Boolean) = withContext(Dispatchers.IO) {
+        appContext.getSharedPreferences("usageguard_ui_prefs", Context.MODE_PRIVATE)
+            .edit().putBoolean("category_include_system", value).apply()
+        Unit
     }
     override suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
@@ -2779,32 +2556,14 @@ class RealUsageRepository(
         })
         pkgs.distinct().size
     }
-    override suspend fun reclassifyApps(dryRun: Boolean): Int = withContext(Dispatchers.IO) {
-        ensureCategoriesSeeded()
-        ensureAutoAssignments()
-        val assignments = dao.allCategoryAssignments()
-        val samples = manualCategorySamples()
-        val snaps = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList()).associateBy { it.pkg }
-        val now = System.currentTimeMillis()
-        val changed = ArrayList<com.usageguard.data.db.AppCategoryAssignment>()
-        for (a in assignments) {
-            if (a.source == "USER") continue
-            val isSys = snaps[a.pkg]?.system ?: isSystemPackage(a.pkg)
-            val androidCat = runCatching { pm.getApplicationInfo(a.pkg, 0).category }.getOrDefault(ApplicationInfo.CATEGORY_UNDEFINED)
-            val (cid, src) = com.usageguard.data.category.AppCategoryCatalog.autoAssign(
-                a.pkg, androidCat, isSys, pkgLabelForCategory(a.pkg), samples,
-            )
-            if (cid != a.categoryId || src != a.source) {
-                changed += a.copy(categoryId = cid, source = src, updatedAt = now)
-            }
-        }
-        if (!dryRun && changed.isNotEmpty()) dao.upsertCategoryAssignments(changed)
-        changed.size
-    }
     override suspend fun categoryManagementRows(): List<Pair<AppCategory, Int>> = withContext(Dispatchers.IO) {
         ensureCategoriesSeeded()
         ensureAutoAssignments()
-        val counts = dao.allCategoryAssignments().groupingBy { it.categoryId }.eachCount()
+        val installed = runCatching { systemQuery.snapshots() }.getOrDefault(emptyList())
+            .filter { it.installed }.map { it.pkg }.toSet()
+        val counts = dao.allCategoryAssignments()
+            .filter { it.pkg in installed }
+            .groupingBy { it.categoryId }.eachCount()
         dao.allAppCategories().map { categoryEntityToModel(it) to (counts[it.id] ?: 0) }
     }
     override suspend fun allAppsForCategoryPicker(includeSystem: Boolean): List<AppRow> {

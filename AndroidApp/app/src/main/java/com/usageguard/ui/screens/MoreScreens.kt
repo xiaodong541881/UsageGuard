@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -741,11 +742,23 @@ fun PrivacyScreen(
 fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var exclusions by remember { mutableStateOf(monitor.exclusions()) }
-    val all by produceState<List<AppRow>>(emptyList()) {
-        value = repo.allApps(Range.TODAY, Instant.now())
+    val all by produceState<List<AppRow>?>(null) {
+        value = runCatching { repo.allApps(Range.TODAY, Instant.now()) }.getOrNull()
+    }
+    val allPkgs = remember(all) { all.orEmpty().map { it.pkg }.toSet() }
+    // 只统计当前已安装且有效的白名单应用；读取时清理已卸载或残留包名，避免出现“没加过却显示 1 个”
+    val validExclusions = remember(exclusions, allPkgs) { exclusions.filter { it in allPkgs }.toSet() }
+    LaunchedEffect(all, exclusions) {
+        if (all != null) {
+            val cleaned = exclusions.filter { it in allPkgs }.toSet()
+            if (cleaned != exclusions) {
+                monitor.setExclusions(cleaned)
+                exclusions = cleaned
+            }
+        }
     }
     val filtered = remember(all, query) {
-        val sorted = all.sortedBy { AppLabel.readable(it.label, it.pkg) }
+        val sorted = all.orEmpty().sortedBy { AppLabel.readable(it.label, it.pkg) }
         if (query.isBlank()) sorted
         else sorted.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
     }
@@ -764,19 +777,28 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
         SearchField(query, { query = it }, "搜索应用名称 / 包名")
         Spacer(Modifier.height(8.dp))
         Text(
-            "共 ${filtered.size} 个应用 · 已加入白名单 ${exclusions.size} 个",
+            "共 ${filtered.size} 个应用 · 已加入白名单 ${validExclusions.size} 个",
             fontSize = 12.sp, color = TextFaint,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         Spacer(Modifier.height(10.dp))
-        if (filtered.isEmpty()) {
+        if (all == null) {
+            LoadingState("正在读取应用列表…")
+        } else if (filtered.isEmpty()) {
             EmptyState(text = "暂无匹配应用")
         } else {
-            Card(Modifier.fillMaxWidth()) {
-                LazyColumn(Modifier.fillMaxWidth(),
-    state = rememberPersistentLazyListState("MoreScreens.ExclusionsScreen.1")
-) {
-                    items(filtered, key = { it.pkg }) { app ->
+            LazyColumn(
+                state = rememberPersistentLazyListState("MoreScreens.ExclusionsScreen.1"),
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
+            ) {
+                items(filtered, key = { it.pkg }) { app ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardColor),
+                    ) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -800,17 +822,15 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
                             }
                             Spacer(Modifier.width(8.dp))
                             AppSwitch(
-                                checked = app.pkg in exclusions,
+                                checked = app.pkg in validExclusions,
                                 onCheckedChange = { on ->
-                                    val next = if (on) exclusions + app.pkg else exclusions - app.pkg
+                                    val next = if (on) validExclusions + app.pkg else validExclusions - app.pkg
                                     monitor.setExclusions(next)
                                     exclusions = next
                                 }
                             )
                         }
-                        InsetDivider()
                     }
-                    item { Spacer(Modifier.height(24.dp)) }
                 }
             }
         }

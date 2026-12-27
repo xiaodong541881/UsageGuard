@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -267,8 +268,6 @@ fun AppDetailScreen(
         value = runCatching { repo.appCategories() }.getOrDefault(emptyList())
     }
     var showCategorySheet by remember { mutableStateOf(false) }
-    var onlineBusy by remember { mutableStateOf(false) }
-    var onlineMsg by remember { mutableStateOf<String?>(null) }
     // 标签筛选区数据
     var tab by rememberSaveable { mutableStateOf("TIMELINE") }
     var bgOnly by remember { mutableStateOf(false) }
@@ -419,30 +418,6 @@ fun AppDetailScreen(
                         curCat?.let { com.usageguard.data.category.AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "未分类",
                         true,
                     ) { showCategorySheet = true }
-                    if (appCategoryId == null || appCategoryId == com.usageguard.data.category.CategoryIds.UNCLASSIFIED) {
-                        DetailFeatureRow(
-                            "联网识别分类",
-                            if (onlineBusy) "正在查询应用宝 / 酷安…" else "手动查询应用商店公开分类",
-                            !onlineBusy,
-                        ) {
-                            if (onlineBusy) return@DetailFeatureRow
-                            onlineBusy = true
-                            onlineMsg = null
-                            scope.launch {
-                                val (cid, note) = runCatching { repo.onlineClassifyCategory(pkg, pkg) }
-                                    .getOrElse { null to "无网络或应用商店无法访问，已保留未分类" }
-                                if (cid != null) {
-                                    repo.assignAppsCategory(listOf(pkg), cid)
-                                    mgmtTick++
-                                }
-                                onlineBusy = false
-                                onlineMsg = if (cid != null) "已识别并归入分类" else note
-                            }
-                        }
-                        onlineMsg?.let { msg ->
-                            Text(msg, fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-                        }
-                    }
                     DetailFeatureRow("权限管理", "一键禁用 / 恢复敏感权限", advanced, onOpenPerms)
                     DetailFeatureRow("隐私仪表盘", "应用敏感权限矩阵", advanced, onOpenPrivacy)
                     // 应用画像：只导航到 app_profile/{pkg}（数据在档案页异步读取）
@@ -1095,6 +1070,9 @@ private fun AppManageCard(
     Spacer(Modifier.height(12.dp))
     SectionTitle("应用管理")
     val running by (monitor?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(MonitorManager.UiState()) }).collectAsState()
+    val isSystemApp = profile?.preinstalled == true || profile?.source == com.usageguard.data.source.AppSource.SYSTEM_PREINSTALLED ||
+        profile?.source == com.usageguard.data.source.AppSource.SYSTEM_COMPONENT ||
+        profile?.source == com.usageguard.data.source.AppSource.SYSTEM_MODULE
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text(
@@ -1109,20 +1087,19 @@ private fun AppManageCard(
             val mgmtCtx = LocalContext.current
             val mgmtScope = rememberCoroutineScope()
             var confirmAction by remember { mutableStateOf<String?>(null) }
+            var riskChecked by remember(confirmAction) { mutableStateOf(false) }
             var managing by remember { mutableStateOf(false) }
-            val canManage = monitor != null && advanced && !managing
+            val canManage = monitor != null && advanced && !managing && profile != null
             fun doManage(action: String) {
                 if (managing) return
                 managing = true
                 mgmtScope.launch {
                     try {
-                        val ok = repo.manageApp(pkg, action)
-                        Toast.makeText(
-                            mgmtCtx,
-                            if (ok) "${manageActionLabel(action)}成功" else "${manageActionLabel(action)}失败（请检查监控通道）",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        if (ok) onChanged()
+                        val res = repo.manageAppDetailed(pkg, action)
+                        val act = manageActionLabel(action)
+                        val msg = if (res.ok) "${act}成功" else "${act}失败：${res.reason ?: "未知原因"}"
+                        Toast.makeText(mgmtCtx, msg, Toast.LENGTH_SHORT).show()
+                        if (res.ok) onChanged()
                     } finally {
                         managing = false
                     }
@@ -1144,7 +1121,9 @@ private fun AppManageCard(
                     ) { Text("启用", fontSize = 13.sp, maxLines = 1) }
                 } else {
                     OutlinedButton(
-                        onClick = { confirmAction = "disable" },
+                        onClick = {
+                            if (isSystemApp && profile?.installed != false) confirmAction = "disable" else confirmAction = "disable"
+                        },
                         enabled = canManage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 6.dp)
@@ -1167,30 +1146,66 @@ private fun AppManageCard(
                 }
             }
             confirmAction?.let { action ->
-                AlertDialog(
-                    onDismissRequest = { confirmAction = null },
-                    title = { Text("确认${manageActionLabel(action)}") },
-                    text = {
-                        Text(
-                            when {
-                                action == "uninstall" && profile?.preinstalled == true ->
-                                    "「$label」为系统应用，卸载可能影响系统功能，请谨慎执行。确定继续吗？"
-                                action == "uninstall" ->
-                                    "确定要卸载「$label」吗？请先在「备份 APK」页保存当前安装包，否则卸载后可能无法恢复。"
-                                else ->
-                                    "确定要对「$label」执行${manageActionLabel(action)}操作吗？该操作可能影响应用的使用。"
+                val systemRisk = isSystemApp && (action == "disable" || action == "uninstall")
+                if (systemRisk) {
+                    AlertDialog(
+                        onDismissRequest = { confirmAction = null },
+                        title = { Text("系统应用风险确认") },
+                        text = {
+                            Column {
+                                Text(
+                                    "警告：您正在对系统应用 / 系统组件执行${manageActionLabel(action)}操作。停用或卸载系统关键应用可能导致系统功能异常、界面崩溃、数据丢失甚至无法正常开机，相关风险需由您自行承担。",
+                                    fontSize = 14.sp, color = androidx.compose.ui.graphics.Color(0xFFD32F2F), lineHeight = 21.sp,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { riskChecked = !riskChecked },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = riskChecked, onCheckedChange = { riskChecked = it })
+                                    Text("我已了解风险", fontSize = 14.sp, color = TextMain)
+                                }
                             }
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { confirmAction = null; doManage(action) }) {
-                            Text("确定", color = Primary)
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = { confirmAction = null; doManage(action) },
+                                enabled = riskChecked,
+                            ) {
+                                Text(
+                                    "确认${manageActionLabel(action)}",
+                                    color = if (riskChecked) androidx.compose.ui.graphics.Color(0xFFD32F2F) else TextFaint,
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmAction = null }) { Text("取消") }
                         }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { confirmAction = null }) { Text("取消") }
-                    }
-                )
+                    )
+                } else {
+                    AlertDialog(
+                        onDismissRequest = { confirmAction = null },
+                        title = { Text("确认${manageActionLabel(action)}") },
+                        text = {
+                            Text(
+                                when {
+                                    action == "uninstall" ->
+                                        "确定要卸载「$label」吗？请先在「备份 APK」页保存当前安装包，否则卸载后可能无法恢复。"
+                                    else ->
+                                        "确定要对「$label」执行${manageActionLabel(action)}操作吗？该操作可能影响应用的使用。"
+                                }
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { confirmAction = null; doManage(action) }) {
+                                Text("确定", color = Primary)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmAction = null }) { Text("取消") }
+                        }
+                    )
+                }
             }
         }
     }

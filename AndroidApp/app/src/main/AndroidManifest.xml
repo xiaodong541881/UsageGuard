@@ -4,6 +4,8 @@
 
     <!-- 联网仅用于检查更新和下载新版本：不上传用户隐私，也不上传手机中任何应用的信息 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 8.0–9.0 保存赞赏码到本地相册（Android 10+ 走 MediaStore，无需此权限） -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- 下载新版本后调起系统安装确认（不静默安装） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 更新包静默下载，不额外显示系统下载通知；完成通知由应用自行发送 -->

@@ -70,7 +70,6 @@ import com.usageguard.ui.screens.CategoryStatsScreen
 import com.usageguard.ui.screens.CategoryDetailScreen
 import com.usageguard.ui.screens.CategoryManageScreen
 import com.usageguard.ui.screens.CategoryAssignScreen
-import com.usageguard.ui.screens.OnlineCategoryResultScreen
 import com.usageguard.ui.screens.DisplayScreen
 import com.usageguard.ui.screens.LanguageScreen
 import com.usageguard.ui.screens.NetworkDetailScreen
@@ -86,6 +85,8 @@ import com.usageguard.ui.screens.ReminderSettingsScreen
 import com.usageguard.ui.screens.BatteryDiagnosisScreen
 import com.usageguard.ui.screens.DailyReportScreen
 import com.usageguard.ui.screens.AboutScreen
+import com.usageguard.ui.screens.ContactAuthorScreen
+import com.usageguard.ui.screens.SupportAuthorScreen
 import com.usageguard.ui.screens.AppDetailScreen
 import com.usageguard.ui.screens.AppProfileScreen
 import com.usageguard.ui.screens.BackupAppScreen
@@ -457,15 +458,8 @@ fun UsageGuardApp(
                     onBack = { navController.popBackStack() },
                     onOpenCategory = { id -> navController.navigate("categories/$id") { launchSingleTop = true } },
                     onManage = { navController.navigate("categories/manage") { launchSingleTop = true } },
-                    onOpenOnlineResult = { navController.navigate("categories/online-result") { launchSingleTop = true } },
                     refreshKey = dataTick,
                     monitor = AppGraph.monitor,
-                )
-            }
-            composable("categories/online-result") {
-                OnlineCategoryResultScreen(
-                    repo = repo,
-                    onBack = { navController.popBackStack() },
                 )
             }
             composable("categories/manage") {
@@ -957,9 +951,17 @@ fun UsageGuardApp(
                             Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    onOpenSupport = { navController.navigate("about/support") { launchSingleTop = true } },
+                    onOpenContact = { navController.navigate("about/contact") { launchSingleTop = true } },
                     onOpenLicense = { navController.navigate("about/license") { launchSingleTop = true } },
                     onOpenThirdParty = { navController.navigate("about/third_party") { launchSingleTop = true } },
                 )
+            }
+            composable("about/support") {
+                SupportAuthorScreen(onBack = { navController.popBackStack() })
+            }
+            composable("about/contact") {
+                ContactAuthorScreen(onBack = { navController.popBackStack() })
             }
             composable("about/features") {
                 FeaturesScreen(onBack = { navController.popBackStack() })

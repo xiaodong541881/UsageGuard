@@ -1,6 +1,7 @@
 package com.usageguard.data.category
 
 import android.content.pm.ApplicationInfo
+import com.usageguard.data.source.AppSource
 
 /** 应用用途分类的固定 ID（预置 1–15，兜底「未分类」16）。 */
 object CategoryIds {
@@ -337,7 +338,12 @@ object AppCategoryCatalog {
         isSystemApp: Boolean,
         label: String? = null,
         manualSamples: List<ManualCategorySample> = emptyList(),
+        source: AppSource? = null,
     ): Pair<Int, String> {
+        // 系统组件与系统模块（APEX）默认直接归“系统”，不走名称/包名规则；用户手动分类由调用方优先拦截
+        if (source == AppSource.SYSTEM_COMPONENT || source == AppSource.SYSTEM_MODULE) {
+            return CategoryIds.SYSTEM to "SYSTEM_AUTO"
+        }
         learnedFromManual(pkg, label, manualSamples)?.let { return it to "LEARNED_AUTO" }
         builtinSuggestion(pkg, label)?.let { return it to "BUILTIN_AUTO" }
         systemCategorySuggestion(androidCategory)?.let { return it to "SYSTEM_AUTO" }

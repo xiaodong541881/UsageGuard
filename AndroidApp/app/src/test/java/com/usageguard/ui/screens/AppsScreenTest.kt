@@ -49,7 +49,8 @@ class AppsScreenTest {
     fun titleAndPackageCountRender() {
         setContent()
         compose.onNodeWithText("应用").assertIsDisplayed()
-        compose.onNodeWithText("已安装 12 · 已卸载 1").assertIsDisplayed() // 当前已安装 12；已卸载含事件历史包 1
+        compose.onNodeWithText("共 13 个包").assertIsDisplayed() // 去重后的全部包：当前用户 12 + 已卸载残留 1
+        compose.onNodeWithText("当前用户已安装 12 · 其他用户 0 · 已卸载残留 1").assertIsDisplayed()
     }
 
     @Test

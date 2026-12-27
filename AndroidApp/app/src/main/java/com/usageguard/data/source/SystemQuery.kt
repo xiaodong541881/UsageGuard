@@ -188,6 +188,11 @@ class SystemQuery(
         }
     }
 
+    /** 其他用户 / 应用分身 / 工作资料下的已安装包；无通道或基础模式返回空列表。 */
+    suspend fun otherUserSnapshots(): List<Pair<Int, AppSnapshot>> = withContext(Dispatchers.IO) {
+        fallback.otherUserSnapshots()
+    }
+
     fun invalidate() = SystemQueryCache.invalidate()
 
     /** 实时应用级停用判断（PackageManager 当前设置，与缓存扫描无关；包不存在 / 抛异常 → 不算停用）。 */

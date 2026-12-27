@@ -42,13 +42,15 @@ class AboutScreensTest {
         }
         compose.onNodeWithText("用量管家").assertIsDisplayed()
         compose.onNodeWithText(
-            "本应用联网仅用于检查更新、下载新版本，以及由您手动触发的未分类应用联网识别（仅向应用宝、酷安等公开商店页面请求该应用包名，不上传其他信息）；不会上传您的个人隐私或手机中其他应用信息，所有监控数据只保存在本机。"
+            "本应用联网仅用于检查更新、下载新版本；不会上传您的个人隐私或手机中其他应用信息，所有监控数据只保存在本机。"
         ).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("功能介绍").assertIsDisplayed()
         compose.onNodeWithText("更新日志").assertIsDisplayed()
         compose.onNodeWithText("检查更新").assertIsDisplayed()
         compose.onNodeWithText("自动检查更新").assertIsDisplayed()
         compose.onNodeWithText("项目地址").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("赞赏作者").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("联系作者").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("许可协议").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("第三方许可").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("开发者：董胖不胖").assertIsDisplayed()
@@ -56,6 +58,28 @@ class AboutScreensTest {
         compose.onAllNodesWithText("核心功能").assertCountEquals(0)
         compose.onAllNodesWithText("适用人群").assertCountEquals(0)
         compose.onAllNodesWithText("支持监控方式").assertCountEquals(0)
+    }
+
+    @Test
+    fun supportAuthorScreenRendersSwitchTitleAndSaveHint() {
+        theme { SupportAuthorScreen(onBack = {}) }
+        compose.onNodeWithText("赞赏作者").assertIsDisplayed()
+        compose.onNodeWithText("支付宝").assertIsDisplayed()
+        compose.onNodeWithText("微信").assertIsDisplayed()
+        compose.onNodeWithText("您的支持就是我最大的动力").assertIsDisplayed()
+        compose.onNodeWithText("长按图片可保存").assertIsDisplayed()
+    }
+
+    @Test
+    fun contactAuthorScreenRendersQqAndCoolapkRows() {
+        theme { ContactAuthorScreen(onBack = {}) }
+        compose.onNodeWithText("联系作者").assertIsDisplayed()
+        compose.onNodeWithText("遇到问题、有更好的建议或想交流，都可以通过下面的方式联系我。", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("点击可复制或跳转").assertIsDisplayed()
+        compose.onNodeWithText("QQ").assertIsDisplayed()
+        compose.onNodeWithText("2591669385").assertIsDisplayed()
+        compose.onNodeWithText("酷安").assertIsDisplayed()
+        compose.onNodeWithText("董胖不胖").assertIsDisplayed()
     }
 
     @Test
@@ -74,8 +98,8 @@ class AboutScreensTest {
             ChangelogListScreen(onBack = {}, onOpenVersion = { opened = it })
         }
         compose.onNodeWithText("更新日志").assertIsDisplayed()
-        compose.onAllNodesWithText("用量管家 v2.6.3 主要更新").onFirst().performClick()
-        compose.runOnIdle { assertEquals("v2.6.3", opened) }
+        compose.onAllNodesWithText("用量管家 v2.7.0 主要更新").onFirst().performClick()
+        compose.runOnIdle { assertEquals("v2.7.0", opened) }
     }
 
     @Test

@@ -2,7 +2,6 @@ package com.usageguard.ui.screens
 
 import androidx.compose.material3.Text
 
-import com.usageguard.data.repo.OnlineBatch
 import com.usageguard.ui.common.appTextFieldColors
 import com.usageguard.ui.common.AppSwitch
 import androidx.compose.runtime.DisposableEffect
@@ -12,11 +11,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -38,15 +39,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -67,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.usageguard.data.category.AppCategoryCatalog
 import com.usageguard.data.category.CategoryIds
 import com.usageguard.data.repo.AppCategory
@@ -175,35 +174,29 @@ fun CategoryStatsScreen(
     onBack: () -> Unit,
     onOpenCategory: (Int) -> Unit,
     onManage: () -> Unit,
-    onOpenOnlineResult: () -> Unit = {},
     refreshKey: Long = 0L,
     monitor: MonitorManager? = null,
 ) {
     val advanced = rememberAdvancedMode(monitor)
     val scope = rememberCoroutineScope()
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
-    var includeSystem by rememberSaveable { mutableStateOf(false) }
+    var includeSystem by remember { mutableStateOf(false) }
+    var includeLoaded by remember { mutableStateOf(false) }
     var localTick by remember { mutableStateOf(0) }
-    var autoRunning by remember { mutableStateOf(false) }
-    var autoDone by remember { mutableStateOf(0) }
-    var autoTotal by remember { mutableStateOf(0) }
-    var autoSummary by remember { mutableStateOf("") }
-    var lastBatch by remember { mutableStateOf<OnlineBatch?>(null) }
-    var autoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var resumeTick by remember { mutableStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+            if (event == Lifecycle.Event.ON_RESUME) localTick++
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    LaunchedEffect(Unit, resumeTick, refreshKey) {
-        autoSummary = runCatching { repo.lastOnlineClassifySummary() }.getOrDefault("")
-        lastBatch = runCatching { repo.lastOnlineBatch() }.getOrNull()
+    LaunchedEffect(Unit) {
+        includeSystem = runCatching { repo.categoryIncludeSystem() }.getOrDefault(false)
+        includeLoaded = true
     }
-    val result by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced, localTick) {
+    val result by produceState<CategoryStatsResult?>(null, range, includeSystem, includeLoaded, refreshKey, advanced, localTick) {
+        if (!includeLoaded) return@produceState
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryStatsScreen.1", ready = result != null)).padding(horizontal = 16.dp)) {
@@ -227,102 +220,14 @@ fun CategoryStatsScreen(
                         Text("包含系统应用", fontSize = 14.sp, color = TextMain)
                         Text(if (includeSystem) "系统应用计入总时长与分类排行" else "系统应用已从总时长与排行中剔除", fontSize = 11.sp, color = TextFaint)
                     }
-                    AppSwitch(checked = includeSystem, onCheckedChange = { includeSystem = it })
+                    AppSwitch(checked = includeSystem, onCheckedChange = { checked ->
+                        includeSystem = checked
+                        scope.launch { runCatching { repo.setCategoryIncludeSystem(checked) } }
+                    })
                 }
                 if (!advanced) {
                     Spacer(Modifier.height(6.dp))
                     Text("当前为基础模式：展示前台时长、占比、启动次数与使用天数；开启高级采集后可查看后台、流量、电量与通知次数。", fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        // 一键自动联网分类：仅处理未分类用户应用，不动已有分类
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    if (autoRunning) {
-                        autoJob?.cancel(); autoJob = null
-                    } else if (autoJob?.isActive != true) {
-                        autoRunning = true
-                        autoDone = 0
-                        autoTotal = 0
-                        autoSummary = "正在联网分类…"
-                        val startedAt = System.currentTimeMillis()
-                        autoJob = scope.launch {
-                            var lastDone = 0
-                            var lastTotal = 0
-                            var openResult = false
-                            try {
-                                val r = repo.classifyUncategorizedOnline { done, total, label ->
-                                    autoDone = done
-                                    autoTotal = total
-                                    lastDone = done
-                                    lastTotal = total
-                                    if (total > 0) autoSummary = "正在联网分类 $done/$total：$label"
-                                }
-                                if (r.total > 0) {
-                                    autoSummary = "共 ${r.total} 个未分类应用：自动归类 ${r.autoClassified} 个，待确认建议 ${r.suggested} 个，未识别 ${r.failed} 个" +
-                                        if (r.canceled) "（已停止）" else ""
-                                    openResult = true
-                                } else {
-                                    autoSummary = "当前没有未分类应用，无需联网分类"
-                                }
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                val latest = runCatching { repo.lastOnlineBatch() }.getOrNull()
-                                if (latest != null && latest.total > 0 && latest.timestamp >= startedAt) {
-                                    autoSummary = "共 ${latest.total} 个未分类应用：自动归类 ${latest.autoClassified} 个，待确认建议 ${latest.suggested} 个，未识别 ${latest.failed} 个（已停止）"
-                                    openResult = true
-                                } else {
-                                    autoSummary = "已停止：已处理 $lastDone/$lastTotal 个未分类应用，已有归类结果已保留"
-                                }
-                            } catch (t: Throwable) {
-                                autoSummary = "联网分类未完成：${t.message ?: "未知错误"}"
-                            } finally {
-                                autoRunning = false
-                                autoJob = null
-                                localTick++
-                                if (openResult) onOpenOnlineResult()
-                            }
-                        }
-                    }
-                }.padding(horizontal = 16.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (autoRunning) "正在联网分类 ${autoDone}/${autoTotal.coerceAtLeast(1)}…（点击停止）" else "一键自动联网分类",
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Primary,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        if (autoSummary.isNotEmpty()) autoSummary else "自动识别未分类应用，仅查询应用宝 / 酷安公开页面，不修改已有分类",
-                        fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp,
-                    )
-                }
-                if (!autoRunning) {
-                    Spacer(Modifier.width(8.dp))
-                    Text("开始 ›", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Primary)
-                }
-            }
-            val batch = lastBatch
-            if (batch != null) {
-                InsetDivider()
-                Row(
-                    Modifier.fillMaxWidth().clickable(enabled = !autoRunning) { onOpenOnlineResult() }
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("最近一次分类结果", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = TextMain)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "共 ${batch.total} 个：自动归类 ${batch.autoClassified} · 待确认建议 ${batch.suggested} · 未识别 ${batch.failed}" +
-                                if (batch.canceled) "（中途停止）" else "",
-                            fontSize = 11.sp, color = TextSub, lineHeight = 16.sp,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text("查看结果 ›", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Primary)
                 }
             }
         }
@@ -383,12 +288,19 @@ fun CategoryDetailScreen(
 ) {
     val advanced = rememberAdvancedMode(monitor)
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
-    var includeSystem by rememberSaveable { mutableStateOf(false) }
+    var includeSystem by remember { mutableStateOf(false) }
+    var includeLoaded by remember { mutableStateOf(false) }
     var detailTick by remember { mutableStateOf(0) }
-    val stats by produceState<CategoryStatsResult?>(null, range, includeSystem, refreshKey, advanced, detailTick) {
+    LaunchedEffect(Unit) {
+        includeSystem = runCatching { repo.categoryIncludeSystem() }.getOrDefault(false)
+        includeLoaded = true
+    }
+    val stats by produceState<CategoryStatsResult?>(null, range, includeSystem, includeLoaded, refreshKey, advanced, detailTick) {
+        if (!includeLoaded) return@produceState
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
-    val chart by produceState<CategoryChartData?>(null, categoryId, range, includeSystem, refreshKey, detailTick) {
+    val chart by produceState<CategoryChartData?>(null, categoryId, range, includeSystem, includeLoaded, refreshKey, detailTick) {
+        if (!includeLoaded) return@produceState
         value = runCatching { repo.categoryChart(categoryId, range, includeSystem, Instant.now()) }.getOrNull()
     }
     val cat = stats?.stats?.firstOrNull { it.category.id == categoryId }?.category
@@ -495,10 +407,6 @@ fun CategoryDetailScreen(
                             categoryTotal = st?.totalMs ?: 0L,
                             advanced = advanced,
                             onClick = { onOpenApp(app.pkg) },
-                            repo = repo,
-                            showSuggestion = categoryId == CategoryIds.UNCLASSIFIED,
-                            onSuggestionChanged = { detailTick++ },
-                            refreshKey = detailTick,
                         )
                         if (idx != apps.lastIndex) InsetDivider()
                     }
@@ -601,20 +509,7 @@ private fun CategoryAppRow(
     categoryTotal: Long,
     advanced: Boolean,
     onClick: () -> Unit,
-    repo: UsageRepository? = null,
-    showSuggestion: Boolean = false,
-    onSuggestionChanged: () -> Unit = {},
-    refreshKey: Int = 0,
 ) {
-    val scope = rememberCoroutineScope()
-    val suggestion by produceState<Pair<Int, String>?>(null, app.pkg, showSuggestion, refreshKey) {
-        value = if (showSuggestion && repo != null) runCatching { repo.onlineCategorySuggestion(app.pkg) }.getOrNull() else null
-    }
-    val sugCat by produceState<AppCategory?>(null, suggestion?.first) {
-        val cid = suggestion?.first
-        value = if (cid != null && repo != null) runCatching { repo.appCategories().firstOrNull { it.id == cid } }.getOrNull() else null
-    }
-    Column {
     Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         AppIcon(app.pkg, app.label, 42.dp)
         Spacer(Modifier.width(10.dp))
@@ -647,33 +542,6 @@ private fun CategoryAppRow(
             Text(String.format("%.1f%%", p), fontSize = 10.sp, color = TextFaint)
         }
     }
-    val sg = suggestion
-    if (showSuggestion && sg != null && repo != null) {
-        val cid = sg.first
-        val src = sg.second
-        Row(
-            Modifier.fillMaxWidth().padding(start = 66.dp, end = 12.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "建议：${sugCat?.let { AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "#$cid"}（$src）",
-                fontSize = 11.sp, color = Primary, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
-            TextButton(onClick = {
-                scope.launch {
-                    repo.assignAppCategory(app.pkg, cid)
-                    onSuggestionChanged()
-                }
-            }) { Text("确认", fontSize = 12.sp, color = Primary) }
-            TextButton(onClick = {
-                scope.launch {
-                    repo.ignoreOnlineCategorySuggestion(app.pkg)
-                    onSuggestionChanged()
-                }
-            }) { Text("忽略", fontSize = 12.sp, color = TextSub) }
-        }
-    }
-    }
 }
 // ==================== 分类管理页 ====================
 @Composable
@@ -686,6 +554,14 @@ fun CategoryManageScreen(
 ) {
     val scope = rememberCoroutineScope()
     var tick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) tick++
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     val cats by produceState<List<AppCategory>>(emptyList(), tick, refreshKey) { value = repo.appCategories() }
     val counts by produceState<Map<Int, Int>>(emptyMap(), tick, refreshKey) {
         value = repo.categoryManagementRows().associate { it.first.id to it.second }
@@ -696,7 +572,6 @@ fun CategoryManageScreen(
     var showCreate by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<AppCategory?>(null) }
     var deleteTarget by remember { mutableStateOf<AppCategory?>(null) }
-    var reclassifyCount by remember { mutableStateOf<Int?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("CategoryScreens.CategoryManageScreen.1", ready = cats.isNotEmpty())).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
@@ -730,24 +605,6 @@ fun CategoryManageScreen(
                     }
                     if (idx != cats.lastIndex) InsetDivider()
                 }
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
-            Column(Modifier.padding(14.dp)) {
-                Text("重新按建议归类", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
-                Spacer(Modifier.height(4.dp))
-                Text("只处理未分类与自动归类的应用，不会改动你手动归类的应用；执行前会先显示受影响数量。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val n = repo.reclassifyApps(dryRun = true)
-                            reclassifyCount = n
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("检查可重新归类的应用", fontSize = 14.sp) }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -787,28 +644,173 @@ fun CategoryManageScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
         )
     }
-    reclassifyCount?.let { n ->
-        AlertDialog(
-            onDismissRequest = { reclassifyCount = null },
-            title = { Text("重新按建议归类？") },
-            text = {
-                Text(if (n == 0) "当前没有需要重新归类的应用（未分类与自动归类应用都已符合建议）。" else "预计调整 $n 个应用的分类（仅处理未分类与自动归类项，手动归类保持不变）。")
-            },
-            confirmButton = {
-                if (n > 0) {
-                    TextButton(onClick = {
-                        reclassifyCount = null
-                        scope.launch {
-                            val changed = repo.reclassifyApps(dryRun = false)
-                            android.widget.Toast.makeText(context, "已重新归类 $changed 个应用", android.widget.Toast.LENGTH_SHORT).show()
-                            tick++
+}
+// ==================== 分类应用管理（开关即时生效） ====================
+@Composable
+fun CategoryAssignScreen(
+    categoryId: Int,
+    repo: UsageRepository,
+    onBack: () -> Unit,
+    refreshKey: Long = 0L,
+) {
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    val allApps by produceState<List<com.usageguard.data.repo.AppRow>?>(null, tick, refreshKey) {
+        value = runCatching { repo.allApps(Range.ALL) }.getOrNull()
+        ColdStartHintState.categoryAssignFirstLoadDone = true
+    }
+    var assignMap by remember { mutableStateOf<Map<String, Int>?>(null) }
+    LaunchedEffect(tick, refreshKey) {
+        assignMap = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
+    }
+    val cats by produceState<List<AppCategory>>(emptyList(), tick) { value = repo.appCategories() }
+    val category = cats.firstOrNull { it.id == categoryId }
+    var query by remember { mutableStateOf("") }
+    // 进入页面时记录一次当前归属用于排序，之后切换开关不立刻重排，退出重进再排序
+    var sortBaseline by remember(categoryId) { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(assignMap) {
+        val map = assignMap
+        if (sortBaseline == null && map != null) {
+            sortBaseline = map.filterValues { it == categoryId }.keys
+        }
+    }
+    var busy by remember { mutableStateOf(setOf<String>()) }
+    var pickPkg by remember { mutableStateOf<String?>(null) }
+    val baseline = sortBaseline.orEmpty()
+    val filtered = remember(allApps, query, baseline) {
+        allApps.orEmpty()
+            .filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
+            .sortedWith(compareByDescending<com.usageguard.data.repo.AppRow> { it.pkg in baseline }.thenBy { it.label })
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
+            Column(Modifier.weight(1f)) {
+                Text("管理应用", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextMain)
+                Text(
+                    category?.let { AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "",
+                    fontSize = 12.sp, color = TextFaint,
+                )
+            }
+        }
+        SearchField(
+            value = query, onValueChange = { query = it },
+            placeholder = "搜索应用名或包名",
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("共 ${filtered.size} 个应用", fontSize = 12.sp, color = TextFaint, modifier = Modifier.weight(1f))
+        }
+        val list = allApps
+        if (list == null) {
+            if (!ColdStartHintState.categoryAssignFirstLoadDone) LoadingState("正在读取应用列表…", Modifier.weight(1f))
+            else Box(Modifier.weight(1f))
+        } else if (filtered.isEmpty()) {
+            EmptyState("没有匹配的应用", Modifier.weight(1f))
+        } else {
+            LazyColumn(
+                state = rememberPersistentLazyListState("CategoryScreens.CategoryAssign.$categoryId", ready = list.isNotEmpty()),
+                modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+            ) {
+                items(filtered, key = { it.pkg }) { app ->
+                    val curCat = assignMap?.get(app.pkg)
+                    val checked = curCat == categoryId
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Card),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AppIcon(app.pkg, app.label, 38.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(app.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    (cats.firstOrNull { it.id == curCat }?.let { AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "未分类") + " · " + fmtDuration(app.usageMs),
+                                    fontSize = 11.sp, color = TextFaint, maxLines = 1,
+                                )
+                            }
+                            AppSwitch(
+                                checked = checked,
+                                onCheckedChange = { wantOn ->
+                                    val pkg = app.pkg
+                                    if (pkg in busy) return@AppSwitch
+                                    busy = busy + pkg
+                                    scope.launch {
+                                        try {
+                                            if (wantOn) {
+                                                val ok = repo.assignAppCategory(pkg, categoryId)
+                                                if (ok) assignMap = assignMap.orEmpty() + (pkg to categoryId)
+                                                else android.widget.Toast.makeText(context, "保存失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else if (categoryId != CategoryIds.UNCLASSIFIED) {
+                                                val ok = repo.assignAppCategory(pkg, CategoryIds.UNCLASSIFIED)
+                                                if (ok) assignMap = assignMap.orEmpty() + (pkg to CategoryIds.UNCLASSIFIED)
+                                                else android.widget.Toast.makeText(context, "保存失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                // 未分类页关闭开关：先走本地自动分类，匹配不到再让用户选择
+                                                val autoId = runCatching { repo.autoAssignApp(pkg) }.getOrNull()
+                                                if (autoId != null && autoId != CategoryIds.UNCLASSIFIED) {
+                                                    assignMap = assignMap.orEmpty() + (pkg to autoId)
+                                                } else if (autoId == null) {
+                                                    android.widget.Toast.makeText(context, "自动分类失败，请手动选择分类", android.widget.Toast.LENGTH_SHORT).show()
+                                                    pickPkg = pkg
+                                                } else {
+                                                    pickPkg = pkg
+                                                }
+                                            }
+                                        } finally {
+                                            busy = busy - pkg
+                                        }
+                                    }
+                                },
+                            )
                         }
-                    }) { Text("执行归类", color = Primary) }
-                } else {
-                    TextButton(onClick = { reclassifyCount = null }) { Text("知道了") }
+                    }
+                }
+            }
+        }
+    }
+    val target = pickPkg
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { pickPkg = null },
+            title = { Text("选择分类") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    cats.filter { it.id != CategoryIds.UNCLASSIFIED }.forEach { c ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                                pickPkg = null
+                                if (target !in busy) {
+                                    busy = busy + target
+                                    scope.launch {
+                                        try {
+                                            val ok = repo.assignAppCategory(target, c.id)
+                                            if (ok) assignMap = assignMap.orEmpty() + (target to c.id)
+                                            else android.widget.Toast.makeText(context, "保存失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                                        } finally {
+                                            busy = busy - target
+                                        }
+                                    }
+                                }
+                            }.padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(catColor(c.color)))
+                            Spacer(Modifier.width(10.dp))
+                            Text(AppCategoryCatalog.displayName(c.id, c.name, false), fontSize = 15.sp, color = TextMain)
+                        }
+                    }
                 }
             },
-            dismissButton = { if (n > 0) TextButton(onClick = { reclassifyCount = null }) { Text("取消") } },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickPkg = null }) { Text("取消") } },
         )
     }
 }
@@ -849,139 +851,51 @@ private fun CategoryEditDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
-// ==================== 分类应用管理（搜索/多选/全选） ====================
+// ==================== 底部选择器：固定高度半弹窗（仅内部列表滚动，不随上滑放大） ====================
 @Composable
-fun CategoryAssignScreen(
-    categoryId: Int,
-    repo: UsageRepository,
-    onBack: () -> Unit,
-    refreshKey: Long = 0L,
+private fun FixedBottomSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var tick by remember { mutableStateOf(0) }
-    val allApps by produceState<List<com.usageguard.data.repo.AppRow>?>(null, tick, refreshKey) {
-        value = runCatching { repo.allApps(Range.ALL) }.getOrNull()
-        ColdStartHintState.categoryAssignFirstLoadDone = true
-    }
-    var assignMap by remember { mutableStateOf<Map<String, Int>?>(null) }
-    LaunchedEffect(tick, refreshKey) {
-        assignMap = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
-    }
-    val cats by produceState<List<AppCategory>>(emptyList(), tick) { value = repo.appCategories() }
-    val category = cats.firstOrNull { it.id == categoryId }
-    var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var initialized by remember { mutableStateOf(false) }
-    val initialAssigned = remember(assignMap) { assignMap.orEmpty().filterValues { it == categoryId }.keys }
-    LaunchedEffect(assignMap) {
-        if (!initialized) {
-            assignMap?.let {
-                selected = it.filterValues { v -> v == categoryId }.keys
-                initialized = true
-            }
-        }
-    }
-    val filtered = remember(allApps, query, initialAssigned, assignMap) {
-        allApps.orEmpty()
-            .filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }
-            .sortedWith(compareByDescending<com.usageguard.data.repo.AppRow> { it.pkg in initialAssigned }.thenBy { it.label })
-    }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
-            Column(Modifier.weight(1f)) {
-                Text("管理应用", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                Text(
-                    category?.let { AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "",
-                    fontSize = 12.sp, color = TextFaint,
-                )
-            }
-        }
-        SearchField(
-            value = query, onValueChange = { query = it },
-            placeholder = "搜索应用名或包名",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        )
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("共 ${filtered.size} 个应用 · 已选 ${selected.size} 个", fontSize = 12.sp, color = TextFaint, modifier = Modifier.weight(1f))
-            TextButton(onClick = {
-                selected = if (filtered.isNotEmpty() && filtered.all { it.pkg in selected }) emptySet() else filtered.map { it.pkg }.toSet()
-            }) {
-                Text(if (filtered.isNotEmpty() && filtered.all { it.pkg in selected }) "取消全选" else "全选当前结果", fontSize = 12.sp, color = Primary)
-            }
-        }
-        val list = allApps
-        if (list == null) {
-            if (!ColdStartHintState.categoryAssignFirstLoadDone) LoadingState("正在读取应用列表…", Modifier.weight(1f))
-            else Box(Modifier.weight(1f))
-        } else if (filtered.isEmpty()) {
-            EmptyState("没有匹配的应用", Modifier.weight(1f))
-        } else {
-            LazyColumn(
-                state = rememberPersistentLazyListState("CategoryScreens.CategoryAssign.$categoryId", ready = list.isNotEmpty()),
-                modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+            )
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.68f)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(Card)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .navigationBarsPadding()
             ) {
-                items(filtered, key = { it.pkg }) { app ->
-                    val checked = app.pkg in selected
-                    val curCat = assignMap?.get(app.pkg)
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            selected = if (checked) selected - app.pkg else selected + app.pkg
-                        }.padding(vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AppIcon(app.pkg, app.label, 38.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(app.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                (cats.firstOrNull { it.id == curCat }?.let { AppCategoryCatalog.displayName(it.id, it.name, false) } ?: "未分类") + " · " + fmtDuration(app.usageMs),
-                                fontSize = 11.sp, color = TextFaint, maxLines = 1,
-                            )
-                        }
-                        AppSwitch(
-                            checked = checked,
-                            onCheckedChange = { c -> selected = if (c) selected + app.pkg else selected - app.pkg },
-                        )
-                    }
+                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Line))
                 }
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                content()
             }
-        }
-        Row(Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = {
-                    val pkgs = selected.toList()
-                    if (pkgs.isEmpty()) return@OutlinedButton
-                    assignMap = assignMap.orEmpty() + pkgs.associateWith { CategoryIds.UNCLASSIFIED }
-                    selected = emptySet()
-                    scope.launch {
-                        repo.assignAppsCategory(pkgs, CategoryIds.UNCLASSIFIED)
-                        android.widget.Toast.makeText(context, "已移出分类（${pkgs.size} 个）", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                },
-                enabled = selected.isNotEmpty(),
-                modifier = Modifier.weight(1f),
-            ) { Text("移出分类", fontSize = 14.sp) }
-            Button(
-                onClick = {
-                    val pkgs = selected.toList()
-                    if (pkgs.isEmpty()) return@Button
-                    assignMap = assignMap.orEmpty() + pkgs.associateWith { categoryId }
-                    selected = emptySet()
-                    scope.launch {
-                        repo.assignAppsCategory(pkgs, categoryId)
-                        android.widget.Toast.makeText(context, "已归入分类（${pkgs.size} 个）", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                },
-                enabled = selected.isNotEmpty(),
-                modifier = Modifier.weight(1f),
-            ) { Text("归入此分类", fontSize = 14.sp) }
         }
     }
 }
-// ==================== 底部选择器：应用页筛选 / 应用详情归类 ====================
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryFilterSheet(
     categories: List<AppCategory>,
@@ -991,43 +905,39 @@ fun CategoryFilterSheet(
     onManage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Card) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text("选择分类", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onSelect(null) }.padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("全部", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("${counts.values.sum()}", fontSize = 12.sp, color = TextFaint)
-                        if (selectedId == null) { Spacer(Modifier.width(8.dp)); Text("✓", color = Primary) }
-                    }
+    FixedBottomSheet(title = "选择分类", onDismiss = onDismiss) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onSelect(null) }.padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("全部", fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+                    Text("${counts.values.sum()}", fontSize = 12.sp, color = TextFaint)
+                    if (selectedId == null) { Spacer(Modifier.width(8.dp)); Text("✓", color = Primary) }
                 }
-                items(categories, key = { it.id }) { c ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onSelect(c.id) }.padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(catColor(c.color)))
-                        Spacer(Modifier.width(10.dp))
-                        Text(AppCategoryCatalog.displayName(c.id, c.name, false), fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        Text("${counts[c.id] ?: 0}", fontSize = 12.sp, color = TextFaint)
-                        if (selectedId == c.id) { Spacer(Modifier.width(8.dp)); Text("✓", color = Primary) }
-                    }
+            }
+            items(categories, key = { it.id }) { c ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onSelect(c.id) }.padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(catColor(c.color)))
+                    Spacer(Modifier.width(10.dp))
+                    Text(AppCategoryCatalog.displayName(c.id, c.name, false), fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+                    Text("${counts[c.id] ?: 0}", fontSize = 12.sp, color = TextFaint)
+                    if (selectedId == c.id) { Spacer(Modifier.width(8.dp)); Text("✓", color = Primary) }
                 }
-                item {
-                    InsetDivider()
-                    TextButton(onClick = { onDismiss(); onManage() }, modifier = Modifier.fillMaxWidth()) {
-                        Text("管理分类", fontSize = 14.sp, color = Primary)
-                    }
+            }
+            item {
+                InsetDivider()
+                TextButton(onClick = { onDismiss(); onManage() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("管理分类", fontSize = 14.sp, color = Primary)
                 }
             }
         }
     }
 }
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppCategoryAssignSheet(
     pkg: String,
@@ -1040,31 +950,28 @@ fun AppCategoryAssignSheet(
     var cats by remember { mutableStateOf<List<AppCategory>>(emptyList()) }
     var showCreate by remember { mutableStateOf(false) }
     LaunchedEffect(pkg) { cats = repo.appCategories() }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Card) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
-            Text("应用分类", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 500.dp)) {
-                items(cats, key = { it.id }) { c ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            scope.launch {
-                                repo.assignAppCategory(pkg, c.id)
-                                onChanged(); onDismiss()
-                            }
-                        }.padding(horizontal = 20.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(catColor(c.color)))
-                        Spacer(Modifier.width(10.dp))
-                        Text(AppCategoryCatalog.displayName(c.id, c.name, false), fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
-                        if (currentId == c.id) Text("✓", color = Primary)
-                    }
+    FixedBottomSheet(title = "应用分类", onDismiss = onDismiss) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            items(cats, key = { it.id }) { c ->
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        scope.launch {
+                            repo.assignAppCategory(pkg, c.id)
+                            onChanged(); onDismiss()
+                        }
+                    }.padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(catColor(c.color)))
+                    Spacer(Modifier.width(10.dp))
+                    Text(AppCategoryCatalog.displayName(c.id, c.name, false), fontSize = 15.sp, color = TextMain, modifier = Modifier.weight(1f))
+                    if (currentId == c.id) Text("✓", color = Primary)
                 }
-                item {
-                    InsetDivider()
-                    TextButton(onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("＋ 新建分类…", fontSize = 14.sp, color = Primary)
-                    }
+            }
+            item {
+                InsetDivider()
+                TextButton(onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text("＋ 新建分类…", fontSize = 14.sp, color = Primary)
                 }
             }
         }

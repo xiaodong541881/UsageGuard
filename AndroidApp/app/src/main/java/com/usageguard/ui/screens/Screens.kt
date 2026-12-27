@@ -862,6 +862,14 @@ fun AppsScreen(
     val allPkgs = remember(all) { all.map { it.pkg } }
     val uninstalled = overviewState?.second ?: emptyList()
     val uninstalledLoaded = overviewState != null
+    val otherState by produceState<List<AppRow>?>(null, range, refreshKey, tick) {
+        value = runCatching { repo.otherUserApps(range, Instant.now()) }.getOrNull()
+    }
+    val otherUsers = otherState ?: emptyList()
+    val otherLoaded = otherState != null
+    val totalPkgCount = remember(all, uninstalled, otherUsers) {
+        (all.map { it.pkg } + uninstalled.map { it.pkg } + otherUsers.map { it.pkg }).toSet().size
+    }
     // v2.3.0 应用分类：分类列表、归属映射与筛选
     var categoryFilterId by rememberSaveable { mutableStateOf<Int?>(null) }
     var categorySheet by remember { mutableStateOf(false) }
@@ -871,8 +879,9 @@ fun AppsScreen(
     val categoryMap by produceState<Map<String, Int>>(emptyMap(), tick, refreshKey) {
         value = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
     }
-    val categoryCounts = remember(categoryMap, all, uninstalled) {
-        val known = (all.map { it.pkg } + uninstalled.map { it.pkg }).toSet()
+    val categoryCounts = remember(categoryMap, all) {
+        // 分类数量只按当前已安装应用统计，排除已卸载/历史残留，保证各分类之和 = 当前已安装总数
+        val known = all.map { it.pkg }.toSet()
         categoryMap.filterKeys { it in known }.values.groupingBy { it }.eachCount()
     }
     // 「已停用」筛选依据：实时 PackageManager 应用级停用集合（不依赖快照缓存的旧 enabled 字段）
@@ -884,10 +893,14 @@ fun AppsScreen(
         value = withContext(Dispatchers.IO) { repo.disabledAppPkgs(allPkgs) }
     }
     // 来源统计只按「当前状态 Tab + 搜索条件」后的列表计算，不受来源筛选影响，五格之和 == 共 N 个应用
-    val baseRows = remember(all, uninstalled, disabledPkgs, status, query, categoryFilterId, categoryMap) {
-        var rows = if (status == "UNINSTALLED") uninstalled else all
+    val baseRows = remember(all, uninstalled, otherUsers, disabledPkgs, status, query, categoryFilterId, categoryMap) {
+        var rows = when (status) {
+            "UNINSTALLED" -> uninstalled
+            "OTHER" -> otherUsers
+            else -> all
+        }
         if (status == "DISABLED") rows = rows.filter { it.pkg in disabledPkgs }
-        if (categoryFilterId != null) rows = rows.filter { categoryMap[it.pkg] == categoryFilterId }
+        if (categoryFilterId != null && status != "OTHER") rows = rows.filter { categoryMap[it.pkg] == categoryFilterId }
         if (query.isNotBlank()) {
             rows = rows.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
         }
@@ -918,30 +931,31 @@ fun AppsScreen(
             Spacer(Modifier.weight(1f))
             Text(
                 when {
-                    !allLoaded -> if (!ColdStartHintState.appsFirstLoadDone) "正在读取应用列表…" else ""
-                    refreshing && !ColdStartHintState.appsFirstLoadDone ->
-                        "已安装 ${all.size} · 已卸载 ${uninstalled.size} · 刷新中…"
-                    else -> "已安装 ${all.size} · 已卸载 ${uninstalled.size}"
+                    !allLoaded || !otherLoaded -> if (!ColdStartHintState.appsFirstLoadDone) "正在读取应用列表…" else ""
+                    refreshing && !ColdStartHintState.appsFirstLoadDone -> "共 ${totalPkgCount} 个包 · 刷新中…"
+                    else -> "共 ${totalPkgCount} 个包"
                 },
                 fontSize = 13.sp, color = TextSub
             )
         }
         Spacer(Modifier.height(8.dp))
-        // 4. 状态切换：全宽三等分蓝白分段条（全部 / 已停用 / 已卸载）
+        // 4. 状态切换：全宽四等分蓝白分段条（全部 / 已停用 / 已卸载 / 其他用户）
         AppSegmentedControl(
-            labels = listOf("全部", "已停用", "已卸载"),
+            labels = listOf("全部", "已停用", "已卸载", "其他用户"),
             selectedIndex = when (status) {
                 "DISABLED" -> 1
                 "UNINSTALLED" -> 2
+                "OTHER" -> 3
                 else -> 0
             },
-            onSelect = { idx -> status = listOf("ALL", "DISABLED", "UNINSTALLED")[idx] }
+            onSelect = { idx -> status = listOf("ALL", "DISABLED", "UNINSTALLED", "OTHER")[idx] }
         )
         Spacer(Modifier.height(3.dp))
         Text(
             when (status) {
                 "DISABLED" -> "已停用按系统当前状态统计"
                 "UNINSTALLED" -> "已卸载含系统保留数据、安装历史与本地事件记录"
+                "OTHER" -> if (advanced) "其他用户、应用分身或工作资料下的应用（图标/名称取不到时显示包名，使用时长不可得）" else "基础模式下无法读取其他用户 / 分身应用（需高级采集）"
                 else -> "来源按系统安装信息归类"
             },
             fontSize = 10.sp, color = TextFaint
@@ -978,6 +992,14 @@ fun AppsScreen(
                     }
                 }
             }
+        }
+        if (allLoaded && otherLoaded) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "当前用户已安装 ${all.size} · 其他用户 ${otherUsers.size} · 已卸载残留 ${uninstalled.size}",
+                fontSize = 11.sp, color = TextFaint,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
         Spacer(Modifier.height(8.dp))
         // 8. 列表控制行：左「共 N 个应用」，右排序下拉入口（选中项蓝色高亮 + 对勾；点外部/返回键关闭）
@@ -1048,8 +1070,8 @@ fun AppsScreen(
         Spacer(Modifier.height(12.dp))
         // 9. 所有应用放在一个白色大圆角容器内，按来源分组；组与组、行与行之间用细分割线。
         //    搜索/筛选无结果时不渲染空容器，显示统一空态文案
-        if (!allLoaded) {
-            LoadingState("正在读取已安装与已卸载应用…", modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
+        if (!allLoaded || !otherLoaded) {
+            LoadingState("正在读取已安装、其他用户与已卸载应用…", modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
         } else if (state.isEmpty()) {
             EmptyState("暂无匹配应用", modifier = Modifier.fillMaxWidth())
         } else {
@@ -1161,6 +1183,10 @@ private fun AppListRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (a.userId != 0) {
+                    Text("用户 ${a.userId}", fontSize = 11.sp, color = TextSub, maxLines = 1)
+                    Text(" · ", fontSize = 11.sp, color = TextFaint)
+                }
                 if (categoryLabel != null && categoryColor != null) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(Color(categoryColor)))
                     Spacer(Modifier.width(4.dp))

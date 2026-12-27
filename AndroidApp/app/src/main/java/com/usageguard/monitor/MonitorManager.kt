@@ -2,6 +2,7 @@
 package com.usageguard.monitor
 
 import android.content.Context
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.usageguard.data.db.NetEvent
@@ -900,6 +901,94 @@ class MonitorManager(
             val svc = probe.service.value ?: return@withContext null
             runCatching { svc.managePackage(action, pkg, 0, keepData, false) }.getOrNull()
         }
+
+    /** 应用管理真实结果：Root 可用时直接以 root 执行并校验状态；否则走探针通道并按真实失败原因返回。 */
+    suspend fun managePackageDetailed(action: String, pkg: String, keepData: Boolean = false): com.usageguard.data.repo.ManageResult =
+        withContext(Dispatchers.IO) {
+            if (root.ready || root.wasReady) {
+                val cmd = when (action) {
+                    "disable" -> "pm disable-user --user 0 $pkg"
+                    "enable" -> "pm enable --user 0 $pkg"
+                    "suspend" -> "pm suspend --user 0 $pkg"
+                    "unsuspend" -> "pm unsuspend --user 0 $pkg"
+                    "force_stop" -> "am force-stop --user 0 $pkg"
+                    "uninstall" -> "pm uninstall --user 0 $pkg"
+                    "remove" -> "pm uninstall --user 0 $pkg"
+                    "restore" -> "cmd package install-existing --user 0 $pkg"
+                    else -> return@withContext com.usageguard.data.repo.ManageResult(false, "不支持的操作：$action")
+                }
+                val r = root.asRoot(cmd, 30_000L)
+                if (r != null) {
+                    val out = r.output.trim()
+                    val failLine = out.lineSequence().firstOrNull {
+                        it.contains("Failure", true) || it.contains("Permission Denial", true) ||
+                            it.contains("SecurityException", true) || it.contains("Exception", true) ||
+                            it.contains("not found", true) || it.contains("Unknown package", true)
+                    }
+                    if (r.exitCode == 0 && failLine == null) {
+                        if (verifyManagedState(pkg, action)) {
+                            return@withContext com.usageguard.data.repo.ManageResult(true)
+                        }
+                        return@withContext com.usageguard.data.repo.ManageResult(false, "命令已执行但状态未生效（可能被系统策略或厂商保护拦截）")
+                    }
+                    val detail = failLine ?: out.lineSequence().firstOrNull().orEmpty()
+                    val reason = when {
+                        out.contains("Permission Denial", true) || out.contains("SecurityException", true) -> "权限不足"
+                        out.contains("not found", true) || out.contains("Unknown package", true) -> "系统未找到该应用"
+                        detail.isNotBlank() -> "Root 命令失败：${detail.take(120)}"
+                        else -> "Root 命令执行失败（退出码 ${r.exitCode}）"
+                    }
+                    return@withContext com.usageguard.data.repo.ManageResult(false, reason)
+                }
+            }
+            val svc = probe.service.value
+                ?: return@withContext com.usageguard.data.repo.ManageResult(false, "未连接监控服务（请确认监控已开启）")
+            val raw = runCatching { svc.managePackage(action, pkg, 0, keepData, false) }.getOrNull()
+                ?: return@withContext com.usageguard.data.repo.ManageResult(false, "监控服务未响应")
+            val obj = runCatching { org.json.JSONObject(raw) }.getOrNull()
+                ?: return@withContext com.usageguard.data.repo.ManageResult(false, "监控服务返回无法解析")
+            val ok = obj.optBoolean("ok", false)
+            if (ok) {
+                if (action != "force_stop" && !verifyManagedState(pkg, action)) {
+                    return@withContext com.usageguard.data.repo.ManageResult(false, "操作未生效（系统未应用变更）")
+                }
+                return@withContext com.usageguard.data.repo.ManageResult(true)
+            }
+            val failure = obj.optString("failure", "")
+            val output = obj.optString("output", "").trim()
+            val reason = when (failure) {
+                "PERMISSION_DENIED" -> "权限不足"
+                "NOT_APPLIED" -> "操作未生效（系统未应用变更）"
+                "UNVERIFIED" -> "无法确认操作是否生效"
+                "POLICY_BLOCKED" -> "系统策略禁止该操作"
+                "VENDOR_BLOCKED" -> "厂商系统限制拦截了该操作"
+                "RESET_ONLY" -> "仅重置了应用，未能完成操作"
+                else -> if (output.isNotBlank()) "失败：${output.lineSequence().firstOrNull()?.take(120)}" else "操作失败"
+            }
+            com.usageguard.data.repo.ManageResult(false, reason)
+        }
+
+    /** 操作后重新校验系统真实状态，不只相信命令退出码。 */
+    private fun verifyManagedState(pkg: String, action: String): Boolean {
+        val pm = appContext.packageManager
+        return runCatching {
+            when (action) {
+                "disable" -> {
+                    val setting = pm.getApplicationEnabledSetting(pkg)
+                    setting == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                        setting == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                        runCatching { !pm.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
+                }
+                "enable" -> runCatching { pm.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
+                "uninstall", "remove" -> runCatching { pm.getApplicationInfo(pkg, 0) }.isFailure
+                "restore" -> runCatching { pm.getApplicationInfo(pkg, 0) }.isSuccess
+                "suspend" -> Build.VERSION.SDK_INT >= 29 && pm.isPackageSuspended(pkg)
+                "unsuspend" -> Build.VERSION.SDK_INT < 29 || !pm.isPackageSuspended(pkg)
+                "force_stop" -> true
+                else -> true
+            }
+        }.getOrDefault(false)
+    }
 
     /** APK 备份清单（安装身份 + base/split 大小），供备份管理。探针未连接返回 null。 */
     suspend fun packageApks(pkg: String, uid: Int): String? =

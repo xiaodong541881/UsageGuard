@@ -41,6 +41,9 @@ data class HeatmapRow(
     val label: String,
     val counts: IntArray,
 )
+/** 应用管理操作结果：失败时带真实原因（未连接 / 权限不足 / 系统策略限制 / 未生效等）。 */
+data class ManageResult(val ok: Boolean, val reason: String? = null)
+
 data class AppRow(
     val pkg: String, val label: String,
     val usageMs: Long, val launches: Int,
@@ -54,6 +57,8 @@ data class AppRow(
     val source: AppSource? = null,
     /** v1.6.0：后台权限调用次数（列表行「总次数 = 启动次数 + 后台次数」口径）。 */
     val bgCalls: Int = 0,
+    /** 其他用户 / 应用分身 / 工作资料下的包所属 userId；0 表示当前用户。 */
+    val userId: Int = 0,
 )
 data class PermissionRecordRow(
     val pkg: String, val label: String, val op: String, val permLabel: String,
@@ -480,37 +485,6 @@ data class StandbyAppRow(
     val powerMah: Long?,
     val powerPercent: Int?,
 )
-/** 批量联网分类结果：自动归类数、存为建议数、失败数、是否被取消（含总数）。 */
-data class OnlineBatchResult(
-    val total: Int,
-    val autoClassified: Int,
-    val suggested: Int,
-    val failed: Int,
-    val canceled: Boolean,
-)
-/** 最近一次自动联网分类的单项结果（持久化，供结果页长期查看与修改）。 */
-data class OnlineBatchItem(
-    val pkg: String,
-    val label: String,
-    /** AUTO=自动归类；SUGGEST=待确认建议 */
-    val kind: String,
-    /** 当前分类；待确认建议为建议分类；改回未分类时为 UNCLASSIFIED */
-    val categoryId: Int?,
-    /** 来源平台（如 应用宝+酷安）或 手动修改 */
-    val source: String,
-    /** AUTO / PENDING / CONFIRMED / MODIFIED / IGNORED */
-    val status: String,
-)
-/** 最近一次自动联网分类批次。 */
-data class OnlineBatch(
-    val timestamp: Long,
-    val total: Int,
-    val autoClassified: Int,
-    val suggested: Int,
-    val failed: Int,
-    val canceled: Boolean,
-    val items: List<OnlineBatchItem>,
-)
 /** 仓库接口（计划 §3：Repository 接口先行，UI 用 Mock 驱动）。 */
 interface UsageRepository {
     suspend fun home(range: Range, now: Instant = Instant.now()): HomeOverview
@@ -519,6 +493,8 @@ interface UsageRepository {
     suspend fun allApps(range: Range, now: Instant = Instant.now()): List<AppRow>
     /** 已卸载/保留数据的应用（系统 -u + 安装历史 + 本地事件中出现过但当前未安装）。 */
     suspend fun uninstalledApps(range: Range, now: Instant = Instant.now()): List<AppRow> = emptyList()
+    /** 其他用户 / 应用分身 / 工作资料下的已安装应用（与当前用户已安装包去重）。 */
+    suspend fun otherUserApps(range: Range, now: Instant = Instant.now()): List<AppRow> = emptyList()
     /** 实时应用级停用包集合（PackageManager 当前设置；返回入参中真正被停用的包）。 */
     suspend fun disabledAppPkgs(pkgs: List<String>): Set<String>
     suspend fun permissionRecords(range: Range, now: Instant = Instant.now()): List<PermissionRecordRow>
@@ -544,6 +520,8 @@ interface UsageRepository {
     suspend fun appArchive(pkg: String): AppArchiveRow?
     /** v1.4.0：应用管理（disable/enable/suspend/unsuspend/uninstall/remove/restore；需监控运行）。 */
     suspend fun manageApp(pkg: String, action: String): Boolean
+    /** 同 manageApp，但失败时返回真实原因（供界面按原因提示）。 */
+    suspend fun manageAppDetailed(pkg: String, action: String): ManageResult = ManageResult(manageApp(pkg, action))
     /** v1.4.0：备份应用 APK 到本地（需监控运行）。成功返回备份行。 */
     suspend fun backupApp(pkg: String): BackupRow?
     /** v1.4.0：本地备份列表（按时间倒序）。 */
@@ -653,41 +631,24 @@ interface UsageRepository {
         CategoryChartData(emptyList(), emptyList(), false)
     /** 应用当前归属分类 ID（无记录先按规则自动归类）。 */
     suspend fun categoryOfApp(pkg: String): Int? = null
-    /** 手动触发：按包名查询公开应用商店搜索页（应用宝、酷安等自动回退）识别分类；失败返回 null 与原因。 */
-    suspend fun onlineClassifyCategory(pkg: String, label: String): Pair<Int?, String> = null to "当前版本不支持联网识别分类"
-    /** 批量联网分类：只处理未分类用户应用，不改动任何已有分类；返回统计结果。 */
-    suspend fun classifyUncategorizedOnline(
-        onProgress: (done: Int, total: Int, currentLabel: String) -> Unit = { _, _, _ -> },
-    ): OnlineBatchResult = OnlineBatchResult(0, 0, 0, 0, true)
-    /** 读取某未分类应用的低置信联网分类建议（categoryId 与来源）；无建议返回 null。 */
-    suspend fun onlineCategorySuggestion(pkg: String): Pair<Int, String>? = null
-    /** 忽略某应用的建议（本地记录，不再重复展示）。 */
-    suspend fun ignoreOnlineCategorySuggestion(pkg: String) = Unit
-    /** 读取批量联网分类取消后/上次结束的摘要（用于页面重新进入提示）。 */
-    suspend fun lastOnlineClassifySummary(): String = ""
-    /** 最近一次自动联网分类批次（持久化；无则 null）。 */
-    suspend fun lastOnlineBatch(): OnlineBatch? = null
-    /** 确认结果页待确认建议：写入所选分类并标记为已确认。 */
-    suspend fun confirmOnlineBatchSuggestion(pkg: String): Boolean = false
-    /** 修改结果页某应用分类（含改回未分类）：标记为已修改，可再次修改。 */
-    suspend fun modifyOnlineBatchItem(pkg: String, categoryId: Int): Boolean = false
-    /** 忽略结果页待确认建议：本地不再提示，并在最近批次中标记已忽略。 */
-    suspend fun ignoreOnlineBatchSuggestion(pkg: String): Boolean = false
     /** 全量应用→分类 ID 映射（补全已安装/历史应用的自动归类后返回）。 */
     suspend fun categoryAssignmentMap(): Map<String, Int> = emptyMap()
     /** 某分类的全部包名（含已卸载历史应用；用于分类详情按应用过滤）。 */
     suspend fun categoryPkgs(categoryId: Int): Set<String> = emptySet()
     /** 手动归类（source=USER，永久优先）；categoryId=未分类 表示手动移出分类。 */
     suspend fun assignAppCategory(pkg: String, categoryId: Int): Boolean = false
+    /** 未分类页关闭开关时尝试本地自动分类；命中则写入自动归类并返回分类 ID，未命中返回未分类 ID 且不改动归属。 */
+    suspend fun autoAssignApp(pkg: String): Int? = null
+    /** 分类统计/详情共用的“包含系统应用”持久设置。 */
+    suspend fun categoryIncludeSystem(): Boolean = false
+    suspend fun setCategoryIncludeSystem(value: Boolean) = Unit
     /** 新装且本地自动归类未命中、当前仍未分类的包名（已归类或已卸载的不再返回）。 */
     suspend fun pendingNewInstallApps(): List<String> = emptyList()
     /** 临时收起当前全部新装应用分类提示；后续再有新未分类应用安装时会重新出现。 */
     suspend fun dismissNewInstallApps() = Unit
     /** 批量手动归类。 */
     suspend fun assignAppsCategory(pkgs: List<String>, categoryId: Int): Int = 0
-    /** 对未分类与自动归类项重新按建议/系统类别归类，返回受影响应用数（执行前可 dryRun 预估）。 */
-    suspend fun reclassifyApps(dryRun: Boolean): Int = 0
-    /** 分类管理页每个分类应用数与总时长（全部范围，含系统/已卸载）。 */
+    /** 分类管理页每个分类的应用数（只统计当前已安装应用，排除已卸载/无效残留）。 */
     suspend fun categoryManagementRows(): List<Pair<AppCategory, Int>> = emptyList()
     /** 分类下候选应用（已安装全部，用于管理应用多选）。 */
     suspend fun allAppsForCategoryPicker(includeSystem: Boolean): List<AppRow> = emptyList()

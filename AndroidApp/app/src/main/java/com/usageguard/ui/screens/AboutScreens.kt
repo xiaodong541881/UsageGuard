@@ -65,6 +65,8 @@ fun AboutScreen(
     onCheckUpdate: () -> Unit = {},
     onAutoCheckChange: (Boolean) -> Unit = {},
     onOpenProject: () -> Unit = {},
+    onOpenSupport: () -> Unit = {},
+    onOpenContact: () -> Unit = {},
     onOpenLicense: () -> Unit = {},
     onOpenThirdParty: () -> Unit = {},
 ) {
@@ -141,6 +143,10 @@ fun AboutScreen(
                 InsetDivider()
                 AboutLinkRow("项目地址", trailing = "GitHub", onClick = onOpenProject)
                 InsetDivider()
+                AboutLinkRow("赞赏作者", onClick = onOpenSupport)
+                InsetDivider()
+                AboutLinkRow("联系作者", onClick = onOpenContact)
+                InsetDivider()
                 AboutLinkRow("许可协议", trailing = "PolyForm Noncommercial 1.0.0", onClick = onOpenLicense)
                 InsetDivider()
                 AboutLinkRow("第三方许可", onClick = onOpenThirdParty)
@@ -153,7 +159,7 @@ fun AboutScreen(
                 Text("隐私承诺", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "本应用联网仅用于检查更新、下载新版本，以及由您手动触发的未分类应用联网识别（仅向应用宝、酷安等公开商店页面请求该应用包名，不上传其他信息）；不会上传您的个人隐私或手机中其他应用信息，所有监控数据只保存在本机。",
+                    "本应用联网仅用于检查更新、下载新版本；不会上传您的个人隐私或手机中其他应用信息，所有监控数据只保存在本机。",
                     fontSize = 13.sp, color = TextSub, textAlign = TextAlign.Start
                 )
             }

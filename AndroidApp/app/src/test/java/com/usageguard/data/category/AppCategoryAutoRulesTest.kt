@@ -59,4 +59,27 @@ class AppCategoryAutoRulesTest {
         assertEquals(CategoryIds.NEWS, cid)
         assertEquals("LEARNED_AUTO", src)
     }
+
+    @Test
+    fun autoAssign_systemComponentAndApexModuleAlwaysSystem() {
+        val samples = listOf(ManualCategorySample("com.example.news", "示例新闻", CategoryIds.NEWS))
+        val component = AppCategoryCatalog.autoAssign(
+            "com.android.systemui", android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED,
+            true, "示例新闻", samples, com.usageguard.data.source.AppSource.SYSTEM_COMPONENT,
+        )
+        assertEquals(CategoryIds.SYSTEM, component.first)
+        assertEquals("SYSTEM_AUTO", component.second)
+        val module = AppCategoryCatalog.autoAssign(
+            "com.android.art", android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED,
+            true, "示例新闻", samples, com.usageguard.data.source.AppSource.SYSTEM_MODULE,
+        )
+        assertEquals(CategoryIds.SYSTEM, module.first)
+        assertEquals("SYSTEM_AUTO", module.second)
+        // 系统预装应用的普通功能应用仍按功能规则归类，不强制归系统
+        val preinstalled = AppCategoryCatalog.autoAssign(
+            "com.example.browser", android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED,
+            true, "浏览器", samples, com.usageguard.data.source.AppSource.SYSTEM_PREINSTALLED,
+        )
+        assertEquals(CategoryIds.TOOLS, preinstalled.first)
+    }
 }
