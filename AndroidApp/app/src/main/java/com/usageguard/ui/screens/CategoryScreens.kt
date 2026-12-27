@@ -182,20 +182,12 @@ fun CategoryStatsScreen(
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var includeSystem by remember { mutableStateOf(false) }
     var includeLoaded by remember { mutableStateOf(false) }
-    var localTick by remember { mutableStateOf(0) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) localTick++
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
     LaunchedEffect(Unit) {
         includeSystem = runCatching { repo.categoryIncludeSystem() }.getOrDefault(false)
         includeLoaded = true
     }
-    val result by produceState<CategoryStatsResult?>(null, range, includeSystem, includeLoaded, refreshKey, advanced, localTick) {
+    // 进入页面/切范围/切换包含系统应用时加载一次；停留当前页与 ON_RESUME 不再自动重查
+    val result by produceState<CategoryStatsResult?>(null, range, includeSystem, includeLoaded, refreshKey, advanced) {
         if (!includeLoaded) return@produceState
         value = runCatching { repo.categoryStats(range, includeSystem, Instant.now()) }.getOrNull()
     }
@@ -553,15 +545,8 @@ fun CategoryManageScreen(
     refreshKey: Long = 0L,
 ) {
     val scope = rememberCoroutineScope()
+    // tick 仅用于本页新建/删除/改名后的主动刷新，不在 ON_RESUME 或定时器里自增
     var tick by remember { mutableStateOf(0) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) tick++
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
     val cats by produceState<List<AppCategory>>(emptyList(), tick, refreshKey) { value = repo.appCategories() }
     val counts by produceState<Map<Int, Int>>(emptyMap(), tick, refreshKey) {
         value = repo.categoryManagementRows().associate { it.first.id to it.second }

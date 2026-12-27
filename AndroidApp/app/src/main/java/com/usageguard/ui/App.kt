@@ -47,11 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.delay
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -93,6 +89,7 @@ import com.usageguard.ui.screens.BackupAppScreen
 import com.usageguard.ui.screens.ChangelogDetailScreen
 import com.usageguard.ui.screens.ChangelogListScreen
 import com.usageguard.ui.screens.FeaturesScreen
+import com.usageguard.ui.screens.ColdStartSync
 import com.usageguard.ui.screens.HomeScreen
 import com.usageguard.ui.screens.LicenseScreen
 import com.usageguard.ui.screens.ThirdPartyLicensesScreen
@@ -233,7 +230,13 @@ fun UsageGuardApp(
     var onboarded by rememberSaveable {
         mutableStateOf(prefs.getBoolean("onboarded", false))
     }
-    // 数据版本号：刷新后自增，触发首页与应用列表重新计算
+    // 冷启动同步开始前先关闸：首页先显示磁盘快照，同步完成后再放行唯一一次加载，避免两套重查询并发争抢
+    remember(onboarded) {
+        if (onboarded) ColdStartSync.begin()
+        Unit
+    }
+    // 页面数据只在冷启动/进入页面时加载一次：不再做应用级定时刷新。
+    // dataTick 仅表示冷启动后台刷新完成，用于让已显示的首屏数据对齐一次；之后保持不变。
     var dataTick by rememberSaveable { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val range = rangeVm.range
@@ -254,49 +257,39 @@ fun UsageGuardApp(
     // 同时用首次流程选择的方式自动开始监控
     LaunchedEffect(onboarded) {
         if (onboarded) {
+            val syncT0 = SystemClock.elapsedRealtime()
             // 启动自动刷新放到 IO 线程：解析系统 AppOps 大段数据耗时 2-3 秒，
             // 之前在 Main 线程执行会卡住启动画面（MIUIScout 实测主线程阻塞 2.5-3.4s）。
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching { AppGraph.repository.refresh() }
+                }
+            } finally {
+                // 无论同步成功或失败都放行首页加载，避免卡在加载态；首屏加载只用本地库，不依赖同步结果
+                ColdStartSync.finish()
+                android.util.Log.w("UsageGuardPerf", "cold start sync ${SystemClock.elapsedRealtime() - syncT0}ms")
+            }
+            dataTick++
+            AppGraph.monitor?.autoStartIfNeeded()
+            // 旧数据清理放到首页首屏与同步之后，不再挡住冷启动首屏
             withContext(Dispatchers.IO) {
-                AppGraph.repository.refresh()
-                // v1.3.0：数据保留策略——清理超出保留期的旧记录（设置页数据管理配置）
-                val keepDays = prefs.getInt("data_retention", 0)
-                if (keepDays > 0) {
-                    val cutoff = System.currentTimeMillis() - keepDays * 86_400_000L
-                    val date = java.time.Instant.ofEpochMilli(cutoff)
-                        .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
-                    (AppGraph.repository as? com.usageguard.data.repo.RealUsageRepository)
-                        ?.pruneOlderThan(cutoff, date)
+                runCatching {
+                    // v1.3.0：数据保留策略——清理超出保留期的旧记录（设置页数据管理配置）
+                    val keepDays = prefs.getInt("data_retention", 0)
+                    if (keepDays > 0) {
+                        val cutoff = System.currentTimeMillis() - keepDays * 86_400_000L
+                        val date = java.time.Instant.ofEpochMilli(cutoff)
+                            .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+                        (AppGraph.repository as? com.usageguard.data.repo.RealUsageRepository)
+                            ?.pruneOlderThan(cutoff, date)
+                    }
                 }
                 // 冷启动不再弹出「某应用今日已用…」的底部 Toast：使用时长已经在首页/应用页展示，
                 // 用户明确要求去掉启动打扰（保留设置页的每日超时提醒功能本身）。
             }
-            dataTick++
-            AppGraph.monitor?.autoStartIfNeeded()
         }
     }
-    // 页面常开时定时刷新：今日屏幕使用时长/小时柱状图/记录数必须随时间实时更新，
-// 不能只在冷启动时算一次。12s 一次，切后台立即停止。
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var foreground by remember { mutableStateOf(true) }
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> foreground = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> foreground = false
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(onboarded, foreground) {
-        if (!onboarded || !foreground) return@LaunchedEffect
-        while (true) {
-            delay(12_000)
-            withContext(Dispatchers.IO) { runCatching { AppGraph.repository.refresh() } }
-            dataTick++
-        }
-    }
+    // 页面常开时不再定时刷新：用户停留在当前页面时不重读数据，只有冷启动、进入页面或主动操作时才刷新。
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val mainTabs = remember {

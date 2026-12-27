@@ -1,13 +1,14 @@
 # 最新版本
 
-当前最新版本：**v2.7.0**（2026-12-27，versionCode=34；已构建验证、归档并发布到 GitHub；真机验收由用户完成）。
-APK：`releases/v2.7.0/用量管家-v2.7.0-release.apk`（10,545,573 B，SHA-256 `5F65B3FE7DACDB8A86140F6F99681A7F29E41D1D67B8741FAC46B48E5201E95A`）
-GitHub Release：https://github.com/xiaodong541881/UsageGuard/releases/tag/v2.7.0 ，资产 `UsageGuard-v2.7.0-release.apk`
+当前最新版本：**v2.7.1**（2026-12-27，versionCode=35；已构建验证、归档并发布到 GitHub；真机验收由用户完成）。
+APK：`releases/v2.7.1/用量管家-v2.7.1-release.apk`（10,540,953 B，SHA-256 `CB9C3D5028E99C12C78B08A8006BE3A02482D09BDA219EB95F0B49E5E88D939E`）
+GitHub Release：https://github.com/xiaodong541881/UsageGuard/releases/tag/v2.7.1 ，资产 `UsageGuard-v2.7.1-release.apk`
 
 ## 版本序列（按版本号从新到旧）
 
 | 版本 | 日期 | 内容摘要 |
 |---|---|---|
+| **v2.7.1** | 2026-12-27 | 全应用停留不再自动刷新（只在冷启动/进入加载一次）+ 刷新保留旧数据与滚动位置不再顶回顶部 + 首页冷启动先显示磁盘真实快照再静默更新/不再同步读电池统计与逐应用 IPC + 电池主页与权限试用倒计时轻量化（versionCode=35；APK 10,540,953 B；已发布 GitHub Release） |
 | **v2.7.0** | 2026-12-27 | 联系作者 + 赞赏作者 + 其他用户应用标签与全量包拆分 + 管理应用开关即时生效/独立卡片 + 系统组件默认归系统 + 分类数量只统计已安装 + 白名单清理与卡片样式 + 固定底部弹窗 + Root 直接应用管理/系统应用风险确认 + 移除联网自动分类（versionCode=34；APK 10,545,573 B；已发布 GitHub Release） |
 | **v2.6.3** | 2026-12-27 | 流量趋势跟随「全部 / Wi-Fi / 移动网络」切换显示对应网络类型的真实数据（versionCode=33；APK 10,052,089 B；已发布 GitHub Release） |
 | **v2.6.2** | 2026-12-27 | 自动分类更准确（手动同系列优先、新闻不被视频抢走、多源冲突不自动归类）+ 流量趋势按真实时段统计且合计一致 + 管理分类等页面返回保留滚动位置 + 通知统计返回刷新授权（versionCode=32；APK 10,050,277 B；本地归档，GitHub 待发布） |

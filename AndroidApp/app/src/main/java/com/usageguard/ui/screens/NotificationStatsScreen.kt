@@ -85,20 +85,20 @@ fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
     val context = LocalContext.current
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var authorized by remember { mutableStateOf(NotificationAccess.isAuthorized(context)) }
-    var resumeTick by remember { mutableStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                // 只复核系统通知授权状态；授权未变化时不重新统计通知数据
                 val nowAuth = NotificationAccess.isAuthorized(context)
                 if (nowAuth != authorized) authorized = nowAuth
-                resumeTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    val data by produceState<Pair<List<NotificationCountRow>, Map<String, Long>>?>(null, range, authorized, resumeTick) {
+    // 进入页面、切换范围或授权状态变化时加载一次；停留当前页不再自动刷新
+    val data by produceState<Pair<List<NotificationCountRow>, Map<String, Long>>?>(null, range, authorized) {
         if (!authorized) {
             value = emptyList<NotificationCountRow>() to emptyMap()
             return@produceState

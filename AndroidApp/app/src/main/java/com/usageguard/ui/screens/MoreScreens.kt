@@ -467,13 +467,8 @@ fun PrivacyScreen(
         grants = grs
         overviewLoading = false
     }
-    // 停留在本页时定时刷新：权限试用到期自动恢复、外部系统开关变化、今日调用次数增长都能及时反映。
-    LaunchedEffect(monitor) {
-        while (true) {
-            reload()
-            delay(15_000)
-        }
-    }
+    // 只在进入页面或本页操作后加载/刷新；停留当前页不再每 15 秒自动重查
+    LaunchedEffect(monitor) { reload() }
     val catStats = remember(records) {
         val map = categoryOpsShort.keys.associateWith { cat ->
             val rows = records.filter { behaviorCategory(it.op) == cat }

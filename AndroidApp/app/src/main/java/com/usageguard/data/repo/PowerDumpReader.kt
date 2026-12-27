@@ -30,6 +30,16 @@ object PowerDumpReader {
         val totalMah: Long? = null,
     )
 
+    @Volatile private var cachedStatsAt: Long = 0L
+    @Volatile private var cachedStats: Map<Int, UidBatteryStats> = emptyMap()
+
+    /** 最近一次成功解析到的各 UID 后台时长/WakeLock 明细；只读内存，不执行任何系统命令。 */
+    fun peekStats(maxAgeMs: Long = 300_000L): Map<Int, UidBatteryStats>? {
+        if (cachedStats.isEmpty()) return null
+        val age = System.currentTimeMillis() - cachedStatsAt
+        return if (age in 0..maxAgeMs) cachedStats else null
+    }
+
     /** 抓 raw + 明细：同一份 --charged 文本解析，不额外起 root 进程；失败返回空。 */
     suspend fun snapshot(): Snapshot = withContext(Dispatchers.IO) {
         val text = runRoot("/system/bin/dumpsys batterystats --charged", 60_000L, preferRoot = true)
@@ -46,6 +56,10 @@ object PowerDumpReader {
         if (raw.isEmpty()) {
             val head = text.lineSequence().take(6).joinToString(" | ").take(240)
             Log.w(TAG, "snapshot raw length=${text.length} but parsed 0 power items, head=$head")
+        }
+        if (stats.isNotEmpty()) {
+            cachedStats = stats
+            cachedStatsAt = System.currentTimeMillis()
         }
         Snapshot(raw, stats, parsed?.totalMah)
     }

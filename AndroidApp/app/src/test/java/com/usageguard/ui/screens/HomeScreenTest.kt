@@ -213,6 +213,46 @@ class HomeScreenTest {
         composeRule.onNodeWithText("通道：Root", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("状态：未运行", substring = true).assertIsDisplayed()
     }
+
+    @Test
+    fun `home waits for cold start sync then loads only once while staying on page`() {
+        ColdStartSync.begin()
+        val repo = CountingHomeRepo()
+        try {
+            composeRule.setContent {
+                UsageGuardTheme {
+                    HomeScreen(
+                        range = Range.TODAY,
+                        repo = repo,
+                        onOpenApp = {},
+                        onOpenApps = {},
+                        onOpenRecords = {},
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            // 冷启动同步未完成前不重复起首页重查询
+            org.junit.Assert.assertEquals(0, repo.homeCalls.get())
+            ColdStartSync.finish()
+            composeRule.waitUntil(3_000L) { repo.homeCalls.get() == 1 }
+            composeRule.onNodeWithText("6小时10分").assertExists()
+            // 停留在首页超过旧的 3 秒/8 秒刷新周期后，仍只加载一次，不跳动数据
+            composeRule.mainClock.advanceTimeBy(12_000L)
+            composeRule.waitForIdle()
+            org.junit.Assert.assertEquals(1, repo.homeCalls.get())
+            composeRule.onNodeWithText("6小时10分").assertExists()
+        } finally {
+            ColdStartSync.finish()
+        }
+    }
+}
+
+private class CountingHomeRepo : MockUsageRepository() {
+    val homeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+    override suspend fun home(range: Range, now: java.time.Instant): com.usageguard.data.repo.HomeOverview {
+        homeCalls.incrementAndGet()
+        return super.home(range, now)
+    }
 }
 
 /** 首页合并测试专用：同一应用同一秒、4 条不同地址的 TCP 事件（应合并为 1 张「TCP ×4」卡）。 */

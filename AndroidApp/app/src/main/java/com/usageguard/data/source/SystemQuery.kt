@@ -21,6 +21,8 @@ import com.usageguard.data.source.channel.ShizukuChannel
 import com.usageguard.data.source.channel.WirelessChannel
 import com.usageguard.monitor.MonitorManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -90,6 +92,7 @@ class SystemQuery(
     private val monitor: () -> MonitorManager? = { AppGraph.monitor },
 ) {
     private val pm = AndroidPmInventorySource(context)
+    private val snapMutex = Mutex()
     private val fallback = ChannelFallback(
         channels = { channels() },
         pm = pm,
@@ -173,18 +176,19 @@ class SystemQuery(
      *  只缓存 shell 通道解析出的完整包清单：PM API 回退（部分 ROM 安装来源不准）不写缓存，
      *  通道就绪后下一次查询会自动改走通道。 */
     suspend fun snapshots(): List<AppSnapshot> = withContext(Dispatchers.IO) {
-        if (SystemQueryCache.dirty) {
+        if (!SystemQueryCache.dirty) return@withContext SystemQueryCache.value.orEmpty()
+        // 冷启动时首页、应用页与后台同步可能同时触发重建；串行化并二次检查，避免并发重复扫描 shell 通道。
+        snapMutex.withLock {
+            if (!SystemQueryCache.dirty) return@withLock SystemQueryCache.value.orEmpty()
             val fromChannels = fallback.snapshotsFromChannels()
             if (fromChannels != null) {
                 val onlySelf = fromChannels.size == 1 && fromChannels.single().pkg == context.packageName
                 if (!onlySelf) {
                     SystemQueryCache.set(fromChannels)
-                    return@withContext fromChannels
+                    return@withLock fromChannels
                 }
             }
             fallback.snapshots(includeDisabled = true)
-        } else {
-            SystemQueryCache.value.orEmpty()
         }
     }
 

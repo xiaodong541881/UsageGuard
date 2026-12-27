@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.dp
 
 import com.usageguard.ui.common.appTextFieldColors
 import android.Manifest
+import android.content.Context
 import com.usageguard.ui.common.rememberPersistentLazyListState
 import com.usageguard.ui.common.rememberPersistentScrollState
 import android.content.Intent
@@ -109,6 +110,9 @@ import com.usageguard.data.repo.UsageRepository
 import com.usageguard.data.repo.behaviorCategory
 import com.usageguard.data.repo.appSourceOf
 import com.usageguard.data.source.AppSource
+import com.usageguard.data.repo.AbnormalRow
+import com.usageguard.data.repo.TopRow
+import com.usageguard.domain.AbnormalType
 import com.usageguard.domain.BatteryMath
 import com.usageguard.domain.EventGroupRow
 import com.usageguard.domain.RiskLevel
@@ -174,8 +178,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 
@@ -209,6 +218,190 @@ private object HomeSnapshotCache {
         map[snapshot.range] = snapshot
     }
 }
+/** 冷启动同步门控：App 启动后的本地库/通道同步完成前，首页先展示磁盘快照；同步完成只放行一次加载，避免两套重活互相抢占。 */
+internal object ColdStartSync {
+    private val done = MutableStateFlow(true)
+    @Volatile var running: Boolean = false
+        private set
+    fun begin() {
+        running = true
+        done.value = false
+    }
+    fun finish() {
+        running = false
+        done.value = true
+    }
+    suspend fun await() {
+        if (!done.value) done.first { it }
+    }
+}
+/** 首页磁盘快照：冷启动首帧直接显示上次真实数据，随后静默加载最新数据；仅接受 24 小时内且「今天」为同一天的缓存。 */
+private object HomeDiskCache {
+    private const val PREFS = "usageguard_home_cache"
+    private const val KEY_PREFIX = "home_"
+    private const val MAX_AGE_MS = 24L * 3600_000L
+    fun load(context: Context, range: Range): HomeSnapshot? = runCatching {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_PREFIX + range.name, null) ?: return null
+        val root = JSONObject(raw)
+        val savedAt = root.optLong("savedAt", 0L)
+        if (savedAt <= 0L) return null
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - savedAt !in 0 until MAX_AGE_MS) return null
+        if (range == Range.TODAY) {
+            val z = ZoneId.systemDefault()
+            val savedDay = Instant.ofEpochMilli(savedAt).atZone(z).toLocalDate()
+            val today = Instant.ofEpochMilli(nowMs).atZone(z).toLocalDate()
+            if (savedDay != today) return null
+        }
+        HomeSnapshot(
+            range = range,
+            home = root.optJSONObject("home")?.let(::parseHome),
+            sync = root.optJSONObject("sync")?.let(::parseSync),
+            daily = root.optJSONArray("daily")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { TrendPoint(it.optString("label"), it.optLong("ms")) }
+                }
+            } ?: emptyList(),
+            recentEvents = root.optJSONArray("recentEvents")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    EventLogRow(
+                        type = o.optString("type"), ts = o.optLong("ts"), pkg = o.optString("pkg"),
+                        label = o.optString("label"), op = o.optString("op").takeIf { it.isNotEmpty() },
+                        detail = o.optString("detail"), foreground = o.optBoolean("foreground"),
+                    )
+                }
+            } ?: emptyList(),
+            batteryState = root.optJSONObject("batteryState")?.let(::parseBatteryState),
+            batteryDays = root.optJSONArray("batteryDays")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    BatteryDayRow(
+                        dayId = o.optString("dayId"),
+                        drainPercent = o.optInt("drainPercent", -1).takeIf { it >= 0 },
+                        estimated = o.optBoolean("estimated"),
+                        snapshotCount = o.optInt("snapshotCount"),
+                        chargeTransitions = o.optInt("chargeTransitions"),
+                        firstLevel = o.optInt("firstLevel", -1).takeIf { it >= 0 },
+                        lastLevel = o.optInt("lastLevel", -1).takeIf { it >= 0 },
+                    )
+                }
+            },
+            savedAt = savedAt,
+        )
+    }.getOrNull()
+    fun save(context: Context, s: HomeSnapshot) {
+        runCatching {
+            val root = JSONObject()
+            root.put("savedAt", s.savedAt)
+            s.home?.let { h ->
+                val a = JSONArray()
+                h.top5.forEach { t ->
+                    a.put(JSONObject().put("pkg", t.pkg).put("label", t.label).put("usageMs", t.usageMs))
+                }
+                val ab = JSONArray()
+                h.recentAbnormal.forEach { r ->
+                    ab.put(
+                        JSONObject().put("pkg", r.pkg).put("label", r.label).put("permLabel", r.permLabel)
+                            .put("type", r.type.name).put("timestamp", r.timestamp)
+                    )
+                }
+                val hr = JSONArray()
+                h.hourly.forEach { hr.put(it) }
+                root.put(
+                    "home",
+                    JSONObject().put("rangeLabel", h.rangeLabel).put("totalUsageMs", h.totalUsageMs)
+                        .put("appCount", h.appCount).put("permissionCalls", h.permissionCalls)
+                        .put("backgroundCalls", h.backgroundCalls).put("riskAppCount", h.riskAppCount)
+                        .put("maxRiskScore", h.maxRiskScore).put("top5", a)
+                        .put("recentAbnormal", ab).put("hourly", hr),
+                )
+            }
+            s.sync?.let { y ->
+                root.put(
+                    "sync",
+                    JSONObject().put("lastSyncTs", y.lastSyncTs ?: -1L).put("eventCount", y.eventCount)
+                        .put("abnormalCount", y.abnormalCount).put("dbBytes", y.dbBytes),
+                )
+            }
+            root.put("daily", JSONArray().also { arr ->
+                s.daily.forEach { arr.put(JSONObject().put("label", it.label).put("ms", it.ms)) }
+            })
+            root.put("recentEvents", JSONArray().also { arr ->
+                s.recentEvents.forEach { e ->
+                    arr.put(
+                        JSONObject().put("type", e.type).put("ts", e.ts).put("pkg", e.pkg)
+                            .put("label", e.label).put("op", e.op ?: "").put("detail", e.detail)
+                            .put("foreground", e.foreground)
+                    )
+                }
+            })
+            s.batteryState?.let { b ->
+                root.put(
+                    "batteryState",
+                    JSONObject().put("level", b.level ?: -1).put("charging", b.charging)
+                        .put("plugType", b.plugType ?: -1).put("lastFullChargeAt", b.lastFullChargeAt ?: -1L)
+                        .put("capacityMah", b.capacityMah ?: -1L),
+                )
+            }
+            s.batteryDays?.let { list ->
+                root.put("batteryDays", JSONArray().also { arr ->
+                    list.forEach { d ->
+                        arr.put(
+                            JSONObject().put("dayId", d.dayId).put("drainPercent", d.drainPercent ?: -1)
+                                .put("estimated", d.estimated).put("snapshotCount", d.snapshotCount)
+                                .put("chargeTransitions", d.chargeTransitions)
+                                .put("firstLevel", d.firstLevel ?: -1).put("lastLevel", d.lastLevel ?: -1)
+                        )
+                    }
+                })
+            }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_PREFIX + s.range.name, root.toString()).apply()
+        }
+    }
+    private fun parseHome(o: JSONObject): HomeOverview {
+        val top = o.optJSONArray("top5")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val x = arr.optJSONObject(i) ?: return@mapNotNull null
+                TopRow(x.optString("pkg"), x.optString("label"), x.optLong("usageMs"))
+            }
+        } ?: emptyList()
+        val abnormal = o.optJSONArray("recentAbnormal")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val x = arr.optJSONObject(i) ?: return@mapNotNull null
+                val type = runCatching { AbnormalType.valueOf(x.optString("type")) }.getOrDefault(AbnormalType.BACKGROUND)
+                AbnormalRow(
+                    x.optString("pkg"), x.optString("label"), x.optString("permLabel"),
+                    type, x.optLong("timestamp"),
+                )
+            }
+        } ?: emptyList()
+        val hourly = IntArray(24)
+        o.optJSONArray("hourly")?.let { arr ->
+            for (i in 0 until minOf(24, arr.length())) hourly[i] = arr.optInt(i)
+        }
+        return HomeOverview(
+            rangeLabel = o.optString("rangeLabel"), totalUsageMs = o.optLong("totalUsageMs"),
+            appCount = o.optInt("appCount"), permissionCalls = o.optInt("permissionCalls"),
+            backgroundCalls = o.optInt("backgroundCalls"), riskAppCount = o.optInt("riskAppCount"),
+            maxRiskScore = o.optInt("maxRiskScore"), top5 = top, recentAbnormal = abnormal, hourly = hourly,
+        )
+    }
+    private fun parseSync(o: JSONObject): SyncInfo = SyncInfo(
+        lastSyncTs = o.optLong("lastSyncTs", -1L).takeIf { it >= 0 },
+        eventCount = o.optLong("eventCount"), abnormalCount = o.optLong("abnormalCount"),
+        dbBytes = o.optLong("dbBytes"),
+    )
+    private fun parseBatteryState(o: JSONObject): BatteryStateRow = BatteryStateRow(
+        level = o.optInt("level", -1).takeIf { it >= 0 },
+        charging = if (o.has("charging") && !o.isNull("charging")) o.optBoolean("charging") else null,
+        plugType = o.optInt("plugType", -1).takeIf { it >= 0 },
+        lastFullChargeAt = o.optLong("lastFullChargeAt", -1L).takeIf { it >= 0 },
+        capacityMah = o.optLong("capacityMah", -1L).takeIf { it >= 0 },
+    )
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -233,8 +426,12 @@ fun HomeScreen(
     val advanced = rememberAdvancedMode(monitor)
     var refreshing by remember { mutableStateOf(false) }
     val appContext = LocalContext.current
-    // 首帧直接使用上次快照（若有），不再 6 路 produceState 同时闪动
-    val initialSnapshot = remember(repo, range) { HomeSnapshotCache.get(repo, range) }
+    // 首帧直接使用上次快照（进程内缓存优先，其次磁盘快照），冷启动不先空白等待
+    val initialSnapshot = remember(repo, range) {
+        HomeSnapshotCache.get(repo, range) ?: runCatching {
+            HomeDiskCache.load(appContext.applicationContext, range)
+        }.getOrNull()?.also { HomeSnapshotCache.put(repo, it) }
+    }
     var state by remember(repo, range) { mutableStateOf(initialSnapshot?.home) }
     var sync by remember(repo, range) { mutableStateOf(initialSnapshot?.sync) }
     var daily by remember(repo, range) { mutableStateOf(initialSnapshot?.daily ?: emptyList()) }
@@ -242,121 +439,70 @@ fun HomeScreen(
     var batteryState by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryState) }
     var batteryDays by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryDays) }
     var lastLoadedAt by remember(repo, range) { mutableStateOf(initialSnapshot?.savedAt ?: 0L) }
-    var lastRefreshKey by remember(repo, range) { mutableStateOf(refreshKey) }
     val zone = remember { ZoneId.systemDefault() }
-    // 时间基准跟随每次数据刷新统一更新，避免列表 item 重组时反复取 Instant.now 导致卡片频繁刷新
+    // 时间基准跟随本次加载统一更新，避免列表 item 重组时反复取 Instant.now 导致卡片频繁刷新
     val homeNow = remember(range, refreshKey, lastLoadedAt) { Instant.now() }
-    // 前台感知自动刷新：合并为一次后台刷新后统一提交；返回首页先展示缓存，转场约 280ms 后再查
-    var foreground by remember { mutableStateOf(true) }
+    // 进入页面加载一次：先展示缓存，转场约 280ms 后再查；停留在当前页不再定时刷新。
     var pendingInstallPkgs by remember { mutableStateOf<List<String>>(emptyList()) }
     val homeScope = rememberCoroutineScope()
-    LaunchedEffect(foreground, repo) {
-        // 新装待分类提示独立于整页刷新轮询（只读本地 prefs），新装识别写入后 2 秒内即可更新首页顶部提示条
-        while (foreground) {
-            pendingInstallPkgs = runCatching { repo.pendingNewInstallApps() }.getOrDefault(emptyList())
-            kotlinx.coroutines.delay(2000)
-        }
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            foreground = when (event) {
-                Lifecycle.Event.ON_RESUME -> true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> false
-                else -> foreground
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    LaunchedEffect(repo) {
+        // 新装待分类提示只在进入首页时读取一次本地 prefs，不在停留期间轮询
+        pendingInstallPkgs = runCatching { repo.pendingNewInstallApps() }.getOrDefault(emptyList())
     }
     val saveSnapshot: () -> Unit = {
-        HomeSnapshotCache.put(
-            repo,
-            HomeSnapshot(
-                range = range,
-                home = state,
-                sync = sync,
-                daily = daily,
-                recentEvents = recentEvents,
-                batteryState = batteryState,
-                batteryDays = batteryDays,
-                savedAt = System.currentTimeMillis(),
-            ),
+        val snap = HomeSnapshot(
+            range = range,
+            home = state,
+            sync = sync,
+            daily = daily,
+            recentEvents = recentEvents,
+            batteryState = batteryState,
+            batteryDays = batteryDays,
+            savedAt = System.currentTimeMillis(),
         )
+        HomeSnapshotCache.put(repo, snap)
+        runCatching { HomeDiskCache.save(appContext.applicationContext, snap) }
     }
-    // 核心数据与耗时的电池历史分开加载、分别提交：电池不再阻塞首页其余卡片
-    LaunchedEffect(range, refreshKey, foreground, repo) {
-        if (!foreground) return@LaunchedEffect
-        suspend fun loadCore() {
-            refreshing = true
-            val now = Instant.now()
-            val results = coroutineScope {
-                val h = async { runCatching { repo.home(range, now) }.getOrNull() }
-                val s = async { runCatching { repo.syncInfo() }.getOrNull() }
-                val d = async {
-                    if (range != Range.TODAY) runCatching { repo.dailyUsage(range, now) }.getOrNull() else null
-                }
-                val e = async {
-                    runCatching { repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50) }.getOrNull()
-                }
-                listOf(h, s, d, e).map { it.await() }
-            }
-            @Suppress("UNCHECKED_CAST")
-            val loadedHome = results[0] as? HomeOverview
-            @Suppress("UNCHECKED_CAST")
-            val loadedSync = results[1] as? SyncInfo
-            @Suppress("UNCHECKED_CAST")
-            val loadedDaily = results[2] as? List<TrendPoint>
-            @Suppress("UNCHECKED_CAST")
-            val loadedEvents = results[3] as? List<EventLogRow>
-            if (loadedHome != null) state = loadedHome
-            if (loadedSync != null) sync = loadedSync
-            if (loadedDaily != null) daily = loadedDaily
-            if (loadedEvents != null) recentEvents = loadedEvents
-            lastLoadedAt = System.currentTimeMillis()
-            lastRefreshKey = refreshKey
-            refreshing = false
-            ColdStartHintState.homeFirstLoadDone = true
-            saveSnapshot()
-        }
+    // 进入首页加载一次：先等冷启动同步完成（已有缓存则先显示旧数据）→ 先出核心总览 → 其余卡片并行补齐；停留期间不再定时刷新
+    LaunchedEffect(range, repo) {
+        // 正常等冷启动同步完成再唯一一次加载；极端情况下同步卡住也最多等 15 秒，避免首页一直停在旧快照
+        withTimeoutOrNull(15_000L) { ColdStartSync.await() }
         val hasCache = HomeSnapshotCache.get(repo, range)?.home != null
-        val forceRefresh = refreshKey != lastRefreshKey
-        val freshEnough = hasCache && !forceRefresh && System.currentTimeMillis() - lastLoadedAt < 8_000L
-        if (!freshEnough) {
-            if (hasCache) delay(280) // 等转场动画结束再刷新，避免抢主线程帧
-            loadCore()
-        }
-        while (true) {
-            delay(3_000)
-            if (System.currentTimeMillis() - lastLoadedAt >= 8_000L) loadCore()
-        }
-    }
-    LaunchedEffect(range, refreshKey, foreground, repo) {
-        if (!foreground) return@LaunchedEffect
-        suspend fun loadBattery() {
-            val now = Instant.now()
-            val zoneId = ZoneId.systemDefault()
-            val todayId = BatteryMath.DAY_FMT.format(now.atZone(zoneId).toLocalDate())
-            val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
-            val res = coroutineScope {
-                val bs = async { runCatching { repo.currentBatteryState(now) }.getOrNull() }
-                val bd = async { runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull() }
-                bs.await() to bd.await()
+        if (hasCache) delay(280) // 等转场动画结束再静默更新，避免抢主线程帧
+        refreshing = true
+        val coreT0 = System.currentTimeMillis()
+        val now = Instant.now()
+        // 第一段：只等首页总览，先让首屏所有主数据出现
+        val loadedHome = runCatching { repo.home(range, now) }.getOrNull()
+        if (loadedHome != null) state = loadedHome
+        lastLoadedAt = System.currentTimeMillis()
+        refreshing = false
+        ColdStartHintState.homeFirstLoadDone = true
+        android.util.Log.w("UsageGuardPerf", "HomeScreen core ${System.currentTimeMillis() - coreT0}ms cache=$hasCache")
+        saveSnapshot()
+        // 第二段：同步摘要、趋势、最近事件、电池卡片并行静默补齐
+        coroutineScope {
+            val s = async { runCatching { repo.syncInfo() }.getOrNull() }
+            val d = async {
+                if (range != Range.TODAY) runCatching { repo.dailyUsage(range, now) }.getOrNull() else null
             }
-            res.first?.let { batteryState = it }
-            res.second?.let { batteryDays = it }
+            val e = async {
+                runCatching { repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50) }.getOrNull()
+            }
+            val bs = async { runCatching { repo.currentBatteryState(now) }.getOrNull() }
+            val bd = async {
+                val zoneId = ZoneId.systemDefault()
+                val todayId = BatteryMath.DAY_FMT.format(now.atZone(zoneId).toLocalDate())
+                val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
+                runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull()
+            }
+            s.await()?.let { sync = it }
+            d.await()?.let { daily = it }
+            e.await()?.let { recentEvents = it }
+            bs.await()?.let { batteryState = it }
+            bd.await()?.let { batteryDays = it }
+            lastLoadedAt = System.currentTimeMillis()
             saveSnapshot()
-        }
-        val cached = HomeSnapshotCache.get(repo, range)
-        val freshEnough = cached?.batteryState != null && refreshKey == lastRefreshKey &&
-            System.currentTimeMillis() - cached.savedAt < 60_000L
-        if (!freshEnough) {
-            if (cached?.batteryState != null) delay(360)
-            loadBattery()
-        }
-        while (true) {
-            delay(60_000)
-            loadBattery()
         }
     }
     // 首页专用合并（第 2 批第 3.4 项）：先取最近 50 条原始事件，再按同应用同秒同类合并
@@ -819,36 +965,12 @@ fun AppsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("ALL") }
     var sourceFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var tick by remember { mutableStateOf(0) }
-    // 前台约 5s 轻量刷新（应用列表包含全量包元数据与风险计算，避免 1s 高频重算抢占转场帧）
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var foreground by remember { mutableStateOf(true) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    foreground = true
-                    tick++
-                }
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> foreground = false
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(foreground) {
-        if (foreground) {
-            while (true) {
-                delay(15_000)
-                tick++
-            }
-        }
-    }
     val cacheKey = range.name + "_" + java.time.LocalDate.now()
     val cached = remember(cacheKey) { AppsSnapshotCache.get(cacheKey) }
+    // 其他用户应用也做内存缓存：从详情/管理页返回时先显示上次快照，不再闪整页「正在读取」或把列表顶回顶部
+    val cachedOther = remember(cacheKey) { AppsOtherCache.get(cacheKey) }
     var refreshing by remember { mutableStateOf(false) }
-    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(initialValue = cached, cached, range, refreshKey, tick) {
+    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(initialValue = cached, cached, range, refreshKey) {
         refreshing = true
         runCatching { repo.appsOverview(range, Instant.now()) }.getOrNull()?.let {
             value = it
@@ -862,8 +984,11 @@ fun AppsScreen(
     val allPkgs = remember(all) { all.map { it.pkg } }
     val uninstalled = overviewState?.second ?: emptyList()
     val uninstalledLoaded = overviewState != null
-    val otherState by produceState<List<AppRow>?>(null, range, refreshKey, tick) {
-        value = runCatching { repo.otherUserApps(range, Instant.now()) }.getOrNull()
+    val otherState by produceState<List<AppRow>?>(initialValue = cachedOther, cachedOther, range, refreshKey) {
+        runCatching { repo.otherUserApps(range, Instant.now()) }.getOrNull()?.let {
+            value = it
+            AppsOtherCache.put(cacheKey, it)
+        }
     }
     val otherUsers = otherState ?: emptyList()
     val otherLoaded = otherState != null
@@ -873,10 +998,10 @@ fun AppsScreen(
     // v2.3.0 应用分类：分类列表、归属映射与筛选
     var categoryFilterId by rememberSaveable { mutableStateOf<Int?>(null) }
     var categorySheet by remember { mutableStateOf(false) }
-    val categories by produceState<List<AppCategory>>(emptyList(), tick, refreshKey) {
+    val categories by produceState<List<AppCategory>>(emptyList(), refreshKey) {
         value = runCatching { repo.appCategories() }.getOrDefault(emptyList())
     }
-    val categoryMap by produceState<Map<String, Int>>(emptyMap(), tick, refreshKey) {
+    val categoryMap by produceState<Map<String, Int>>(emptyMap(), refreshKey) {
         value = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
     }
     val categoryCounts = remember(categoryMap, all) {
@@ -1135,6 +1260,12 @@ private object AppsSnapshotCache {
     @Synchronized fun get(k: String): Pair<List<AppRow>, List<AppRow>>? = if (key == k) data else null
     @Synchronized fun put(k: String, v: Pair<List<AppRow>, List<AppRow>>) { key = k; data = v }
 }
+private object AppsOtherCache {
+    private var key: String = ""
+    private var data: List<AppRow>? = null
+    @Synchronized fun get(k: String): List<AppRow>? = if (key == k) data else null
+    @Synchronized fun put(k: String, v: List<AppRow>) { key = k; data = v }
+}
 private fun sortLabel(s: AppSort): String = when (s) {
     AppSort.USAGE -> "使用时长"
     AppSort.RISK -> "风险分"
@@ -1264,17 +1395,7 @@ fun RecordsScreen(
     var catLoaded by remember { mutableStateOf(RecordsEventCache.catRows.containsKey(cacheKey)) }
     var traffic by remember { mutableStateOf<TrafficSummary?>(RecordsEventCache.traffic[range.name]) }
     var appShown by remember { mutableStateOf(20) }
-    var tick by remember { mutableStateOf(0) }
-    // 返回前台立即刷新（从二级页/应用详情返回时即时取数，不等 ticker）
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) tick++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    // 切范围/筛选/模式：重置“查看更多”分页计数与总数（不随 ON_RESUME 的 tick 重置）
+    // 进入页面/切范围筛选时静默加载一次；停留当前页不再因 ON_RESUME 重复拉取，避免列表闪动与位置顶回顶部
     LaunchedEffect(range, fgMode, advanced) {
         appShown = 20
         totalLoaded = false
@@ -1287,7 +1408,7 @@ fun RecordsScreen(
         eventsLoaded = RecordsEventCache.data.containsKey(cacheKey)
         traffic = RecordsEventCache.traffic[range.name]
     }
-    LaunchedEffect(range, fgMode, advanced, tick) {
+    LaunchedEffect(range, fgMode, advanced) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
         if (!advanced) {
             events = emptyList()
@@ -1312,7 +1433,7 @@ fun RecordsScreen(
     }
     // 时间线全量读取当前范围记录：小时桶计数与顶部总数一致，不再固定 500 条截断；
     // 刷新期间保留旧列表；合并与分桶全部在后台线程完成并缓存，切回记录页不再在主线程重算。
-    LaunchedEffect(range, fgMode, advanced, tick) {
+    LaunchedEffect(range, fgMode, advanced) {
         if (!advanced) {
             loadingEvents = false
             return@LaunchedEffect
@@ -1339,7 +1460,7 @@ fun RecordsScreen(
         }
     }
     // 流量视图：系统 NetworkStats 按应用汇总上传/下载 + 本地连接地址数；保留缓存静默刷新
-    LaunchedEffect(range, tick, view) {
+    LaunchedEffect(range, view) {
         if (view != "TRAFFIC") return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { runCatching { repo.networkTraffic(range, Instant.now()) }.getOrNull() }
         if (loaded != null) {
@@ -1348,7 +1469,7 @@ fun RecordsScreen(
         }
     }
     // 应用视图：权限事件按 pkg 聚合（序号/权限摘要/总次数/后台次数/Top 事件）；保留缓存静默刷新
-    LaunchedEffect(range, fgMode, tick, view, advanced) {
+    LaunchedEffect(range, fgMode, view, advanced) {
         if (view != "APPS") return@LaunchedEffect
         if (!advanced) {
             appRows = emptyList()
@@ -1381,7 +1502,7 @@ fun RecordsScreen(
         appLoaded = true
     }
     // 分类视图：权限事件按行为大类聚合；保留缓存静默刷新
-    LaunchedEffect(range, fgMode, tick, view, advanced) {
+    LaunchedEffect(range, fgMode, view, advanced) {
         if (view != "CATEGORIES") return@LaunchedEffect
         if (!advanced) {
             catRows = emptyList()

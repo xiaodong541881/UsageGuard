@@ -6,8 +6,8 @@
 
 ## 下载安装
 
-- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v2.7.0 文件名：`UsageGuard-v2.7.0-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v2.7.0/UsageGuard-v2.7.0-release.apk)）
-- **v2.7.0 更新**：关于页新增「赞赏作者」和「联系作者」；应用页支持查看其他用户/分身应用并显示总包数与拆分；应用分类管理开关即时生效、系统组件默认归系统、分类数量只统计已安装应用；白名单与分类管理列表改为独立圆角卡片；底部弹窗固定不再被上滑放大；Root 可用时直接以 Root 执行应用管理并支持系统应用风险确认；移除联网自动分类并保留已有分类
+- **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)（v2.7.1 文件名：`UsageGuard-v2.7.1-release.apk`，也可[直接下载](https://github.com/xiaodong541881/UsageGuard/releases/download/v2.7.1/UsageGuard-v2.7.1-release.apk)）
+- **v2.7.1 更新**：全应用停留页面不再自动刷新，只在冷启动或进入页面时加载一次；刷新时保留旧数据与滚动位置，不再把列表顶回顶部；首页冷启动先显示上次真实数据快照再静默更新，读取更快；电池主页与权限试用倒计时改为轻量更新
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备
 - 不需要 Google 移动服务（GMS）；除检查更新/下载新版本外，其余功能不依赖联网
 - 安装后首次打开可在「基础模式 / 高级模式」中选择：基础模式只需授予「使用情况访问」，无需 Root 即可记录屏幕使用时长、应用列表与电量统计；高级模式按需再开启高级采集

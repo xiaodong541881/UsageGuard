@@ -1,5 +1,7 @@
 package com.usageguard.ui.screens
 
+import android.content.BroadcastReceiver
+
 import com.usageguard.ui.theme.Field
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -118,85 +120,65 @@ fun BatteryHomeScreen(
 ) {
     val advanced = rememberAdvancedMode(monitor)
     val zone: ZoneId = remember { ZoneId.systemDefault() }
-    var nowVal by remember { mutableStateOf(now) }
-    val today: String = remember(nowVal) { BatteryMath.DAY_FMT.format(nowVal.atZone(zone).toLocalDate()) }
+    val pageNow = remember { now }
+    val today: String = remember { BatteryMath.DAY_FMT.format(pageNow.atZone(zone).toLocalDate()) }
     val weekStart: String = remember(today) { BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(today).minusDays(6)) }
-    // 前台 1s 只刷新电量/充电状态（轻量）；耗电明细/健康/每日快照按 30s 节流 + 插拔电/回前台刷新，
-    // 避免每秒起一次 su dumpsys batterystats 把系统服务拖慢。
-    val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
-    var foreground by remember { mutableStateOf(true) }
-    var tick by remember { mutableStateOf(0) }
-    var dataTick by remember { mutableStateOf(0) }
-    var resumedOnce by remember { mutableStateOf(false) }
-    var chargeKey by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    // 切回前台兜底：重读一次 sticky 电池广播，插拔状态立即更新
-                    ChargingStatus.refresh(context)
-                    foreground = true
-                    tick++
-                    if (resumedOnce) dataTick++ else resumedOnce = true
-                }
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> foreground = false
-                else -> Unit
+    // 进入页面加载一次电量与电池统计；停留期间不重查重数据，仅靠系统电量广播轻量更新顶部电量卡
+    var state by remember { mutableStateOf<BatteryStateRow?>(null) }
+    LaunchedEffect(refreshKey, repo) {
+        val loaded = runCatching { repo.currentBatteryState(pageNow) }.getOrNull()
+        if (loaded != null) state = loaded
+    }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action != android.content.Intent.ACTION_BATTERY_CHANGED) return
+                val lv = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+                val sc = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+                val level = if (lv >= 0 && sc > 0) lv * 100 / sc else null
+                val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+                val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == android.os.BatteryManager.BATTERY_STATUS_FULL
+                val plug = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0)
+                state = state?.copy(level = level, charging = charging, plugType = plug)
+                    ?: BatteryStateRow(level, charging, plug, null, null)
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(foreground) {
-        if (foreground) {
-            while (true) {
-                delay(1000)
-                nowVal = Instant.now()
-                tick++
+        val filter = android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)
+        val registered = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, android.content.Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
             }
+        }.getOrNull()
+        onDispose {
+            if (registered != null) runCatching { context.unregisterReceiver(receiver) }
         }
     }
-    LaunchedEffect(foreground) {
-        if (foreground) {
-            while (true) {
-                delay(30_000)
-                dataTick++
-            }
-        }
+    val days by produceState<List<BatteryDayRow>?>(null, refreshKey, today) {
+        value = runCatching { repo.batteryDaysBetween(weekStart, today, pageNow) }.getOrNull()
     }
-    val days by produceState<List<BatteryDayRow>?>(null, refreshKey, dataTick, today) {
-        value = runCatching { repo.batteryDaysBetween(weekStart, today, Instant.now()) }.getOrNull()
-    }
-    val state by produceState<BatteryStateRow?>(null, refreshKey, tick) {
-        value = runCatching { repo.currentBatteryState(Instant.now()) }.getOrNull()
-    }
-    // 插拔电/充满状态变化时立即刷新重数据；首次加载不重复触发
-    LaunchedEffect(state) {
-        val cur = state ?: return@LaunchedEffect
-        val key = "${cur.charging}|${cur.plugType}|${cur.level == 100}"
-        val old = chargeKey
-        chargeKey = key
-        if (old != null && old != key) dataTick++
-    }
-    val powerCard by produceState<AppPowerUsageDisplay?>(null, refreshKey, dataTick, advanced) {
+    val powerCard by produceState<AppPowerUsageDisplay?>(null, refreshKey, advanced) {
         if (!advanced) {
             value = null
             return@produceState
         }
-        value = runCatching { repo.appPowerUsageCard(Instant.now()) }.getOrNull()
+        value = runCatching { repo.appPowerUsageCard(pageNow) }.getOrNull()
     }
-    val health by produceState<BatteryHealth?>(null, refreshKey, dataTick) {
-        value = runCatching { repo.batteryHealth(Instant.now()) }.getOrNull()
+    val health by produceState<BatteryHealth?>(null, refreshKey) {
+        value = runCatching { repo.batteryHealth(pageNow) }.getOrNull()
     }
     var caliber by remember { mutableStateOf("full") }
     var calInfo by remember { mutableStateOf<PowerCaliberInfo?>(null) }
-    LaunchedEffect(refreshKey, dataTick, advanced) {
+    LaunchedEffect(refreshKey, advanced) {
         if (!advanced) {
             calInfo = null
             return@LaunchedEffect
         }
         caliber = runCatching { repo.powerCaliber() }.getOrDefault("full")
-        calInfo = runCatching { repo.powerCaliberInfo(Instant.now()) }.getOrNull()
+        calInfo = runCatching { repo.powerCaliberInfo(pageNow) }.getOrNull()
     }
 
     Column(
@@ -237,7 +219,7 @@ fun BatteryHomeScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
-        DailyDrainCard(days, today, nowVal, zone)
+        DailyDrainCard(days, today, pageNow, zone)
         Spacer(Modifier.height(12.dp))
         if (advanced) {
             val card = powerCard

@@ -192,13 +192,6 @@ fun UsageOverviewScreen(
     var dateOffset by rememberSaveable { mutableStateOf(0) }
     var selectedHour by remember { mutableStateOf<Int?>(null) }
     var appSort by remember { mutableStateOf(0) } // 0 按时长/次数，1 按名称
-    var tick by remember { mutableStateOf(0L) }
-    LaunchedEffect(refreshKey) {
-        while (true) {
-            delay(30_000)
-            tick++
-        }
-    }
     LaunchedEffect(mode, range, dateOffset) { selectedHour = null }
 
     val today = LocalDate.now()
@@ -206,7 +199,7 @@ fun UsageOverviewScreen(
     val pEnd = periodEnd(range, dateOffset, today)
 
     // 每日汇总（屏幕=分钟时长，后台=次数）
-    val days by produceState<List<DayVal>>(emptyList(), mode, range, dateOffset, refreshKey, tick) {
+    val days by produceState<List<DayVal>>(emptyList(), mode, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, dateOffset, t)
@@ -219,7 +212,7 @@ fun UsageOverviewScreen(
     val filledDays = fillDays(days, pStart, pEnd)
     val total = days.sumOf { it.value }
 
-    val prevTotal by produceState<Long>(0L, mode, range, dateOffset, refreshKey, tick) {
+    val prevTotal by produceState<Long>(0L, mode, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, dateOffset - 1, t)
@@ -232,7 +225,7 @@ fun UsageOverviewScreen(
     val delta = total - prevTotal
 
     // 按小时分布（仅日视图；周/月用按天汇总柱状图）
-    val hourBars by produceState<IntArray?>(null, mode, range, dateOffset, refreshKey, tick) {
+    val hourBars by produceState<IntArray?>(null, mode, range, dateOffset, refreshKey) {
         if (range == Range.TODAY) {
             val now = Instant.now()
             val t = now.atZone(zone).toLocalDate()
@@ -243,7 +236,7 @@ fun UsageOverviewScreen(
     }
 
     // 应用排行（屏幕=时长，后台=次数）
-    val topApps by produceState<List<TopAppRow>>(emptyList(), mode, range, dateOffset, refreshKey, tick) {
+    val topApps by produceState<List<TopAppRow>>(emptyList(), mode, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, dateOffset, t)
@@ -261,30 +254,30 @@ fun UsageOverviewScreen(
     val maxApp = shownApps.maxOfOrNull { if (mode == UsageMode.SCREEN) it.usageMs else it.bgCalls.toLong() } ?: 0L
 
     // 次数卡片（屏幕口径；仅日视图或今日）
-    val counter by produceState<CounterDay?>(null, range, dateOffset, refreshKey, tick) {
+    val counter by produceState<CounterDay?>(null, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         value = repo.counterDay(t.plusDays(dateOffset.toLong()).toString())
     }
-    val prevCounter by produceState<CounterDay?>(null, range, dateOffset, refreshKey, tick) {
+    val prevCounter by produceState<CounterDay?>(null, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         value = repo.counterDay(t.plusDays(dateOffset.toLong() - 1).toString())
     }
-    val notifTotal by produceState<Long>(0L, range, dateOffset, refreshKey, tick) {
+    val notifTotal by produceState<Long>(0L, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val anchor = t.plusDays(dateOffset.toLong())
         value = repo.notificationCountsBetween(anchor.toString(), anchor.toString(), now).sumOf { it.count.toLong() }
     }
-    val notifPrev by produceState<Long>(0L, range, dateOffset, refreshKey, tick) {
+    val notifPrev by produceState<Long>(0L, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val anchor = t.plusDays(dateOffset.toLong() - 1)
         value = repo.notificationCountsBetween(anchor.toString(), anchor.toString(), now).sumOf { it.count.toLong() }
     }
     // 后台敏感调用（后台口径汇总卡片）
-    val bgSensitive by produceState<Int>(0, mode, range, dateOffset, refreshKey, tick) {
+    val bgSensitive by produceState<Int>(0, mode, range, dateOffset, refreshKey) {
         if (mode == UsageMode.BACKGROUND) {
             val now = Instant.now()
             val t = now.atZone(zone).toLocalDate()
@@ -293,7 +286,7 @@ fun UsageOverviewScreen(
             value = repo.bgSensitiveCallsBetween(s.toString(), e.toString(), now)
         }
     }
-    val prevSensitive by produceState<Int>(0, mode, range, dateOffset, refreshKey, tick) {
+    val prevSensitive by produceState<Int>(0, mode, range, dateOffset, refreshKey) {
         if (mode == UsageMode.BACKGROUND) {
             val now = Instant.now()
             val t = now.atZone(zone).toLocalDate()
@@ -304,7 +297,7 @@ fun UsageOverviewScreen(
     }
     val notifAuthorized = remember { NotificationAccess.isAuthorized(context) }
     // 按小时解锁分布：直接读取系统 UsageStats 的真实解锁事件
-    val unlockHours by produceState<IntArray?>(null, range, dateOffset, refreshKey, tick) {
+    val unlockHours by produceState<IntArray?>(null, range, dateOffset, refreshKey) {
         if (range == Range.TODAY) {
             val now = Instant.now()
             val t = now.atZone(zone).toLocalDate()
@@ -665,22 +658,15 @@ fun UsageAppsScreen(
     val zone = remember { ZoneId.systemDefault() }
     var query by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableStateOf(0) } // 0 名称，1 类别
-    var tick by remember { mutableStateOf(0L) }
-    LaunchedEffect(refreshKey) {
-        while (true) {
-            delay(30_000)
-            tick++
-        }
-    }
 
-    val appRows by produceState<List<UsageAppRow>>(emptyList(), mode, range, refreshKey, tick) {
+    val appRows by produceState<List<UsageAppRow>>(emptyList(), mode, range, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, 0, t)
         val e = periodEnd(range, 0, t)
         if (mode == UsageMode.SCREEN) value = repo.usageAppsBetween(s.toString(), e.toString(), now)
     }
-    val bgRows by produceState<List<BgAppRow>>(emptyList(), mode, range, refreshKey, tick) {
+    val bgRows by produceState<List<BgAppRow>>(emptyList(), mode, range, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, 0, t)
@@ -802,13 +788,6 @@ fun UsageCategoryDetailScreen(
     var dateOffset by rememberSaveable { mutableStateOf(0) }
     var selectedHour by remember { mutableStateOf<Int?>(null) }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var tick by remember { mutableStateOf(0L) }
-    LaunchedEffect(refreshKey) {
-        while (true) {
-            delay(30_000)
-            tick++
-        }
-    }
     LaunchedEffect(mode, range, dateOffset) { selectedHour = null }
 
     val today = LocalDate.now()
@@ -816,7 +795,7 @@ fun UsageCategoryDetailScreen(
     val pEnd = periodEnd(range, dateOffset, today)
     val anchorLabel = if (dateOffset == 0) "今日" else pStart.format(DateTimeFormatter.ofPattern("M月d日"))
 
-    val catApps by produceState<List<CatAppRow>>(emptyList(), mode, range, dateOffset, refreshKey, tick) {
+    val catApps by produceState<List<CatAppRow>>(emptyList(), mode, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, dateOffset, t)
@@ -828,7 +807,7 @@ fun UsageCategoryDetailScreen(
         value = src.filter { functionalCategoryOf(it.pkg, it.label) == cat }
     }
     val total = catApps.sumOf { if (mode == UsageMode.SCREEN) it.usageMs else it.bgCalls.toLong() }
-    val prevTotal by produceState<Long>(0L, mode, range, dateOffset, refreshKey, tick) {
+    val prevTotal by produceState<Long>(0L, mode, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val s = periodStart(range, dateOffset - 1, t)
@@ -843,7 +822,7 @@ fun UsageCategoryDetailScreen(
                 .sumOf { it.bgCalls.toLong() }
     }
 
-    val hourBars by produceState<IntArray?>(null, mode, range, dateOffset, refreshKey, tick) {
+    val hourBars by produceState<IntArray?>(null, mode, range, dateOffset, refreshKey) {
         val now = Instant.now()
         val t = now.atZone(zone).toLocalDate()
         val anchor = periodStart(range, dateOffset, t)

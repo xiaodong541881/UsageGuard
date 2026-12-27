@@ -83,20 +83,25 @@ fun PermManageScreen(
         value = requested.filter { modes[it]?.let { m -> m !in DENIED_MODES && m != "default" } == true }
     }
     val scope = rememberCoroutineScope()
-    // 停留本页时每秒刷新试用剩余时间；-1 表示该应用当前没有试用中的临时禁用。
+    // 只在进入页面/试用状态变化时读一次到期时间，之后本地每秒倒计时，不再周期查询系统权限
     var trialLeftSec by remember(pkg, probeMonitor) { mutableStateOf(-1L) }
-    LaunchedEffect(pkg, probeMonitor) {
-        while (true) {
-            val end = probeMonitor?.activeTrials()?.get(pkg)
-            trialLeftSec = if (end == null) -1L else ((end - System.currentTimeMillis()) / 1000).coerceAtLeast(0L)
-            delay(1_000)
+    LaunchedEffect(pkg, probeMonitor, mgmtTick) {
+        val end = probeMonitor?.activeTrials()?.get(pkg)
+        if (end == null) {
+            trialLeftSec = -1L
+            return@LaunchedEffect
         }
-    }
-    // 停留在本页时定时刷新：试用到期自动恢复后，卡片与底部试用状态无需退出重进即可更新。
-    LaunchedEffect(pkg, probeMonitor) {
         while (true) {
-            delay(5_000)
-            mgmtTick++
+            val left = ((end - System.currentTimeMillis()) / 1000).coerceAtLeast(0L)
+            trialLeftSec = left
+            if (left <= 0L) {
+                // 试用到期：执行一次恢复并刷新本页状态，不依赖整页定时轮询
+                delay(800)
+                runCatching { probeMonitor?.trialRestoreIfExpired() }
+                mgmtTick++
+                break
+            }
+            delay(1_000)
         }
     }
     // 只管理该应用实际声明申请的权限对应 AppOps：部分 ROM 会给未申请的运行时权限

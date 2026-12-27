@@ -196,15 +196,7 @@ fun AppDetailScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val zone = remember { ZoneId.systemDefault() }
-    // 返回前台立即刷新（二级页/管理操作后回到本页即时取数，不等 3 秒 ticker）
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) tick++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    // 进入页面加载一次；停留当前页不再因 ON_RESUME 自动重查，仅在用户修改设置/管理操作后按需刷新（tick/mgmtTick）。
     val bundle by produceState<AppDetailBundle?>(null, pkg, range, refreshKey, tick) {
         val now = Instant.now()
         val z = ZoneId.systemDefault()

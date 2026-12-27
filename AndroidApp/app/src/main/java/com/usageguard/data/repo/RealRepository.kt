@@ -55,8 +55,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -318,23 +321,75 @@ class RealUsageRepository(
     /** 归一化 op 名：探针实时事件为 appops 全名（android:xxx），dumpsys 为短名（FINE_LOCATION）。 */
     private fun toDomain(evs: List<PermissionEvent>): List<AppOpsAccessEvent> =
         evs.map { AppOpsAccessEvent(it.pkg, it.op.removePrefix("android:").uppercase(), it.timestamp, it.foreground) }
-    @Volatile private var riskStatsAt = 0L
-    @Volatile private var riskStatsCache: Map<Int, UidBatteryStats> = emptyMap()
-    /** 风险分用的真实后台时长（今日取系统 batterystats 各 UID 后台运行时长，5 分钟缓存；基础模式/失败返回 null）。 */
-    private suspend fun riskBackgroundMs(pkg: String, range: Range): Long? {
-        if (range != Range.TODAY) return null
+    private val bgStatsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var bgStatsRequestedAt = 0L
+    /** 后台预取 batterystats（只触发一次/分钟），不阻塞首页首屏；结果写入 PowerDumpReader 内存缓存。 */
+    private fun requestRiskStatsPrefetch() {
+        if (!advanced()) return
         val nowMs = System.currentTimeMillis()
-        val stats = if (nowMs - riskStatsAt in 0 until 300_000L) riskStatsCache else {
-            val fresh = if (!advanced()) emptyMap() else runCatching { PowerDumpReader.snapshot().statsByUid }.getOrNull() ?: emptyMap()
-            riskStatsCache = fresh
-            riskStatsAt = nowMs
-            fresh
+        if (nowMs - bgStatsRequestedAt < 60_000L) return
+        bgStatsRequestedAt = nowMs
+        bgStatsScope.launch {
+            runCatching { PowerDumpReader.snapshot() }
+            bgStatsRequestedAt = 0L
         }
-        if (stats.isEmpty()) return null
+    }
+    /** 风险分用的真实后台时长（今日取系统 batterystats 各 UID 后台运行时长；只读内存缓存，不在页面加载链路同步执行 dumpsys）。 */
+    private fun riskBackgroundMs(uid: Int?, range: Range): Long? {
+        if (range != Range.TODAY || uid == null || uid < 10000) return null
+        val stats = PowerDumpReader.peekStats(300_000L)
+        if (stats == null) {
+            requestRiskStatsPrefetch()
+            return null
+        }
+        return stats[uid]?.bgMs
+    }
+    /** 单应用路径（详情/风险徽标）按包名解析 UID 后复用同一缓存口径，不在加载链路同步 dumpsys。 */
+    private fun riskBackgroundMs(pkg: String, range: Range): Long? {
         val uid = runCatching {
             pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES).uid
-        }.getOrNull() ?: return null
-        return stats[uid]?.bgMs
+        }.getOrNull()
+        return riskBackgroundMs(uid, range)
+    }
+    private data class PkgMeta(
+        val uid: Int?,
+        val system: Boolean,
+        val rare: Set<String>,
+        val label: String,
+    )
+    @Volatile private var pkgMetaAt = 0L
+    @Volatile private var pkgMetaCache: Map<String, PkgMeta> = emptyMap()
+    private val pkgMetaLock = Any()
+    /** 批量预取安装包元数据（uid/系统标记/罕见权限/应用名），避免 pageRows 对每个包多次 PackageManager IPC。 */
+    private fun pkgMetaSnapshot(): Map<String, PkgMeta> {
+        val nowMs = System.currentTimeMillis()
+        if (pkgMetaCache.isNotEmpty() && nowMs - pkgMetaAt in 0 until 120_000L) return pkgMetaCache
+        synchronized(pkgMetaLock) {
+            val now2 = System.currentTimeMillis()
+            if (pkgMetaCache.isNotEmpty() && now2 - pkgMetaAt in 0 until 120_000L) return pkgMetaCache
+            val out = HashMap<String, PkgMeta>()
+            runCatching {
+                @Suppress("DEPRECATION")
+                val infos = pm.getInstalledPackages(
+                    PackageManager.GET_PERMISSIONS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+                )
+                for (info in infos) {
+                    val app = info.applicationInfo ?: continue
+                    val rare = info.requestedPermissions.orEmpty()
+                        .mapNotNull { RiskRules.RARE_PERMISSION_CATEGORIES[it] }
+                        .toSet()
+                    val raw = runCatching { pm.getApplicationLabel(app).toString() }.getOrNull()
+                    val label = AppLabel.readable(raw ?: info.packageName, info.packageName)
+                    val system = (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                    out[info.packageName] = PkgMeta(app.uid, system, rare, label)
+                }
+            }
+            if (out.isNotEmpty()) {
+                pkgMetaCache = out
+                pkgMetaAt = now2
+            }
+            return pkgMetaCache
+        }
     }
     private fun riskDaily(agg: com.usageguard.data.db.UsageAgg?, deviceFg: Long, backgroundMs: Long?): RiskEngine.DailyUsage? =
         agg?.let { RiskEngine.DailyUsage(it.foregroundMs, maxOf(deviceFg, it.foregroundMs), backgroundMs) }
@@ -349,18 +404,25 @@ class RealUsageRepository(
         val pkgs = (usage.map { it.pkg } + events.map { it.pkg }).distinct()
         val deviceFg = usage.sumOf { it.foregroundMs }
         val meta = systemQuery.snapshots().associateBy { it.pkg }
+        val pkgMeta = pkgMetaSnapshot()
         val usageByPkg = usage.associateBy { it.pkg }
         val eventsByPkg = events.groupBy { it.pkg }
         pkgs.map { pkg ->
             val agg = usageByPkg[pkg]
             val evs = toDomain(eventsByPkg[pkg].orEmpty())
-            val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pkg, range))
-            val res = RiskEngine.compute(evs, daily, rareCategoriesOf(pkg), isSystemPackage(pkg), zone)
+            val pmInfo = pkgMeta[pkg]
+            val daily = riskDaily(agg, deviceFg, riskBackgroundMs(pmInfo?.uid, range))
+            val res = RiskEngine.compute(
+                evs, daily,
+                pmInfo?.rare ?: rareCategoriesOf(pkg),
+                pmInfo?.system ?: isSystemPackage(pkg),
+                zone,
+            )
             val s = meta[pkg]
             AppRow(
-                pkg, labelOf(pkg), agg?.foregroundMs ?: 0L, agg?.launches?.toInt() ?: 0,
+                pkg, pmInfo?.label ?: labelOf(pkg), agg?.foregroundMs ?: 0L, agg?.launches?.toInt() ?: 0,
                 res.score, res.level,
-                installer = s?.installer, isSystem = s?.system ?: false,
+                installer = s?.installer, isSystem = s?.system ?: pmInfo?.system ?: false,
                 isDisabled = s?.isDisabled ?: false, isSuspended = s?.suspended ?: false,
                 lastUsedAt = 0L, source = s?.source,
             )
