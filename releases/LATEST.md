@@ -3,7 +3,7 @@
 当前最新版本：**v2.7.1**（2026-12-27，versionCode=35；已完成测试、双构建、签名校验、本地归档、GitHub 发布与全部文档同步；真机验收由用户完成）。
 APK：`releases/v2.7.1/用量管家-v2.7.1-release.apk`（10,540,953 B，SHA-256 `CB9C3D5028E99C12C78B08A8006BE3A02482D09BDA219EB95F0B49E5E88D939E`）
 GitHub Release：https://github.com/xiaodong541881/UsageGuard/releases/tag/v2.7.1 （release id 499141749），资产 `UsageGuard-v2.7.1-release.apk`（资产 id 950114849，10,540,953 B，digest `sha256:cb9c3d5028e99c12c78b08a8006be3a02482d09bda219eb95f0b49e5e88d939e`）
-Git 提交：main `6d0654fbab972559180e63555c4f49e52479d6b9`，tag `v2.7.1`；`/releases/latest` 已确认指向 v2.7.1
+Git 提交：v2.7.1 代码/发布提交 `6d0654fbab972559180e63555c4f49e52479d6b9`，tag `v2.7.1`；后续文档同步提交见 `git log --oneline`；`/releases/latest` 已确认指向 v2.7.1
 验证：单测 74 个测试类 / 536 项 0 失败；debug/release 双构建通过；release 仅 `arm64-v8a`，v2 签名 CN=UsageGuard 校验通过
 文档同步：`README.md`、`AndroidApp/README.md`、`releases/v2.7.1/CHANGELOG.md`、`版本更新日志合集.md`、`历史版本发布与Bug排查记录.md`、`HANDOFF.md` 均已更新到 v2.7.1（最后同步 2026-12-27）
 
