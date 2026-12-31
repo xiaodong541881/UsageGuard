@@ -673,13 +673,13 @@ fun AppDetailScreen(
                         Spacer(Modifier.height(8.dp))
                         when (tab) {
                             "NET" -> if (groups.isEmpty()) {
-                                EmptyState(text = if (bgOnly) "这段时间没有这个应用的网络记录（后台）。" else "这段时间没有这个应用的网络记录。")
+                                EmptyState(text = if (bgOnly) "这段时间没有这个应用的网络记录（后台）：换更长时间范围，或确认监控已开启。" else "这段时间没有这个应用的网络记录：换更长时间范围，或确认监控已开启。")
                             } else {
                                 TimelineFlow(groups, zone, onOpenEvent)
                             }
                             "CATEGORY" -> {
                                 if (catStats.isEmpty()) {
-                                    EmptyState(text = "这段时间没有可分类的权限调用。")
+                                    EmptyState(text = "这段时间没有可分类的权限调用：换更长时间范围再看。")
                                 } else {
                                     val maxCat = catStats.maxOfOrNull { it.count } ?: 1
                                     catStats.forEach { c ->
@@ -1218,16 +1218,16 @@ private fun BatterySection(
             when {
                 !advanced -> {
                     // 基础模式：明确提示需高级采集，不再停在“正在读取…”
-                    EmptyState(text = "基础模式下不采集应用耗电明细，需开启高级采集并保证无线调试或 Root 通道可用。")
+                    EmptyState(text = "基础模式下不采集应用耗电明细：到设置开启高级采集，并保证无线调试或 Root 通道可用。")
                 }
                 battery == null -> {
                     EmptyState(text = "正在读取系统电池统计数据…")
                 }
                 days.isNullOrEmpty() && battery.batteryTodayMah == null && !battery.channelAvailable -> {
-                    EmptyState(text = "电池统计通道当前不可用，无法读取系统 batterystats（需无线调试或 Root 通道可用）。")
+                    EmptyState(text = "电池统计通道当前不可用：到设置检查无线调试或 Root 通道，连通后回到本页重试。")
                 }
                 days.isNullOrEmpty() && battery.batteryTodayMah == null -> {
-                    EmptyState(text = "系统当前耗电周期暂无该应用记录，近 7 天也暂无已保存的历史快照。")
+                    EmptyState(text = "系统当前耗电周期暂无该应用记录，近 7 天也暂无历史快照：再用一段时间后回来看。")
                 }
                 else -> {
                     if (!days.isNullOrEmpty()) {

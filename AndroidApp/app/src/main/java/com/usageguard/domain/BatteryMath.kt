@@ -55,10 +55,10 @@ object BatteryMath {
     fun deltaPoints(cur: Int?, prev: Int?): Int? =
         if (cur == null || prev == null) null else cur - prev
 
-    /** 每小时放电段（自然日快照；充电段不计入、电量上升重置，与 computeDayDrain 同逻辑）。 */
+    /** 每小时放电段（自然日快照；只累计电量下降段、充电上升不计，与 computeDayDrain 同逻辑；全充电小时为 0）。 */
     data class HourDrain(
         val hour: Int,
-        /** 该小时放电百分比（快照 <2 条或无放电 → null）。 */
+        /** 该小时累计掉电百分比（快照 <2 条为 null；只有充电/持平为 0）。 */
         val drainPercent: Int?,
         /** 该小时内出现过充电段（如实标注）。 */
         val charging: Boolean,

@@ -343,14 +343,18 @@ private fun BatteryHealthCard(health: BatteryHealth?) {
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "循环次数 " + (health.cycleCount?.let { "$it 次" } ?: "系统未提供"),
+                        "循环次数 " + (health.cycleCount?.let { "$it 次" } ?: "系统未提供") +
+                            (health.cycleCountAlt?.let { "（另一来源 $it 次）" } ?: ""),
                         style = tnum(MaterialTheme.typography.labelMedium), color = TextSub,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         healthTextOf(health.healthText),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (health.healthText?.equals("Good", true) == true) Primary else TextSub,
+                        maxLines = 1, softWrap = false,
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -358,6 +362,7 @@ private fun BatteryHealthCard(health: BatteryHealth?) {
                 val volt = health.voltageV?.let { "%.2f V".format(it) } ?: "系统未提供"
                 val caps = buildString {
                     append("设计容量 ${health.chargeFullDesignMah?.let { "$it mAh" } ?: "系统未提供"}")
+                    health.chargeFullDesignAltMah?.let { append("（系统估算 $it mAh）") }
                     append(" · 当前满充 ${health.chargeFullMah?.let { "$it mAh" } ?: "系统未提供"}")
                     health.chargeCounterMah?.let { append(" · 当前电量 $it mAh") }
                 }
@@ -398,7 +403,7 @@ private fun DailyDrainCard(
             Text("每日耗电", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Spacer(Modifier.height(4.dp))
             if (days.isNullOrEmpty()) {
-                EmptyState("暂无电池数据（需系统权限通道可用并采集过电量快照）")
+                EmptyState("暂无电池数据：先在设置里开启高级采集并让无线调试或 Root 通道可用，插拔一次电源后再回到本页。")
                 return@Column
             }
             val cur = days.firstOrNull { it.dayId == today }?.drainPercent
@@ -609,7 +614,7 @@ fun BatteryUsageScreen(
                     Spacer(Modifier.height(4.dp))
                     val dayList = days
                     if (dayList == null || dayList.isEmpty()) {
-                        EmptyState("暂无电池数据")
+                        EmptyState("暂无电池数据：先开启高级采集并保持通道可用，插拔一次电源后会自动记录电量快照。")
                     } else {
                         val dLabels = dayList.map { if (it.dayId == today) "今天" else it.dayId.takeLast(5) }
                         val dValues = dayList.map { it.drainPercent }
@@ -621,7 +626,7 @@ fun BatteryUsageScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text("* 今天为截至当前", style = MaterialTheme.typography.labelSmall, color = TextFaint)
+                        Text("* 今天为截至当前；按掉电时段累计，充电电量上升不计", style = MaterialTheme.typography.labelSmall, color = TextFaint)
                     }
                 }
             }
@@ -666,7 +671,7 @@ fun BatteryUsageScreen(
                         Chevron()
                     }
                     Text(
-                        "每日耗电按电量快照估算：只统计放电段（充电不计入），跨天隔离",
+                        "每日耗电 = 当天第一次到最后一次电量的差值；末尾电量高于开头（充电）时不计耗电",
                         fontSize = 11.sp,
                         color = TextFaint,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
@@ -687,7 +692,7 @@ private fun HourDrainCard(hours: List<BatteryMath.HourDrain>?) {
             Spacer(Modifier.height(4.dp))
             val list = hours
             if (list == null || list.isEmpty() || list.none { it.hasData }) {
-                EmptyState("暂无按小时数据")
+                EmptyState("该日暂无按小时数据：选今天，或先开启高级采集，按小时的耗电会逐小时累积。")
                 return@Column
             }
             val values = IntArray(24) { h -> list.firstOrNull { it.hour == h }?.drainPercent ?: 0 }
@@ -851,7 +856,7 @@ fun BatteryAppsScreen(
                         )
                     }
                     if (sorted.isEmpty()) {
-                        EmptyState("无匹配应用")
+                        EmptyState("没有匹配的应用：换个关键词，或清空搜索看全部。")
                     } else {
                         sorted.forEach { row ->
                             key(row.pkg) {
@@ -983,27 +988,35 @@ fun BatteryAppDetailScreen(
                         AppIcon(pkg, titleLabel, size = 44.dp)
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            val pctLabel = if (row?.percentWholeDevice == false) "占已统计" else "占整机"
+                            val wholeDevicePct = row?.percentWholeDevice != false
                             Text(
                                 "总耗电 ${row?.totalMah?.let { "$it mAh" } ?: "未计量"}",
                                 style = tnum(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)),
                                 color = TextMain,
                             )
+                            val pctText = row?.totalPercent?.let { "$it%" } ?: "系统未计量"
                             Text(
-                                "$pctLabel ${row?.totalPercent?.let { "$it%" } ?: "系统未计量"}",
+                                if (wholeDevicePct) "占整机 $pctText" else "占系统已统计应用合计 $pctText",
                                 style = tnum(MaterialTheme.typography.bodyMedium),
                                 color = TextSub,
                             )
+                            if (!wholeDevicePct && row?.totalPercent != null) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "系统只统计了部分应用的耗电，这里的百分比不能反推整机耗电或电池容量。",
+                                    style = MaterialTheme.typography.labelSmall, color = TextFaint, lineHeight = 15.sp,
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    val prevMah = days
+                    // 基线断裂产生的 1~4 mAh「假当日值」不参与平均，否则分母被压到 1 会算出「多 999%」
+                    val prevValid = days
                         ?.filter { it.dayId != today }
                         ?.mapNotNull { it.totalMah }
-                        ?.filter { it > 0L }
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.average()
-                        ?.toInt()
+                        ?.filter { it >= 5L }
+                        ?: emptyList()
+                    val prevMah = prevValid.takeIf { it.size >= 3 }?.average()?.toInt()
                     val vs = BatteryMath.vsAverage(row?.totalMah?.toInt(), prevMah)
                     val periodLabel = if (effectiveCaliber == "unplug") "自上次拔电以来" else "自上次充满以来"
                     val vsText = when (vs.kind) {
@@ -1013,9 +1026,14 @@ fun BatteryAppDetailScreen(
                         BatteryMath.VsKind.INSUFFICIENT -> "暂无足够历史数据"
                     }
                     if (vs.kind == BatteryMath.VsKind.INSUFFICIENT) {
-                        val histDays = days?.count { it.dayId != today && it.totalMah != null } ?: 0
+                        // 采集天数与可靠天数分开说清：低于 5 mAh 的日值是基线断裂产物，不算「可靠的一天」
+                        val collectedDays = days?.count { it.dayId != today && it.totalMah != null } ?: 0
+                        val histDays = days?.count { it.dayId != today && (it.totalMah ?: 0L) >= 5L } ?: 0
                         val need = (3 - histDays).coerceAtLeast(1)
-                        EmptyState("暂无足够历史数据：已采集 $histDays 天，还需 $need 天（至少 3 天）")
+                        EmptyState(
+                            "暂无足够历史数据：已采集 $collectedDays 天，其中可靠 $histDays 天，还需 $need 天" +
+                                "（至少 3 天可靠才做平均；低于 5 mAh 的日值多为充电/重启后基线重算，不计入）"
+                        )
                     } else {
                         Text(vsText, style = tnum(MaterialTheme.typography.labelMedium), color = TextSub)
                     }
@@ -1029,10 +1047,11 @@ fun BatteryAppDetailScreen(
                     val list = days
                     if (display == null) EmptyState("正在读取系统电池统计数据…")
                     else if (list == null || list.isEmpty() || list.none { it.totalMah != null }) {
-                        EmptyState("暂无历史日数据（逐应用日统计从首次成功采集当天开始累计，缺失日期不补 0，至少 3 天后可用于对比）")
+                        EmptyState("暂无历史日数据：逐应用日统计从首次成功采集当天开始累积，缺失日期不补 0；继续使用 3 天后即可对比。")
                     } else {
                         val dLabels = list.map { if (it.dayId == today) "今天" else it.dayId.takeLast(5) }
-                        val dValues = list.map { it.totalMah?.toInt() }
+                        // 低于 5 mAh 的日值视为基线断裂（充电/重启后系统重算），柱留空并标数据不足，不画假柱
+                        val dValues = list.map { it.totalMah?.takeIf { v -> v >= 5L }?.toInt() }
                         DayDrainBars(
                             labels = dLabels,
                             values = dValues,
@@ -1041,7 +1060,10 @@ fun BatteryAppDetailScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text("* 今天为截至当前", style = MaterialTheme.typography.labelSmall, color = TextFaint)
+                        Text(
+                            "* 今天为截至当前；低于 5 mAh 的日值不计入，柱留空",
+                            style = MaterialTheme.typography.labelSmall, color = TextFaint
+                        )
                     }
                 }
             }

@@ -69,6 +69,7 @@ fun AboutScreen(
     onOpenContact: () -> Unit = {},
     onOpenLicense: () -> Unit = {},
     onOpenThirdParty: () -> Unit = {},
+    onOpenCrashLogs: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val info = remember {
@@ -140,6 +141,8 @@ fun AboutScreen(
                 AboutLinkRow("功能介绍", onClick = onOpenFeatures)
                 InsetDivider()
                 AboutLinkRow("更新日志", trailing = "查看各版本更新内容", onClick = onOpenChangelog)
+                InsetDivider()
+                AboutLinkRow("崩溃记录", trailing = "本机闪退排查", onClick = onOpenCrashLogs)
                 InsetDivider()
                 AboutLinkRow("项目地址", trailing = "GitHub", onClick = onOpenProject)
                 InsetDivider()

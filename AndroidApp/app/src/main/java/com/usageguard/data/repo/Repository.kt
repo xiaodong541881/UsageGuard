@@ -289,7 +289,8 @@ data class UsageLimitConfig(
     val hasValue: Boolean get() = dailyMs != null || workdayMs != null || holidayMs != null
 }
 // ---------- 第三批：电池统计 数据类 ----------
-/** 某自然日整机放电摘要（computeDayDrain 算法；缺日无行；drainPercent=null 表示该日无可用快照/未知）。 */
+/** 某自然日整机放电摘要（当天累计掉电：只累加电量下降段，充电上升不计，只有充电为 0%；缺日无行；
+ *  drainPercent=null 表示快照不足；rising 字段保留恒 false）。 */
 data class BatteryDayRow(
     val dayId: String,
     val drainPercent: Int?,
@@ -298,6 +299,21 @@ data class BatteryDayRow(
     val chargeTransitions: Int,
     val firstLevel: Int?,
     val lastLevel: Int?,
+    /** true = 当天最后一次电量高于第一次（充电，电量上升），不算耗电。 */
+    val rising: Boolean = false,
+)
+/** 今日（当天起点至现在）每 UID 耗电增量摘要（耗电诊断用；不使用 full 累计口径）。 */
+data class BatteryTodayUsage(
+    /** 今日每 UID 增量行（应用 + 无包名的系统组件，pkg 形如 "system:<uid>"）；按增量降序。 */
+    val rows: List<BatteryAppRow> = emptyList(),
+    /** true = 系统统计今天被清零过（当前累计 < 今日起点），今日数据从清零时刻重新计算。 */
+    val reset: Boolean = false,
+    /** true = 今天第一次读取，刚记录下今日起点，暂无增量（之后回到页面显示增量）。 */
+    val baselineStarted: Boolean = false,
+    /** 今日统计起点时刻（epoch ms）：系统统计今天重新开始时为系统重置时刻；无记录/未知为 null。 */
+    val baselineAt: Long? = null,
+    /** false = 基础模式或系统电池统计通道不可用。 */
+    val available: Boolean = true,
 )
 /** 当前电池状态（BatteryManager 实时；字段不可得为 null，UI 显示「未知」，禁止编造）。 */
 data class BatteryStateRow(
@@ -375,6 +391,12 @@ data class BatteryHealth(
     val chargeCounterMah: Long? = null,
     /** 电池技术（Li-poly / Li-ion 等）。 */
     val technology: String? = null,
+    /** 循环次数的主来源说明（如「电池节点 cycle_count」；未知为 null）。 */
+    val cycleCountSource: String? = null,
+    /** 循环次数的另一真实来源（节点与系统属性不一致时并列展示；一致或缺失为 null）。 */
+    val cycleCountAlt: Long? = null,
+    /** 设计容量的另一真实来源（出厂节点与系统估算不一致时并列展示；一致或缺失为 null）。 */
+    val chargeFullDesignAltMah: Long? = null,
 ) {
     /** 健康度百分比 0..100（charge_full / charge_full_design；缺任一 null）。 */
     val healthPercent: Int?
@@ -472,7 +494,15 @@ data class StandbyRecordRow(
     val startLevel: Int?,
     val endLevel: Int?,
     val auto: Boolean,
-)
+    /** 起始逐 UID 耗电快照（JSON uid→mAh；无 root 或旧记录为 null）。 */
+    val startSnapshot: String? = null,
+    /** 结束逐 UID 耗电快照（JSON）；有它才能在详情里算区间应用耗电。 */
+    val endSnapshot: String? = null,
+) {
+    /** 已完成的记录时长是否满 10 分钟（列表只展示满 10 分钟的记录）。 */
+    val lastingEnough: Boolean
+        get() = endAt != null && (endAt - startAt) >= 10L * 60L * 1000L
+}
 data class StandbySummary(
     val records: List<StandbyRecordRow>,
     val active: StandbyRecordRow?,
@@ -550,6 +580,12 @@ interface UsageRepository {
     suspend fun appRiskOf(pkg: String, range: Range, now: Instant = Instant.now()): RiskScoreRow?
     /** v1.5.1：全部应用按天使用时长（本周 7 点 / 本月 30 点），label 为日期。 */
     suspend fun dailyUsage(range: Range, now: Instant = Instant.now()): List<TrendPoint>
+    /** 跨零点/今日缺行时补采一次当天使用时长（静默刷新调用，避免首页停在昨天数据）。 */
+    suspend fun refreshTodayUsageIfNeeded(now: Instant = Instant.now()) {}
+    /** 区间内每天权限访问次数（权限事件计数，按本地日期归组）。 */
+    suspend fun permissionCountDaysBetween(from: String, to: String, now: Instant = Instant.now()): List<BgCallDay> = emptyList()
+    /** 与 dailyUsage 同轴的按天权限访问次数（单位：次；无数据为 0）。 */
+    suspend fun dailyPermissionCounts(range: Range, now: Instant = Instant.now()): List<TrendPoint> = emptyList()
     /** 今天每小时前台使用分钟数（24 格，屏幕时间样式）。 */
     suspend fun usageByHour(now: Instant = Instant.now()): List<Int>
     // ---- 第二批：使用统计（屏幕/后台口径） ----
@@ -599,6 +635,9 @@ interface UsageRepository {
     suspend fun batteryHourRows(dayId: String, now: Instant = Instant.now()): List<BatteryMath.HourDrain>
     /** 指定日应用耗电排行（当日差值口径；mAh 不可得时仍返回行供 UI 排序/显示）。 */
     suspend fun batteryAppsBetween(dayId: String, now: Instant = Instant.now()): List<BatteryAppRow>
+    /** 今日（当天起点至现在）每 UID 耗电增量（当前累计 − 今日起点；系统统计今天重新开始时直接用当前累计）。 */
+    suspend fun batteryTodayUsage(now: Instant = Instant.now()): BatteryTodayUsage =
+        BatteryTodayUsage(rows = appPowerUsage(now), available = true)
     /** 逐应用耗电（系统累计口径，mAh）：su 直读 dumpsys batterystats --charged 的 Estimated power use 段，按包名映射，耗电降序。 */
     suspend fun appPowerUsage(now: Instant = Instant.now()): List<BatteryAppRow>
     /** 首页「应用活动（耗电估算）」卡专用：带实际口径与回退标记（刚充满插电回退「上次拔电」）。 */

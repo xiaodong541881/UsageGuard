@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 /** 待机耗电监测：熄屏且未充电时自动记录，亮屏或接通电源时结束。只记录电量变化，不修改系统设置。 */
 class StandbyStateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // 冷启动/进程被系统拉起时 AppGraph 可能还没初始化，先建一次再取库，避免静默丢事件
+        if (AppGraph.database == null) runCatching { AppGraph.init(context.applicationContext) }
         val dao = AppGraph.database?.usageDao() ?: return
         val action = intent.action ?: return
         val pending = goAsync()

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.IntentFilter
 import com.usageguard.core.adb.AdbPairingHost
+import com.usageguard.crash.CrashReporter
 import com.usageguard.core.adb.AirModePairingManager
 import com.usageguard.data.repo.AppGraph
 import com.usageguard.data.repo.BatteryFullChargeStore
@@ -35,6 +36,8 @@ class UsageGuardApp : Application(), AdbPairingHost {
 
     override fun onCreate() {
         super.onCreate()
+        // 崩溃采集必须最先安装：越早能捕获到初始化阶段的闪退（本地私有目录，不联网）
+        CrashReporter.install(applicationContext)
         AppGraph.init(applicationContext)
         com.usageguard.update.UpdateManager.initialize(applicationContext)
         // 全 App 唯一充电状态源：sticky 初始化 + 动态广播实时更新（插拔立即生效；页面 ON_RESUME 可 refresh 兜底）

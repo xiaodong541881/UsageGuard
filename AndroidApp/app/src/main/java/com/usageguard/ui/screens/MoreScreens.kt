@@ -348,9 +348,9 @@ internal fun openRootManager(context: Context) {
         runCatching { pm.getPackageInfo(it, 0) }.isSuccess
     }
     val ok = target != null && runCatching {
+        val li = pm.getLaunchIntentForPackage(target) ?: return@runCatching
         context.startActivity(
-            pm.getLaunchIntentForPackage(target)!!
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         )
     }.isSuccess
     if (!ok) {
@@ -677,7 +677,7 @@ fun PrivacyScreen(
                         if (expanded == cat) {
                             val all = matrixApps(catGrants, disabled, apps)
                             if (all.isEmpty()) {
-                                EmptyState(text = "该类暂无应用")
+                                EmptyState(text = "该类暂无应用：换个分类，或先把应用归类。")
                             } else {
                                 val shown = if (expandedAll) all else all.take(8)
                                 shown.forEach { pkg ->
@@ -780,7 +780,7 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
         if (all == null) {
             LoadingState("正在读取应用列表…")
         } else if (filtered.isEmpty()) {
-            EmptyState(text = "暂无匹配应用")
+            EmptyState(text = "暂无匹配应用：换个关键词，或清空搜索看全部。")
         } else {
             LazyColumn(
                 state = rememberPersistentLazyListState("MoreScreens.ExclusionsScreen.1"),
@@ -935,6 +935,13 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
     var persistent by remember { mutableStateOf(monitor.notifyPersistent) }
     var threshold by remember { mutableStateOf(monitor.notifyThreshold) }
     var dailyLimit by remember { mutableStateOf(monitor.notifyDailyLimit) }
+    val context = LocalContext.current
+    val running by monitor.state.collectAsState()
+    // 系统没给通知权限时，开关点了也不会出现条目，必须当面说明并提供跳转
+    val notifGranted = remember {
+        runCatching { androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled() }
+            .getOrDefault(true)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("MoreScreens.NotificationsScreen.1")).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -944,13 +951,38 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
             Column {
                 SwitchRow(
                     label = "常驻监控通知",
-                    secondLine = "通知栏常驻显示监控状态",
+                    secondLine = when {
+                        !notifGranted -> "系统未授予通知权限，开关不会生效"
+                        !running.running -> "监控运行中才显示，开关立即生效"
+                        persistent -> "通知栏与锁屏常驻显示监控和待机监测状态"
+                        else -> "监控与待机监测照常运行，只是不在通知栏显示"
+                    },
                     checked = persistent,
                     onCheckedChange = {
                         persistent = it
                         monitor.notifyPersistent = it
                     }
                 )
+                if (!notifGranted) {
+                    Text(
+                        "去系统通知设置开启本应用通知 →",
+                        fontSize = 12.sp, color = Primary, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(start = 16.dp, top = 6.dp, bottom = 8.dp)
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                                        ).apply {
+                                            putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            }
+                    )
+                }
                 InsetDivider()
                 Text("风险提醒阈值", fontSize = 14.sp, color = TextMain,
                     modifier = Modifier.padding(start = 16.dp, top = 12.dp))
@@ -1468,7 +1500,7 @@ fun PrivacyRiskScanScreen(repo: UsageRepository, monitor: MonitorManager?, onBac
             if (list == null) {
                 item { LoadingState("正在扫描已声明权限…") }
             } else if (list.isEmpty()) {
-                item { EmptyState("未发现声明敏感权限的应用") }
+                item { EmptyState("未发现声明敏感权限的应用：可切换分类或稍后重新扫描。") }
             } else {
                 items(list, key = { it.pkg }) { r ->
                     Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {

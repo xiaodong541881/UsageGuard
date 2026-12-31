@@ -249,6 +249,7 @@ fun buildPowerRows(
     for ((uidStr, mah) in validDisplay) {
         val uid = uidStr.toIntOrNull() ?: continue
         val pkgs = uidPkgs[uid] ?: continue
+        val pkgFirst = pkgs.firstOrNull() ?: continue
         val stat = statsByUid[uid]
         val mahLong = kotlin.math.round(mah).toLong()
         val pct = if (pctBase > 0.0) kotlin.math.round(mah * 100 / pctBase).toInt() else 0
@@ -257,7 +258,7 @@ fun buildPowerRows(
             pkgs.sumOf { foreground[it] ?: 0L }
         } else null
         rows += BatteryAppRow(
-            pkg = pkgs.first(),
+            pkg = pkgFirst,
             label = groupLabel,
             totalMah = mahLong,
             totalPercent = pct,

@@ -91,6 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.usageguard.crash.CrashReporter
 import com.usageguard.data.repo.BEHAVIOR_CATEGORIES
 import com.usageguard.data.repo.AppCategory
 import com.usageguard.data.category.AppCategoryCatalog
@@ -100,6 +101,7 @@ import com.usageguard.data.repo.AppRow
 import com.usageguard.data.repo.AppSort
 import com.usageguard.data.repo.TrafficSummary
 import com.usageguard.data.repo.trendForFilter
+import com.usageguard.data.repo.ChargingStatus
 import com.usageguard.data.repo.BatteryDayRow
 import com.usageguard.data.repo.BatteryStateRow
 import com.usageguard.data.repo.EventLogRow
@@ -130,6 +132,7 @@ import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppLabel
 import com.usageguard.ui.common.AppSegmentedControl
 import com.usageguard.ui.common.BgEventBadge
+import com.usageguard.ui.common.fmtAxisMin
 import com.usageguard.ui.common.CategoryIcon
 import com.usageguard.ui.common.Chevron
 import com.usageguard.ui.common.EmptyState
@@ -424,7 +427,6 @@ fun HomeScreen(
     onOpenStorage: () -> Unit = {},
 ) {
     val advanced = rememberAdvancedMode(monitor)
-    var refreshing by remember { mutableStateOf(false) }
     val appContext = LocalContext.current
     // 首帧直接使用上次快照（进程内缓存优先，其次磁盘快照），冷启动不先空白等待
     val initialSnapshot = remember(repo, range) {
@@ -435,6 +437,7 @@ fun HomeScreen(
     var state by remember(repo, range) { mutableStateOf(initialSnapshot?.home) }
     var sync by remember(repo, range) { mutableStateOf(initialSnapshot?.sync) }
     var daily by remember(repo, range) { mutableStateOf(initialSnapshot?.daily ?: emptyList()) }
+    var permDaily by remember(repo, range) { mutableStateOf<List<com.usageguard.domain.TrendPoint>>(emptyList()) }
     var recentEvents by remember(repo, range) { mutableStateOf(initialSnapshot?.recentEvents ?: emptyList()) }
     var batteryState by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryState) }
     var batteryDays by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryDays) }
@@ -463,46 +466,63 @@ fun HomeScreen(
         HomeSnapshotCache.put(repo, snap)
         runCatching { HomeDiskCache.save(appContext.applicationContext, snap) }
     }
-    // 进入首页加载一次：先等冷启动同步完成（已有缓存则先显示旧数据）→ 先出核心总览 → 其余卡片并行补齐；停留期间不再定时刷新
+    // 冷启动：先等同步闸门（最多 15 秒）→ 有缓存先显示旧快照 → 静默拉最新数据；
+    // 之后停留期间每 10 秒后台静默刷新一次：只替换数值，不清空旧值、不显示刷新/加载字样、不重建列表、不回顶部。
+    val silentTicks = remember { intArrayOf(0) }
     LaunchedEffect(range, repo) {
-        // 正常等冷启动同步完成再唯一一次加载；极端情况下同步卡住也最多等 15 秒，避免首页一直停在旧快照
+        suspend fun loadSilently(initial: Boolean) {
+            val now = Instant.now()
+            val coreT0 = System.currentTimeMillis()
+            // 跨零点或今日缺行时补采一次浅量当天用量，避免首页停在昨天数据（0 秒 / 旧更新时间）
+            runCatching { repo.refreshTodayUsageIfNeeded(now) }
+            // 第一段：只等首页总览，先让首屏主数据出现/更新
+            val loadedHome = runCatching { repo.home(range, now) }.getOrNull()
+            if (loadedHome != null) {
+                state = loadedHome
+            }
+            lastLoadedAt = System.currentTimeMillis()
+            if (initial) {
+                ColdStartHintState.homeFirstLoadDone = true
+                android.util.Log.w("UsageGuardPerf", "HomeScreen core ${System.currentTimeMillis() - coreT0}ms")
+            }
+            // 磁盘快照最多 60 秒落一次盘，避免 10 秒刷新反复写 JSON 卡主线程
+            if (initial || silentTicks[0] % 6 == 0) saveSnapshot()
+            silentTicks[0]++
+            // 第二段：同步摘要、趋势、最近事件、电池数据并行静默补齐
+            coroutineScope {
+                val s = async { runCatching { repo.syncInfo() }.getOrNull() }
+                val d = async {
+                    if (range != Range.TODAY) runCatching { repo.dailyUsage(range, now) }.getOrNull() else null
+                }
+                val pd = async {
+                    if (range != Range.TODAY) runCatching { repo.dailyPermissionCounts(range, now) }.getOrNull() else null
+                }
+                val e = async {
+                    runCatching { repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50) }.getOrNull()
+                }
+                val bs = async { runCatching { repo.currentBatteryState(now) }.getOrNull() }
+                val bd = async {
+                    val zoneId = ZoneId.systemDefault()
+                    val todayId = BatteryMath.DAY_FMT.format(now.atZone(zoneId).toLocalDate())
+                    val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
+                    runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull()
+                }
+                s.await()?.let { sync = it }
+                d.await()?.let { daily = it }
+                pd.await()?.let { permDaily = it }
+                e.await()?.let { recentEvents = it }
+                bs.await()?.let { batteryState = it }
+                bd.await()?.let { batteryDays = it }
+                lastLoadedAt = System.currentTimeMillis()
+            }
+        }
         withTimeoutOrNull(15_000L) { ColdStartSync.await() }
         val hasCache = HomeSnapshotCache.get(repo, range)?.home != null
         if (hasCache) delay(280) // 等转场动画结束再静默更新，避免抢主线程帧
-        refreshing = true
-        val coreT0 = System.currentTimeMillis()
-        val now = Instant.now()
-        // 第一段：只等首页总览，先让首屏所有主数据出现
-        val loadedHome = runCatching { repo.home(range, now) }.getOrNull()
-        if (loadedHome != null) state = loadedHome
-        lastLoadedAt = System.currentTimeMillis()
-        refreshing = false
-        ColdStartHintState.homeFirstLoadDone = true
-        android.util.Log.w("UsageGuardPerf", "HomeScreen core ${System.currentTimeMillis() - coreT0}ms cache=$hasCache")
-        saveSnapshot()
-        // 第二段：同步摘要、趋势、最近事件、电池卡片并行静默补齐
-        coroutineScope {
-            val s = async { runCatching { repo.syncInfo() }.getOrNull() }
-            val d = async {
-                if (range != Range.TODAY) runCatching { repo.dailyUsage(range, now) }.getOrNull() else null
-            }
-            val e = async {
-                runCatching { repo.eventLogRange(null, 0, System.currentTimeMillis(), null, 0, 50) }.getOrNull()
-            }
-            val bs = async { runCatching { repo.currentBatteryState(now) }.getOrNull() }
-            val bd = async {
-                val zoneId = ZoneId.systemDefault()
-                val todayId = BatteryMath.DAY_FMT.format(now.atZone(zoneId).toLocalDate())
-                val weekStart = BatteryMath.DAY_FMT.format(java.time.LocalDate.parse(todayId).minusDays(6))
-                runCatching { repo.batteryDaysBetween(weekStart, todayId, now) }.getOrNull()
-            }
-            s.await()?.let { sync = it }
-            d.await()?.let { daily = it }
-            e.await()?.let { recentEvents = it }
-            bs.await()?.let { batteryState = it }
-            bd.await()?.let { batteryDays = it }
-            lastLoadedAt = System.currentTimeMillis()
-            saveSnapshot()
+        loadSilently(initial = true)
+        while (true) {
+            delay(5_000L)
+            loadSilently(initial = false)
         }
     }
     // 首页专用合并（第 2 批第 3.4 项）：先取最近 50 条原始事件，再按同应用同秒同类合并
@@ -521,10 +541,6 @@ fun HomeScreen(
                     // 与「应用 / 记录」统一的无返回箭头大标题顶栏
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("首页", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                        if (refreshing && !ColdStartHintState.homeFirstLoadDone) {
-                            Spacer(Modifier.width(8.dp))
-                            Text("刷新中…", fontSize = 11.sp, color = TextFaint)
-                        }
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -613,7 +629,7 @@ fun HomeScreen(
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                ov?.let { fmtDuration(it.totalUsageMs) } ?: "正在读取…",
+                                ov?.let { fmtDuration(it.totalUsageMs) } ?: "—",
                                 style = tnum(MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)),
                                 color = TextMain
                             )
@@ -692,22 +708,30 @@ fun HomeScreen(
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
-                            val bs = batteryState
-                            val level = bs?.level
+                            // 直接订阅全局充电状态源：插电/拔电、电量变化时只重组这一行文字，
+                            // 不等首页整体刷新、不触发整页重绘（用户要求电池卡随状态即时更新）
+                            val chargeOn by ChargingStatus.charging.collectAsState()
+                            val levelNow by ChargingStatus.level.collectAsState()
+                            val plugTypeNow by ChargingStatus.plugged.collectAsState()
+                            val level = if (levelNow >= 0) levelNow else batteryState?.level
+                            // ChargingStatus 没拿到真实广播（如刚启动/未初始化）时回退到仓库快照，避免把「充电中」显示成「未充电」
+                            val liveKnown = levelNow >= 0 || plugTypeNow != 0
+                            val chargeNow = if (liveKnown) chargeOn else (batteryState?.charging ?: chargeOn)
+                            val plugNow = if (plugTypeNow != 0) plugTypeNow else (batteryState?.plugType ?: 0)
                             // 复测修正：充电时不带括号（避免"（交流）"被折行）——主行只到"充电中"，
                             // 插头类型作为行内小标签紧随其后；充电/未充电主行位置字重一致、高度不抖动
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "电量 ${level?.let { "$it%" } ?: "读取中…"} · ${plugShort(bs?.charging)}",
+                                    "电量 ${level?.let { "$it%" } ?: "—"} · ${plugShort(chargeNow)}",
                                     style = tnum(MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)),
                                     color = TextMain,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (bs?.charging == true && bs.plugType != null && bs.plugType != 0) {
+                                if (chargeNow && plugNow != 0) {
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        plugTypeName(bs.plugType),
+                                        plugTypeName(plugNow),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = Primary,
                                         modifier = Modifier
@@ -720,7 +744,8 @@ fun HomeScreen(
                             Spacer(Modifier.height(4.dp))
                             val todayId = BatteryMath.DAY_FMT.format(homeNow.atZone(zone).toLocalDate())
                             val yesterdayId = BatteryMath.DAY_FMT.format(homeNow.atZone(zone).toLocalDate().minusDays(1))
-                            val cur = batteryDays?.firstOrNull { it.dayId == todayId }?.drainPercent
+                            val todayRow = batteryDays?.firstOrNull { it.dayId == todayId }
+                            val cur = todayRow?.drainPercent
                             val prev = batteryDays?.firstOrNull { it.dayId == yesterdayId }?.drainPercent
                             val delta = BatteryMath.deltaPoints(cur, prev)
                             Text(
@@ -728,8 +753,9 @@ fun HomeScreen(
                                     append("今日耗电 ")
                                     when {
                                         cur != null -> append("$cur%")
-                                        bs?.charging == true -> append("充电中，暂未产生放电")
-                                        else -> append("系统暂无完整放电区间")
+                                        todayRow?.rising == true -> append("未耗电（充电，电量上升）")
+                                        chargeNow -> append("充电中，暂未产生放电")
+                                        else -> append("电量快照不足，暂无今日耗电")
                                     }
                                     delta?.let {
                                         append(" · 较昨日全天 ")
@@ -747,7 +773,13 @@ fun HomeScreen(
                     item {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
-                                Text("今日权限访问（按小时）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "今日权限访问（按小时）",
+                                        fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 Spacer(Modifier.height(10.dp))
                                 TimelineCurve(ov.hourly, valueLabel = "权限访问", valueFormatter = { "$it 次" })
                             }
@@ -757,12 +789,28 @@ fun HomeScreen(
                     item {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
-                                Text(
-                                    if (range == Range.WEEK) "本周使用时长（按天）" else "本月使用时长（按天）",
-                                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        when (range) {
+                                            Range.WEEK -> "本周权限访问（按天）"
+                                            Range.MONTH -> "本月权限访问（按天）"
+                                            else -> "总共权限访问（按天）"
+                                        },
+                                        fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 Spacer(Modifier.height(10.dp))
-                                TrendBars(daily)
+                                // 与「今日权限访问」同一套曲线样式：按天统计权限访问次数（单位：次）
+                                val points = permDaily
+                                TimelineCurve(
+                                    values = IntArray(points.size) { points[it].ms.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt() },
+                                    labels = points.map { it.label },
+                                    emptyText = "该时间范围暂无权限访问记录",
+                                    valueLabel = "权限访问",
+                                    valueFormatter = { c -> "$c 次" },
+                                    axisFormatter = { c -> "$c" },
+                                )
                             }
                         }
                     }
@@ -969,14 +1017,18 @@ fun AppsScreen(
     val cached = remember(cacheKey) { AppsSnapshotCache.get(cacheKey) }
     // 其他用户应用也做内存缓存：从详情/管理页返回时先显示上次快照，不再闪整页「正在读取」或把列表顶回顶部
     val cachedOther = remember(cacheKey) { AppsOtherCache.get(cacheKey) }
-    var refreshing by remember { mutableStateOf(false) }
-    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(initialValue = cached, cached, range, refreshKey) {
-        refreshing = true
+    // 磁盘快照：进程刚起（内存缓存为空）时先用上次真实列表铺满首屏，再在后台静默更新一次
+    val appCtx = LocalContext.current.applicationContext
+    val diskSnapshot = remember { AppsDiskCache.load(appCtx) }
+    val initialOverview = cached ?: diskSnapshot?.let { it.all to it.uninstalled }
+    val initialOther = cachedOther ?: diskSnapshot?.other
+    val overviewState by produceState<Pair<List<AppRow>, List<AppRow>>?>(
+        initialValue = initialOverview, initialOverview, range, refreshKey
+    ) {
         runCatching { repo.appsOverview(range, Instant.now()) }.getOrNull()?.let {
             value = it
             AppsSnapshotCache.put(cacheKey, it)
         }
-        refreshing = false
         ColdStartHintState.appsFirstLoadDone = true
     }
     val all = overviewState?.first ?: emptyList()
@@ -984,7 +1036,7 @@ fun AppsScreen(
     val allPkgs = remember(all) { all.map { it.pkg } }
     val uninstalled = overviewState?.second ?: emptyList()
     val uninstalledLoaded = overviewState != null
-    val otherState by produceState<List<AppRow>?>(initialValue = cachedOther, cachedOther, range, refreshKey) {
+    val otherState by produceState<List<AppRow>?>(initialValue = initialOther, initialOther, range, refreshKey) {
         runCatching { repo.otherUserApps(range, Instant.now()) }.getOrNull()?.let {
             value = it
             AppsOtherCache.put(cacheKey, it)
@@ -992,6 +1044,13 @@ fun AppsScreen(
     }
     val otherUsers = otherState ?: emptyList()
     val otherLoaded = otherState != null
+    // 两份都拿到后落一次盘（不阻塞 UI，失败忽略）
+    val diskContext = LocalContext.current.applicationContext
+    LaunchedEffect(overviewState, otherState) {
+        val ov = overviewState ?: return@LaunchedEffect
+        val other = otherState ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) { AppsDiskCache.save(diskContext, ov.first, ov.second, other) }
+    }
     val totalPkgCount = remember(all, uninstalled, otherUsers) {
         (all.map { it.pkg } + uninstalled.map { it.pkg } + otherUsers.map { it.pkg }).toSet().size
     }
@@ -1055,11 +1114,7 @@ fun AppsScreen(
             Text("应用", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.weight(1f))
             Text(
-                when {
-                    !allLoaded || !otherLoaded -> if (!ColdStartHintState.appsFirstLoadDone) "正在读取应用列表…" else ""
-                    refreshing && !ColdStartHintState.appsFirstLoadDone -> "共 ${totalPkgCount} 个包 · 刷新中…"
-                    else -> "共 ${totalPkgCount} 个包"
-                },
+                if (allLoaded || otherLoaded) "共 ${totalPkgCount} 个包" else "",
                 fontSize = 13.sp, color = TextSub
             )
         }
@@ -1129,7 +1184,7 @@ fun AppsScreen(
         Spacer(Modifier.height(8.dp))
         // 8. 列表控制行：左「共 N 个应用」，右排序下拉入口（选中项蓝色高亮 + 对勾；点外部/返回键关闭）
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text(if (!allLoaded) "正在加载应用…" else "共 ${baseRows.size} 个应用", fontSize = 13.sp, color = TextFaint)
+            Text(if (!allLoaded) "—" else "共 ${baseRows.size} 个应用", fontSize = 13.sp, color = TextFaint)
             Spacer(Modifier.weight(1f))
             // v2.3.0：分类筛选按钮（选中后显示分类名，可清除；按钮文案不写「全部分类」）
             val selectedCat = categories.firstOrNull { it.id == categoryFilterId }
@@ -1195,14 +1250,15 @@ fun AppsScreen(
         Spacer(Modifier.height(12.dp))
         // 9. 所有应用放在一个白色大圆角容器内，按来源分组；组与组、行与行之间用细分割线。
         //    搜索/筛选无结果时不渲染空容器，显示统一空态文案
-        if (!allLoaded || !otherLoaded) {
+        // 只有连磁盘快照都没有（首次安装/清数据后）才出加载态；有旧列表时直接铺满再静默更新
+        if (!allLoaded && !otherLoaded) {
             LoadingState("正在读取已安装、其他用户与已卸载应用…", modifier = Modifier.fillMaxWidth().padding(top = 40.dp))
         } else if (state.isEmpty()) {
-            EmptyState("暂无匹配应用", modifier = Modifier.fillMaxWidth())
+            EmptyState("暂无匹配应用：换个关键词或清空筛选。", modifier = Modifier.fillMaxWidth())
         } else {
             Card(Modifier.fillMaxWidth()) {
                 LazyColumn(Modifier.fillMaxWidth(),
-    state = rememberPersistentLazyListState("Screens.AppsScreen.1")
+    state = rememberPersistentLazyListState("Screens.AppsScreen.1", ready = allLoaded)
 ) {
                     var firstGroup = true
                     sourceOrder.forEach { src ->
@@ -1265,6 +1321,95 @@ private object AppsOtherCache {
     private var data: List<AppRow>? = null
     @Synchronized fun get(k: String): List<AppRow>? = if (key == k) data else null
     @Synchronized fun put(k: String, v: List<AppRow>) { key = k; data = v }
+}
+
+/**
+ * 应用页磁盘快照：进程刚启动时内存缓存必然为空，这里落盘一份（24 小时内有效），
+ * 冷启动首帧直接用上次真实列表铺满，再在后台静默更新一次，不再整页转圈。
+ * 跨天仍先显示旧列表（不空白），随后由静默更新替换。
+ */
+private object AppsDiskCache {
+    private const val PREFS = "usageguard_apps_cache"
+    private const val KEY = "apps_v1"
+    private const val MAX_AGE_MS = 24L * 3600_000L
+
+    data class Snapshot(
+        val all: List<AppRow>,
+        val uninstalled: List<AppRow>,
+        val other: List<AppRow>,
+        val savedAt: Long,
+    )
+
+    fun load(context: Context): Snapshot? = runCatching {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY, null) ?: return null
+        val root = JSONObject(raw)
+        val savedAt = root.optLong("savedAt", 0L)
+        if (savedAt <= 0L) return null
+        if (System.currentTimeMillis() - savedAt !in 0 until MAX_AGE_MS) return null
+        Snapshot(
+            all = rowsFromJson(root.optJSONArray("all")),
+            uninstalled = rowsFromJson(root.optJSONArray("uninstalled")),
+            other = rowsFromJson(root.optJSONArray("other")),
+            savedAt = savedAt,
+        ).takeIf { it.all.isNotEmpty() }
+    }.getOrNull()
+
+    fun save(context: Context, all: List<AppRow>, uninstalled: List<AppRow>, other: List<AppRow>) = runCatching {
+        val root = JSONObject()
+        root.put("savedAt", System.currentTimeMillis())
+        root.put("all", rowsToJson(all))
+        root.put("uninstalled", rowsToJson(uninstalled))
+        root.put("other", rowsToJson(other))
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, root.toString()).apply()
+    }
+
+    private fun rowsToJson(rows: List<AppRow>): JSONArray {
+        val arr = JSONArray()
+        rows.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("pkg", r.pkg)
+                put("label", r.label)
+                put("usageMs", r.usageMs)
+                put("launches", r.launches)
+                put("score", r.score)
+                put("level", r.level.name)
+                r.installer?.let { put("installer", it) }
+                put("isSystem", r.isSystem)
+                put("isDisabled", r.isDisabled)
+                put("isSuspended", r.isSuspended)
+                put("lastUsedAt", r.lastUsedAt)
+                r.source?.let { put("source", it.name) }
+                put("bgCalls", r.bgCalls)
+                put("userId", r.userId)
+            })
+        }
+        return arr
+    }
+
+    private fun rowsFromJson(arr: JSONArray?): List<AppRow> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val pkg = o.optString("pkg").ifBlank { return@mapNotNull null }
+            AppRow(
+                pkg = pkg,
+                label = o.optString("label", pkg),
+                usageMs = o.optLong("usageMs", 0L),
+                launches = o.optInt("launches", 0),
+                score = o.optInt("score", 0),
+                level = runCatching { RiskLevel.valueOf(o.optString("level", "NORMAL")) }.getOrDefault(RiskLevel.NORMAL),
+                installer = o.optString("installer").ifBlank { null },
+                isSystem = o.optBoolean("isSystem", false),
+                isDisabled = o.optBoolean("isDisabled", false),
+                isSuspended = o.optBoolean("isSuspended", false),
+                lastUsedAt = o.optLong("lastUsedAt", 0L),
+                source = runCatching { AppSource.valueOf(o.optString("source", "")) }.getOrNull(),
+                bgCalls = o.optInt("bgCalls", 0),
+                userId = o.optInt("userId", 0),
+            )
+        }
+    }
 }
 private fun sortLabel(s: AppSort): String = when (s) {
     AppSort.USAGE -> "使用时长"
@@ -1904,7 +2049,7 @@ internal fun RecordsTrafficView(traffic: TrafficSummary?, onOpenNet: (String) ->
                 }
             }
         } else if (sortedRows.isEmpty()) {
-            item { EmptyState("该时间范围暂无流量记录", modifier = Modifier.fillMaxWidth()) }
+            item { EmptyState("该时间范围暂无流量记录：换更长时间范围，或确认监控已开启。", modifier = Modifier.fillMaxWidth()) }
         } else {
             items(sortedRows, key = { it.pkg }) { row -> TrafficRowItem(row, sortMode, onClick = { onOpenNet(row.pkg) }) }
             item {

@@ -30,10 +30,13 @@ class Migration23Test {
 
         // Room 打开 v2 库 → 自动执行 MIGRATION_2_3 升到 v3
         val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, DB_NAME)
-            .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
+            .addMigrations(
+                AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+            )
             .build()
         val db = roomDb.openHelper.writableDatabase
-        assertEquals(5, db.version)
+        assertEquals(6, db.version)
         try {
             // 1) 旧数据完整保留
             db.query("SELECT pkg, date, foregroundMs, launches FROM app_daily_usage ORDER BY pkg").use { c ->
@@ -94,6 +97,14 @@ class Migration23Test {
                 "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'index_app_battery_snapshot_day_id_pkg'"
             ).use { c ->
                 assertTrue("唯一索引应存在", c.moveToFirst())
+            }
+
+            // 5) v5 → v6：standby_record 新增起止快照列（可空）
+            db.query("PRAGMA table_info(standby_record)").use { c ->
+                val cols = HashMap<String, String>()
+                while (c.moveToNext()) cols[c.getString(1)] = c.getString(3) // name -> notnull
+                assertTrue("startSnapshot 应存在", cols.containsKey("startSnapshot"))
+                assertTrue("endSnapshot 应存在", cols.containsKey("endSnapshot"))
             }
         } finally {
             db.close()

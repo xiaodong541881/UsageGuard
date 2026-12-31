@@ -98,7 +98,7 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(24.dp))
         }
     } else {
-        val key = sub!!
+        val key = sub ?: return
         val title = items.first { it.first == key }.second
         var enabled by remember(key, tick) { mutableStateOf(prefs.getBoolean("reminder_$key", false)) }
         var value by remember(key, tick) { mutableStateOf(prefs.getInt("reminder_${key}_value", defaultReminderValue(key))) }

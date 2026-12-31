@@ -30,6 +30,9 @@ object ChargingStatus {
     /** 当前插电类型（EXTRA_PLUGGED，0=未插电）。 */
     val plugged = MutableStateFlow(0)
 
+    /** 当前电量百分比（0~100，-1 表示暂时读不到）。随电池广播实时更新，供首页电池卡即时刷新。 */
+    val level = MutableStateFlow(-1)
+
     @Volatile
     private var initialized = false
 
@@ -63,7 +66,14 @@ object ChargingStatus {
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
             ?: BatteryManager.BATTERY_STATUS_UNKNOWN
         val pl = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val rawLevel = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
         plugged.value = pl
+        level.value = if (rawLevel >= 0 && scale > 0) {
+            (rawLevel * 100f / scale).toInt().coerceIn(0, 100)
+        } else {
+            -1
+        }
         charging.value = isCharging(status, pl)
     }
 
@@ -71,5 +81,6 @@ object ChargingStatus {
         initialized = false
         charging.value = false
         plugged.value = 0
+        level.value = -1
     }
 }

@@ -150,7 +150,30 @@ class MonitorManager(
         get() = prefs.getBoolean(KEY_NOTIFY_PERSISTENT, true)
         set(value) {
             prefs.edit().putBoolean(KEY_NOTIFY_PERSISTENT, value).apply()
+            // 立即生效：打开→马上按当前状态发一条；关闭→马上清掉已显示的常驻通知。
+            // 旧实现只写开关，通知要等下一个同步节拍才变，且关掉后反而清不掉。
+            if (value) {
+                // 打开：先把两个常驻通道确保为可见（MIN），再补发监控通知，并让待机服务重新进入前台
+                com.usageguard.notify.Notifier.applyStatusChannels(appContext, true)
+                if (_state.value.running) {
+                    com.usageguard.notify.Notifier.postMonitorStatus(appContext, monitorStatusText())
+                }
+                StandbyMonitorService.ensureRunning(appContext)
+            } else {
+                // 关闭：直接取消两条常驻通知，并让待机服务退出前台（不再用 IMPORTANCE_NONE 隐藏前台服务通知）
+                com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
+                StandbyMonitorService.hideNotificationNow(appContext)
+            }
         }
+
+    /** 常驻通知正文（事件数 + 最近同步时刻，口径与库内一致）。 */
+    fun monitorStatusText(): String {
+        val st = _state.value
+        val ts = if (st.lastSyncAt > 0L) st.lastSyncAt else System.currentTimeMillis()
+        val hhmm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(ts))
+        return "本次已采集 ${st.eventCount} 条事件 · 最近同步 $hhmm"
+    }
 
     /** 异常提醒阈值（风险分 0-100；0=全部异常都提醒）。 */
     var notifyThreshold: Int
@@ -371,9 +394,10 @@ class MonitorManager(
             .putBoolean(KEY_AUTOSTART, false)
             .apply()
         _state.update { it.copy(advanced = false, running = false, starting = false) }
+        // 停止监控/切回基础模式：常驻通知一律清除（旧实现只在开关为开时才清，关掉开关反而留下残留通知）
+        appScope.launch { com.usageguard.notify.Notifier.clearMonitorStatus(appContext) }
         if (!wasAdvanced) return
         appScope.launch {
-            com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
             runCatching { probe.service.value?.shutdown() }
             launchShellForMethod(stopMethod, STOP_COMMAND)
             _state.update { it.copy(running = false, starting = false) }
@@ -642,11 +666,7 @@ class MonitorManager(
                 // 常驻状态通知在每个同步节拍都刷新（含空批次），避免“已采集/最近同步”停留在旧缓存；
                 // 通知内容不含时长，事件口径与库内一致，采集停止/进程被杀由 stop() 清除该通知。
                 if (notifyPersistent) {
-                    com.usageguard.notify.Notifier.postMonitorStatus(
-                        appContext,
-                        "本次已采集 ${_state.value.eventCount} 条事件 · 最近同步 " +
-                            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date()),
-                    )
+                    com.usageguard.notify.Notifier.postMonitorStatus(appContext, monitorStatusText())
                 }
                 afterSeq = json.optLong("last", afterSeq)
                 prefs.edit().putLong(KEY_EPOCH, epoch).putLong(KEY_SEQ, afterSeq).apply()
@@ -658,7 +678,7 @@ class MonitorManager(
             if (!_state.value.running) break
             if (deadStreak >= 3) {
                 _state.update { it.copy(running = false, problem = "探针已断开，采集已停止") }
-                if (notifyPersistent) com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
+                com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
                 break
             }
             // 电池快照兜底：ACTION_BATTERY_CHANGED 动态接收器随进程存活采集；
@@ -671,7 +691,7 @@ class MonitorManager(
                     quietNow = { inDndWindow() },
                 )
             }
-            delay(30_000L)
+            delay(5_000L)
         }
     }
 

@@ -102,7 +102,7 @@ fun SystemHistoryScreen(
         when (val s = ui) {
             is HistoryUi.Loading -> LoadingState("正在加载…", modifier = Modifier.fillMaxWidth())
             is HistoryUi.Error -> ErrorState(s.message, modifier = Modifier.fillMaxWidth())
-            is HistoryUi.Empty -> EmptyState("暂无系统历史记录（可能系统未保留，或需先开始监控）。", modifier = Modifier.fillMaxWidth())
+            is HistoryUi.Empty -> EmptyState("暂无系统历史记录：先开始监控，系统保留的历史会逐条出现在这里。", modifier = Modifier.fillMaxWidth())
             is HistoryUi.Loaded -> LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)

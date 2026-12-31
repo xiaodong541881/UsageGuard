@@ -196,7 +196,10 @@ class RealUsageRepository(
     private val appContext = context.applicationContext
     private val zone: ZoneId = ZoneId.systemDefault()
     val database: AppDatabase = database ?: Room.databaseBuilder(appContext, AppDatabase::class.java, "usage_guard.db")
-        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
+        .addMigrations(
+            AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4,
+            AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6,
+        )
         .build()
     private val dao = this.database.usageDao()
     private val pm = appContext.packageManager
@@ -1497,21 +1500,88 @@ class RealUsageRepository(
                 )
             }
         }
-    override suspend fun dailyUsage(range: Range, now: Instant): List<TrendPoint> =
+    @Volatile private var lastUsageCollectedDay: String? = null
+    override suspend fun refreshTodayUsageIfNeeded(now: Instant) = withContext(Dispatchers.IO) {
+        val today = now.atZone(zone).toLocalDate().format(fmt)
+        val rows = dao.usageBetween(today, today)
+        if (lastUsageCollectedDay != today || rows.isEmpty()) {
+            val usage = runCatching { UsageStatsCollector(appContext).collectDailyUsage(2, zone) }.getOrNull()
+            if (!usage.isNullOrEmpty()) {
+                dao.upsertDailyUsage(usage)
+                lastUsageCollectedDay = today
+            }
+        }
+    }
+    override suspend fun permissionCountDaysBetween(from: String, to: String, now: Instant): List<BgCallDay> =
         withContext(Dispatchers.IO) {
+            val startMs = LocalDate.parse(from).atStartOfDay(zone).toInstant().toEpochMilli()
+            val endMs = LocalDate.parse(to).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1
+            val byDay = HashMap<String, Int>()
+            dao.permissionEventsBetween(startMs, endMs).forEach { ev ->
+                val d = Instant.ofEpochMilli(ev.timestamp).atZone(zone).toLocalDate().format(fmt)
+                byDay[d] = (byDay[d] ?: 0) + 1
+            }
+            byDay.entries.sortedBy { it.key }.map { BgCallDay(it.key, it.value) }
+        }
+    override suspend fun dailyPermissionCounts(range: Range, now: Instant): List<TrendPoint> =
+        withContext(Dispatchers.IO) {
+            if (range == Range.TODAY) return@withContext emptyList()
             val today = now.atZone(zone).toLocalDate()
+            val rows = dao.allDailyUsage()
             val (from, days) = when (range) {
-                Range.TODAY -> return@withContext emptyList()
                 Range.WEEK -> today.with(java.time.DayOfWeek.MONDAY) to 7
-                else -> today.withDayOfMonth(1) to today.lengthOfMonth()
+                Range.MONTH -> today.withDayOfMonth(1) to today.lengthOfMonth()
+                Range.ALL -> {
+                    val earliest = rows
+                        .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+                        .minOrNull()
+                    val start = when {
+                        earliest == null -> today
+                        earliest.isAfter(today) -> today
+                        else -> earliest
+                    }
+                    start to (java.time.temporal.ChronoUnit.DAYS.between(start, today).toInt() + 1).coerceAtLeast(1)
+                }
+                Range.TODAY -> return@withContext emptyList()
             }
             val to = from.plusDays((days - 1).toLong())
-            val byDay = dao.allDailyUsage()
+            val counts = permissionCountDaysBetween(from.format(fmt), to.format(fmt), now).associate { it.date to it.count.toLong() }
+            val fmtLabel = java.time.format.DateTimeFormatter.ofPattern(if (range == Range.MONTH) "dd" else "MM-dd")
+            (0 until days).map { i ->
+                val day = from.plusDays(i.toLong())
+                TrendPoint(day.format(fmtLabel), counts[day.format(fmt)] ?: 0L)
+            }
+        }
+    override suspend fun dailyUsage(range: Range, now: Instant): List<TrendPoint> =
+        withContext(Dispatchers.IO) {
+            if (range == Range.TODAY) return@withContext emptyList()
+            val today = now.atZone(zone).toLocalDate()
+            val rows = dao.allDailyUsage()
+            val (from, days) = when (range) {
+                Range.WEEK -> today.with(java.time.DayOfWeek.MONDAY) to 7
+                Range.MONTH -> today.withDayOfMonth(1) to today.lengthOfMonth()
+                // 总共：从最早一天有记录起按天铺到今天是真实口径（旧实现落到“本月”，
+                // 导致「总共」显示的是本月数据）
+                Range.ALL -> {
+                    val earliest = rows
+                        .mapNotNull { runCatching { java.time.LocalDate.parse(it.date) }.getOrNull() }
+                        .minOrNull()
+                    val start = when {
+                        earliest == null -> today
+                        earliest.isAfter(today) -> today
+                        else -> earliest
+                    }
+                    start to (java.time.temporal.ChronoUnit.DAYS.between(start, today).toInt() + 1).coerceAtLeast(1)
+                }
+                Range.TODAY -> return@withContext emptyList()
+            }
+            val to = from.plusDays((days - 1).toLong())
+            val byDay = rows
                 .filter { it.date in from.format(fmt)..to.format(fmt) }
                 .groupBy { it.date }
-                .mapValues { (_, rows) -> rows.sumOf { it.foregroundMs } }
+                .mapValues { (_, dayRows) -> dayRows.sumOf { it.foregroundMs } }
             val fmtLabel = java.time.format.DateTimeFormatter.ofPattern(
-                if (range == Range.WEEK) "MM-dd" else "dd"
+                if (range == Range.MONTH) "dd" else "MM-dd"
             )
             (0 until days).map { i ->
                 val day = from.plusDays(i.toLong())
@@ -1856,6 +1926,7 @@ class RealUsageRepository(
                         chargeTransitions = BatteryMath.chargeTransitions(rows),
                         firstLevel = ordered.firstOrNull()?.level,
                         lastLevel = ordered.lastOrNull()?.level,
+                        rising = drain.rising,
                     )
                 }
                 .sortedBy { it.dayId }
@@ -1865,46 +1936,137 @@ class RealUsageRepository(
             val snaps = mergedBatterySnapshots(dayId, dayId, now.toEpochMilli())
             BatteryMath.hourDrains(snaps, now.toEpochMilli())
         }
+    /** 包名是否系统应用（FLAG_SYSTEM；查询失败按非系统处理）。 */
+    private fun isSystemApp(pkg: String): Boolean = runCatching {
+        (pm.getApplicationInfo(pkg, 0).flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+    }.getOrDefault(false)
+    /** 无包名的系统 UID 显示名（只用于 UID < 10000 的系统组件）。 */
+    private fun systemUidLabel(uid: Int): String = when (uid) {
+        1000 -> "Android 系统"
+        1001 -> "电话与短信存储"
+        1002 -> "蓝牙"
+        1013 -> "媒体服务"
+        1016 -> "Wi-Fi"
+        1019 -> "NFC"
+        1027 -> "网络堆栈"
+        1068 -> "媒体存储"
+        1073 -> "网络管理"
+        else -> "系统组件 UID $uid"
+    }
     /**
-     * 应用电池当日差值（mAh）：dumpsys batterystats 当日累计 - 基线累计。
-     * 基线规则：无基线→首日存基线返回未知；系统重置（任一 uid 累计 < 基线）→重置基线当日未知；
-     * 基线日与目标日相差 >1 天→基线过旧重置；目标日早于基线日→无法归因返回。
-     * 当日/次日可归因 → 差值入库，随后基线推进为当前累计（下次以新基线算差值）。
+     * 今日（当天起点至现在）每 UID 耗电增量：
+     *  - 系统统计起点（Start clock time）就在今天：当前累计本身即今天 0 点以来，直接使用；
+     *  - 否则用「当前累计 − 今天起点累计」：今天第一次读取时把当前累计记为今日起点（baselineStarted，暂无增量），
+     *    之后同一天每次读取重算增量；任一 uid 回退视为系统今天清零（reset=true，以当前为新起点，不拿旧值顶替）。
+     *  - 增量 > 0 的 UID 产出：能解析到包名的按包名（共享 UID 合并到第一个包）；UID < 10000 且无包名的产出 "system:<uid>" 系统组件行。
+     * 只有基础模式或系统电池统计通道不可用/解析不到时返回 available=false，不造假。
      */
-    private suspend fun ensureAppBatterySnapshots(dayId: String, now: Instant) {
-        if (dao.appBatterySnapshotsOfDay(dayId).isNotEmpty()) return
-        val dump = systemQuery.batteryStatsDump() ?: return
-        val parsed = BatteryStatsParser.parse(dump)
-        val curByUid = parsed.uids.mapNotNull { st -> st.totalMah?.let { st.uid to it } }.toMap()
-        if (curByUid.isEmpty()) return
-        val baseline = batteryBaseline.read()
-        if (baseline == null) {
-            batteryBaseline.save(dayId, curByUid)
-            return
+    override suspend fun batteryTodayUsage(now: Instant): BatteryTodayUsage = withContext(Dispatchers.IO) {
+        if (!advanced()) return@withContext BatteryTodayUsage(available = false)
+        val dump = runCatching { systemQuery.batteryStatsDump() }.getOrNull()
+        if (dump.isNullOrBlank()) return@withContext BatteryTodayUsage(available = false)
+        val parsed = runCatching { BatteryStatsParser.parse(dump) }.getOrNull()
+            ?: return@withContext BatteryTodayUsage(available = false)
+        val curByUid: Map<Int, Long> = parsed.uids.mapNotNull { st -> st.totalMah?.let { st.uid to it } }.toMap()
+        if (curByUid.isEmpty()) return@withContext BatteryTodayUsage(available = false)
+        val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+        val startOfDayMs = now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+        val statsStart = BatteryStatsParser.startClockTime(dump)
+        var reset = false
+        var baselineStarted = false
+        var baselineAt: Long? = null
+        val deltaByUid: Map<Int, Long> = if (statsStart != null && statsStart >= startOfDayMs) {
+            baselineAt = statsStart
+            curByUid
+        } else {
+            val base = batteryBaseline.read()
+            if (base == null) {
+                batteryBaseline.save(todayId, curByUid, now.toEpochMilli())
+                baselineStarted = true
+                baselineAt = now.toEpochMilli()
+                emptyMap()
+            } else {
+                val dayDiff = runCatching {
+                    java.time.temporal.ChronoUnit.DAYS.between(
+                        java.time.LocalDate.parse(base.dayId), java.time.LocalDate.parse(todayId)
+                    )
+                }.getOrDefault(0L)
+                val anyReset = curByUid.any { (uid, cur) -> base.uids[uid]?.let { cur < it } == true }
+                if (dayDiff > 0L || anyReset) {
+                    // 起点不是今天（今天首次读取）或系统统计今天被清零：以当前累计记为今天起点
+                    batteryBaseline.save(todayId, curByUid, now.toEpochMilli())
+                    if (dayDiff > 0L || base.dayId != todayId) {
+                        baselineStarted = true
+                        baselineAt = now.toEpochMilli()
+                    } else {
+                        reset = true
+                        baselineAt = now.toEpochMilli()
+                    }
+                    emptyMap()
+                } else {
+                    baselineAt = base.savedAt
+                    BatteryMath.dailyAttribution(base.uids, curByUid).delta
+                }
+            }
         }
-        val (refDay, refMap) = baseline
-        if (curByUid.any { (uid, cur) -> refMap[uid]?.let { cur < it } == true }) {
-            batteryBaseline.save(dayId, curByUid)
-            return
-        }
-        val dayDiff = java.time.temporal.ChronoUnit.DAYS.between(
-            java.time.LocalDate.parse(refDay), java.time.LocalDate.parse(dayId)
-        )
-        when {
-            dayDiff > 1L -> { batteryBaseline.save(dayId, curByUid); return }
-            dayDiff < 0L -> return
-        }
-        val delta = BatteryMath.dailyAttribution(refMap, curByUid).delta
-        val rows = parsed.uids.mapNotNull { st ->
+        // 包名 / 系统组件合并（同包求和）
+        val merged = LinkedHashMap<String, Pair<String, Long>>()
+        for (st in parsed.uids) {
+            val mah = deltaByUid[st.uid] ?: continue
+            if (mah <= 0L) continue
             val pkgs = runCatching { pm.getPackagesForUid(st.uid) }.getOrNull()
-            val pkg = pkgs?.firstOrNull() ?: return@mapNotNull null
-            val mah = delta[st.uid] ?: return@mapNotNull null
-            if (mah <= 0L) return@mapNotNull null
-            AppBatterySnapshot(dayId = dayId, pkg = pkg, totalMah = mah)
+            val pkg: String
+            val label: String
+            if (!pkgs.isNullOrEmpty()) {
+                pkg = pkgs.first()
+                label = runCatching { labelOf(pkg) }.getOrDefault(pkg)
+            } else if (st.uid in 1000..9999) {
+                pkg = "system:${st.uid}"
+                label = systemUidLabel(st.uid)
+            } else continue // 已卸载残留 uid（无包名）不产出
+            val prev = merged[pkg]
+            merged[pkg] = (label) to ((prev?.second ?: 0L) + mah)
         }
-        if (refDay != dayId) batteryBaseline.save(dayId, curByUid)
-        if (rows.isNotEmpty()) rows.forEach {
-            dao.upsertAppBatterySnapshot(dayId = dayId, pkg = it.pkg, fgMah = null, bgMah = null, totalMah = it.totalMah)
+        val total = merged.values.sumOf { it.second }
+        val rows = merged.map { (pkg, v) ->
+            val (label, mah) = v
+            val pct = if (total > 0L) ((mah * 100) / total).toInt().coerceIn(0, 100) else null
+            BatteryAppRow(
+                pkg = pkg,
+                label = label,
+                totalMah = mah,
+                totalPercent = pct,
+                fgMah = null,
+                bgMah = null,
+                fgMs = null,
+                bgMs = null,
+                wakeLockCount = null,
+                wakeLockMs = null,
+                sysTotalMah = mah,
+                sysTotalPercent = pct,
+                percentWholeDevice = false,
+            )
+        }.sortedByDescending { it.totalMah ?: 0L }
+        BatteryTodayUsage(
+            rows = rows,
+            reset = reset,
+            baselineStarted = baselineStarted,
+            baselineAt = baselineAt,
+            available = true,
+        )
+    }
+    /** 把今日应用耗电增量写入 app_battery_snapshot（只增不减）；历史日不重算。 */
+    private suspend fun ensureAppBatterySnapshots(dayId: String, now: Instant) {
+        val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+        if (dayId != todayId) return
+        val rows = batteryTodayUsage(now).rows.filter { !it.pkg.startsWith("system:") && !isSystemApp(it.pkg) }
+        if (rows.isEmpty()) return
+        val existing = dao.appBatterySnapshotsOfDay(dayId).associate { it.pkg to (it.totalMah ?: 0L) }
+        rows.forEach { row ->
+            val mah = row.totalMah ?: return@forEach
+            if (mah > (existing[row.pkg] ?: 0L)) {
+                dao.upsertAppBatterySnapshot(dayId = dayId, pkg = row.pkg, fgMah = null, bgMah = null, totalMah = mah)
+            }
         }
     }
     /** 当前口径的 Map<数字 UID 字符串, mAh>：
@@ -1946,29 +2108,29 @@ class RealUsageRepository(
     override suspend fun batteryAppsBetween(dayId: String, now: Instant): List<BatteryAppRow> =
         withContext(Dispatchers.IO) {
             if (!advanced()) return@withContext emptyList()
-            // 保留：应用详情页「近7天」差值历史依赖基线链
-            ensureAppBatterySnapshots(dayId, now)
-            // 取数（本轮指定实现）：su -c dumpsys batterystats --charged → Estimated power use (mAh) → 包名映射
-            val pkgMah = try { getAppPowerUsage(pm) } catch (t: Throwable) { emptyList() }
-            if (pkgMah.isEmpty()) return@withContext emptyList() // 解析不到 → 空（UI 显示空态），不造假数据
-            val total = pkgMah.sumOf { it.second }
-            pkgMah.map { (pkg, mah) ->
-                val mahLong = kotlin.math.round(mah).toLong()
-                BatteryAppRow(
-                    pkg = pkg,
-                    label = labelOf(pkg),
-                    totalMah = mahLong,
-                    totalPercent = if (total > 0.0) kotlin.math.round(mah * 100 / total).toInt() else null,
-                    fgMah = null,
-                    bgMah = null,
-                    fgMs = null,
-                    bgMs = null,
-                    wakeLockCount = null,
-                    wakeLockMs = null,
-                    sysTotalMah = mahLong,
-                    sysTotalPercent = if (total > 0.0) kotlin.math.round(mah * 100 / total).toInt() else null,
-                )
+            val todayId = BatteryMath.DAY_FMT.format(now.atZone(zone).toLocalDate())
+            if (dayId == todayId) {
+                // 今日：用「当前累计 − 今日起点」的增量（应用行，去掉系统组件）
+                return@withContext batteryTodayUsage(now).rows.filter {
+                    !it.pkg.startsWith("system:") && !isSystemApp(it.pkg)
+                }
             }
+            // 历史日：读当日入库的 app_battery_snapshot（当日差值口径），不再拿当前累计顶替
+            val snaps = dao.appBatterySnapshotsOfDay(dayId).filter { (it.totalMah ?: 0L) > 0L }
+            if (snaps.isEmpty()) return@withContext emptyList()
+            val total = snaps.sumOf { it.totalMah ?: 0L }
+            snaps.map { s ->
+                val mah = s.totalMah ?: 0L
+                BatteryAppRow(
+                    pkg = s.pkg,
+                    label = labelOf(s.pkg),
+                    totalMah = mah,
+                    totalPercent = if (total > 0L) ((mah * 100) / total).toInt().coerceIn(0, 100) else null,
+                    sysTotalMah = mah,
+                    sysTotalPercent = if (total > 0L) ((mah * 100) / total).toInt().coerceIn(0, 100) else null,
+                    percentWholeDevice = false,
+                )
+            }.sortedByDescending { it.totalMah ?: 0L }
         }
     /** 首页「应用活动（耗电估算）」卡直连取数（兼容旧调用）：内部走 appPowerUsageCard。 */
     override suspend fun appPowerUsage(now: Instant): List<BatteryAppRow> = appPowerUsageCard(now).rows
@@ -2197,6 +2359,13 @@ class RealUsageRepository(
             chargeCounterMah = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
                 ?.takeIf { it > 0 }?.let { it / 1000L }
         }
+        // 1.5) 系统属性提供的循环次数（Android 13+ 部分机型支持；不支持时返回 MIN_VALUE，忽略）
+        var cycleFromApi: Long? = null
+        runCatching {
+            val prop = BatteryManager::class.java.getField("BATTERY_PROPERTY_CYCLE_COUNT").getInt(null)
+            val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+            cycleFromApi = bm?.getIntProperty(prop)?.takeIf { it > 0 }?.toLong()
+        }
         // 2) dumpsys battery：补充 technology / 健康原文 / 温度 / 电压 / charge counter（通道不可用则跳过）
         var estimatedCapacity: Long? = null
         var learnedCapacity: Long? = null
@@ -2230,8 +2399,11 @@ class RealUsageRepository(
                     ?.let { estimatedCapacity = it }
             }
         }
+        // 3.5) 记录系统侧估算的设计容量，用于与出厂节点值并列对照
+        val designFromStats = estimatedCapacity
         // 4) sysfs 节点（仅部分机型 shell/root 可读）：仅用于补充 cycle_count 等本地拿不到的字段
         var cycleValue: Long? = null
+        var designFromNode: Long? = null
         runCatching {
             val dump = systemQuery.batteryHealthDump() ?: return@runCatching
             val byField = LinkedHashMap<String, String>()
@@ -2250,7 +2422,15 @@ class RealUsageRepository(
                 learnedCapacity = (l("battery/charge_full") ?: l("BAT0/charge_full") ?: l("BAT1/charge_full"))?.div(1000)
             }
             if (estimatedCapacity == null) {
-                estimatedCapacity = (l("battery/charge_full_design") ?: l("BAT0/charge_full_design")
+                val nodeDesign = (l("battery/charge_full_design") ?: l("BAT0/charge_full_design")
+                    ?: l("BAT1/charge_full_design"))?.div(1000)
+                if (nodeDesign != null) {
+                    designFromNode = nodeDesign
+                    estimatedCapacity = nodeDesign
+                }
+            } else {
+                // 系统侧已有估算值时，仍单独记录出厂节点值，供 UI 双值并列
+                designFromNode = (l("battery/charge_full_design") ?: l("BAT0/charge_full_design")
                     ?: l("BAT1/charge_full_design"))?.div(1000)
             }
             if (tempC == null) tempC = (l("battery/temp") ?: l("BAT0/temp") ?: l("BAT1/temp"))?.let { it / 10.0 }
@@ -2265,15 +2445,30 @@ class RealUsageRepository(
         if (healthText == null && tempC == null && voltageV == null &&
             estimatedCapacity == null && learnedCapacity == null && technology == null
         ) return@withContext null
+        // 循环次数与设计容量：只认真实来源并记录来源说明，读不到就是 null（UI 写「系统未提供」），不估算
+        val cycleMain = cycleValue ?: cycleFromApi
+        val cycleSource = when {
+            cycleValue != null -> "电池节点 cycle_count"
+            cycleFromApi != null -> "系统电池属性 BATTERY_PROPERTY_CYCLE_COUNT"
+            else -> null
+        }
+        val cycleAlt = listOfNotNull(cycleValue, cycleFromApi).distinct()
+            .takeIf { it.size > 1 }?.firstOrNull { it != cycleMain }
+        val designMain = designFromNode ?: designFromStats
+        val designAlt = listOfNotNull(designFromNode, designFromStats).distinct()
+            .takeIf { it.size > 1 }?.firstOrNull { it != designMain }
         BatteryHealth(
-            cycleCount = cycleValue,
+            cycleCount = cycleMain,
             chargeFullMah = learnedCapacity,
-            chargeFullDesignMah = estimatedCapacity,
+            chargeFullDesignMah = designMain,
             healthText = healthText,
             tempC = tempC,
             voltageV = voltageV,
             chargeCounterMah = chargeCounterMah,
             technology = technology,
+            cycleCountAlt = cycleAlt,
+            chargeFullDesignAltMah = designAlt,
+            cycleCountSource = cycleSource,
         )
     }
     // ==================== v2.3.0 应用分类 / 数据管理 / 安装时间线 / 待机监测 ====================
@@ -2890,26 +3085,52 @@ class RealUsageRepository(
     override suspend fun startStandbyMonitor(auto: Boolean): Long = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord()
         if (open != null) return@withContext open.id
-        dao.insertStandbyRecord(
+        val id = dao.insertStandbyRecord(
             com.usageguard.data.db.StandbyRecordEntity(
                 startAt = System.currentTimeMillis(), endAt = null,
                 startLevel = currentBatteryLevel(), endLevel = null, auto = auto,
             )
         )
+        // 开始时抓一次逐 UID mAh 快照（仅 root / 通道可用时），结束时做差得到区间应用耗电
+        runCatching { PowerDumpReader.rawByUid() }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
+            ?.let { dao.updateStandbyStartSnapshot(id, uidSnapshotJson(it)) }
+        id
     }
     override suspend fun stopStandbyMonitor(): Boolean = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord() ?: return@withContext false
-        dao.closeStandbyRecord(open.id, System.currentTimeMillis(), currentBatteryLevel())
+        // 结束快照与结束时间在同一事务语义内落库：先取快照，再关闭记录
+        val json = runCatching { PowerDumpReader.rawByUid() }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
+            ?.let { uidSnapshotJson(it) }
+        dao.closeStandbyRecordWithSnapshot(open.id, System.currentTimeMillis(), currentBatteryLevel(), json)
         true
     }
+    /** 逐 UID mAh 映射转 JSON（保留 2 位小数，uid 作为键）。 */
+    private fun uidSnapshotJson(map: Map<String, Double>): String = org.json.JSONObject().apply {
+        map.forEach { (k, v) -> runCatching { put(k, kotlin.math.round(v * 100.0) / 100.0) } }
+    }.toString()
+    /** JSON → uid→mAh；空或解析失败返回 null（不编造 0 值）。 */
+    private fun parseUidSnapshot(json: String?): Map<Int, Double>? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            val o = org.json.JSONObject(json)
+            val out = HashMap<Int, Double>()
+            o.keys().forEach { k -> k.toIntOrNull()?.let { uid -> out[uid] = o.optDouble(k, 0.0) } }
+            out
+        }.getOrNull()
+    }
+    /** rawByUid 的字符串键映射转成 uid 整型键（实时兜底用）。 */
+    private fun uidMapToInt(map: Map<String, Double>): Map<Int, Double> =
+        map.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }.toMap()
     override suspend fun standbySummary(): StandbySummary = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord()
-        val list = dao.recentStandbyRecords(100).map {
-            StandbyRecordRow(it.id, it.startAt, it.endAt, it.startLevel, it.endLevel, it.auto)
-        }
-        StandbySummary(list, open?.let {
-            StandbyRecordRow(it.id, it.startAt, it.endAt, it.startLevel, it.endLevel, it.auto)
-        })
+        fun rowOf(it: com.usageguard.data.db.StandbyRecordEntity) = StandbyRecordRow(
+            it.id, it.startAt, it.endAt, it.startLevel, it.endLevel, it.auto, it.startSnapshot, it.endSnapshot,
+        )
+        // 历史记录只保留满 10 分钟的：太短的待机没有参考价值，且容易把亮屏切换误当一次待机
+        val list = dao.recentStandbyRecords(100).map { rowOf(it) }.filter { it.lastingEnough }
+        StandbySummary(list, open?.let { rowOf(it) })
     }
     override suspend fun deleteStandbyRecord(id: Long): Boolean = withContext(Dispatchers.IO) {
         val open = dao.latestOpenStandbyRecord()
@@ -2920,39 +3141,65 @@ class RealUsageRepository(
     override suspend fun standbyAppDetails(startAt: Long, endAt: Long): List<StandbyAppRow> = withContext(Dispatchers.IO) {
         if (endAt <= startAt) return@withContext emptyList()
         runCatching {
-            val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
-                ?: return@withContext emptyList()
-            val events = usm.queryEvents(startAt, endAt) ?: return@withContext emptyList()
-            val ev = android.app.usage.UsageEvents.Event()
+            val span = endAt - startAt
+            val pm = appContext.packageManager
+            // 1) 系统使用事件：该时段出现过任何事件的包都算「有活动」，不设秒数门槛，系统应用一并列出
             val fgStart = HashMap<String, Long>()
             val fgTotal = HashMap<String, Long>()
-            val seen = HashSet<String>()
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                val pkg = ev.packageName ?: continue
-                when (ev.eventType) {
-                    android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
-                        if (seen.add(pkg)) fgStart[pkg] = ev.timeStamp
-                    }
-                    android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,
-                    android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
-                        val s = fgStart.remove(pkg)
-                        if (s != null) fgTotal[pkg] = (fgTotal[pkg] ?: 0L) + (ev.timeStamp - s).coerceAtLeast(0L)
+            val seen = LinkedHashSet<String>()
+            runCatching {
+                val usm = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+                val events = usm?.queryEvents(startAt, endAt) ?: return@runCatching
+                val ev = android.app.usage.UsageEvents.Event()
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev)
+                    val pkg = ev.packageName ?: continue
+                    seen.add(pkg)
+                    when (ev.eventType) {
+                        android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED -> {
+                            if (!fgStart.containsKey(pkg)) fgStart[pkg] = ev.timeStamp
+                        }
+                        android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED,
+                        android.app.usage.UsageEvents.Event.ACTIVITY_STOPPED -> {
+                            val s = fgStart.remove(pkg)
+                            if (s != null) fgTotal[pkg] = (fgTotal[pkg] ?: 0L) + (ev.timeStamp - s).coerceAtLeast(0L)
+                        }
                     }
                 }
             }
-            val span = endAt - startAt
-            val rows = seen.mapNotNull { pkg ->
+            // 2) 起止逐 UID 快照做差；记录仍在进行（无结束快照）时用当前系统统计实时兜底
+            val rec = dao.standbyRecordAt(startAt)
+            val startMap = parseUidSnapshot(rec?.startSnapshot)
+            val endMap = parseUidSnapshot(rec?.endSnapshot)
+                ?: uidMapToInt(runCatching { PowerDumpReader.rawByUid() }.getOrDefault(emptyMap()))
+            val uidDiff = HashMap<Int, Double>()
+            if (startMap != null && endMap.isNotEmpty()) {
+                endMap.forEach { (uid, v) ->
+                    val diff = v - (startMap[uid] ?: 0.0)
+                    if (diff > 0.0) uidDiff[uid] = diff
+                }
+            }
+            val totalDiff = uidDiff.values.sum()
+            // 3) 快照里有、事件里没有的 UID（全程后台的常驻服务与系统进程）也补进来
+            uidDiff.keys.forEach { uid ->
+                runCatching { pm.getPackagesForUid(uid) }.getOrNull()?.forEach { seen.add(it) }
+            }
+            val rows = seen.map { pkg ->
                 val fg = (fgTotal[pkg] ?: 0L) + (fgStart[pkg]?.let { (endAt - it).coerceAtLeast(0L) } ?: 0L)
                 val bg = (span - fg).coerceAtLeast(0L)
-                if (bg <= 0L) return@mapNotNull null
-                val label = runCatching {
-                    val ai = pm.getApplicationInfo(pkg, 0)
-                    pm.getApplicationLabel(ai).toString()
-                }.getOrDefault(pkg)
-                StandbyAppRow(pkg, label, bg, null, null)
+                val uid = runCatching { pm.getApplicationInfo(pkg, 0).uid }.getOrNull()
+                val diff = uid?.let { uidDiff[it] }
+                val mah = diff?.takeIf { it >= 0.5 }?.let { kotlin.math.round(it).toLong() }
+                val pct = if (mah != null && diff != null && totalDiff > 0.0) {
+                    kotlin.math.round(diff * 100.0 / totalDiff).toInt().coerceIn(1, 100)
+                } else null
+                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }
+                    .getOrDefault(pkg)
+                StandbyAppRow(pkg, label, bg, mah, pct)
             }
-            rows.sortedByDescending { it.backgroundMs }
+            rows.sortedWith(
+                compareByDescending<StandbyAppRow> { it.powerMah ?: -1L }.thenByDescending { it.backgroundMs }
+            )
         }.getOrDefault(emptyList())
     }
     companion object {

@@ -160,7 +160,7 @@ fun RecordsCategoryScreen(
         ) {
             if (noResult) {
                 item(key = "search-empty") {
-                    EmptyState("没有找到匹配的内容", modifier = Modifier.fillMaxWidth())
+                    EmptyState("没有找到匹配的内容：换个关键词或清空筛选。", modifier = Modifier.fillMaxWidth())
                 }
             } else {
                 item(key = "rank-title") {
@@ -170,7 +170,7 @@ fun RecordsCategoryScreen(
                     )
                 }
                 if (shownRanking.isEmpty()) {
-                    item(key = "rank-empty") { EmptyState("该分类下暂无应用记录", modifier = Modifier.fillMaxWidth()) }
+                    item(key = "rank-empty") { EmptyState("该分类下暂无应用记录：换分类或更长时间范围。", modifier = Modifier.fillMaxWidth()) }
                 } else {
                     items(shownRanking, key = { it.pkg }) { row ->
                         Card(
@@ -234,7 +234,7 @@ fun RecordsCategoryScreen(
                     onToggleHour = { expandedHour = it },
                     hasMore = false,
                     loadingMore = false,
-                    emptyText = if (searching) "没有找到匹配的内容" else "这段时间没有这类记录。",
+                    emptyText = if (searching) "没有找到匹配的内容：换个关键词或清空筛选。" else "这段时间没有这类记录：换更长时间范围，或确认监控已开启。",
                     onLoadMore = {},
                     onOpenEvent = onOpenEvent,
                 )

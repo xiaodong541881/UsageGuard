@@ -250,8 +250,8 @@ class RecordsFlowTest {
                 )
             }
         }
-        composeRule.onNodeWithText("该分类下暂无应用记录").assertIsDisplayed()
-        composeRule.onNodeWithText("这段时间没有这类记录。").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("该分类下暂无应用记录：换分类或更长时间范围。").assertIsDisplayed()
+        composeRule.onNodeWithText("这段时间没有这类记录：换更长时间范围，或确认监控已开启。").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -276,7 +276,7 @@ class RecordsFlowTest {
         field.performTextClearance()
         field.performTextInput("不存在的应用")
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("没有找到匹配的内容").assertIsDisplayed()
+        composeRule.onNodeWithText("没有找到匹配的内容：换个关键词或清空筛选。").assertIsDisplayed()
     }
 
     // ---- 稳定性修复回归：同毫秒不同 op 两组 → 列表 key 含 op，防真机重复 key 崩溃 ----

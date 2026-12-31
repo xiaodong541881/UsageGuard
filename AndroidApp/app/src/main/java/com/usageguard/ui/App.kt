@@ -54,6 +54,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.usageguard.crash.CrashReporter
 import com.usageguard.data.repo.AppGraph
 import com.usageguard.data.repo.FunctionalCategory
 import com.usageguard.monitor.MonitorManager
@@ -76,6 +77,7 @@ import com.usageguard.ui.screens.OwnStorageScreen
 import com.usageguard.ui.screens.PrivacyRiskScanScreen
 import com.usageguard.ui.screens.StandbyScreen
 import com.usageguard.ui.screens.StandbyDetailScreen
+import com.usageguard.ui.screens.CrashLogScreen
 import com.usageguard.ui.screens.NotificationStatsScreen
 import com.usageguard.ui.screens.ReminderSettingsScreen
 import com.usageguard.ui.screens.BatteryDiagnosisScreen
@@ -142,6 +144,8 @@ class MainActivity : ComponentActivity() {
         UpdateManager.initialize(applicationContext)
         // AppGraph.init 已创建 MonitorManager 并接线事件落库；补一次探针广播注册与通道状态检查
         AppGraph.monitor?.init()
+        // 常驻通知关闭时待机服务可能被系统回收，重新打开应用时尽力恢复
+        com.usageguard.monitor.StandbyMonitorService.ensureRunning(applicationContext)
         // 常驻监控状态 + 异常提醒通知通道
         Notifier.ensureChannels(applicationContext)
         handleUpdateIntent(intent)
@@ -292,6 +296,8 @@ fun UsageGuardApp(
     // 页面常开时不再定时刷新：用户停留在当前页面时不重读数据，只有冷启动、进入页面或主动操作时才刷新。
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    // 崩溃采集：把当前页面写进痕迹，闪退记录里能看到崩在哪个页面
+    LaunchedEffect(currentRoute) { CrashReporter.setScreen(currentRoute) }
     val mainTabs = remember {
         listOf(
             MainTab("home", "首页", Icons.Filled.Home),
@@ -736,6 +742,9 @@ fun UsageGuardApp(
             composable("reminders") {
                 ReminderSettingsScreen(onBack = { navController.popBackStack() })
             }
+            composable("crash_logs") {
+                CrashLogScreen(onBack = { navController.popBackStack() })
+            }
             composable("display") {
                 DisplayScreen(
                     themeMode = prefs.getString("theme_mode", "system") ?: "system",
@@ -931,6 +940,7 @@ fun UsageGuardApp(
                     onBack = { navController.popBackStack() },
                     onOpenFeatures = { navController.navigate("about/features") { launchSingleTop = true } },
                     onOpenChangelog = { navController.navigate("about/changelog") { launchSingleTop = true } },
+                    onOpenCrashLogs = { navController.navigate("crash_logs") { launchSingleTop = true } },
                     updateState = updateState,
                     onCheckUpdate = { UpdateManager.manualCheck(context) },
                     onAutoCheckChange = { enabled -> UpdateManager.setAutoCheck(context, enabled) },

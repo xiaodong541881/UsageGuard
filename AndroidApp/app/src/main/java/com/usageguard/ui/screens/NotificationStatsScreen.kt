@@ -154,13 +154,13 @@ fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
                     )
                     if (range == Range.TODAY) {
                         Spacer(Modifier.height(6.dp))
-                        Text("按小时分布：系统通知监听只记录每日按应用总数，未保存单条通知时间，本页不编造小时分布。", fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp)
+                        Text("这页展示每天各应用的通知条数；按小时分布需要系统逐条通知时间，当前系统不提供。", fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp)
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
             if (counts.isEmpty()) {
-                EmptyState("该时间范围暂无通知统计")
+                EmptyState("该时间范围暂无通知统计：先在系统设置里授予「通知使用权」，或换更长时间范围。")
             } else {
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
                     Column {

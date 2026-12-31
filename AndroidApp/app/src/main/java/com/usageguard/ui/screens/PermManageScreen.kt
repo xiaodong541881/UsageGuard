@@ -275,13 +275,14 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?, refre
 
     suspend fun apply(cat: String, deny: Boolean) {
         val m = monitor ?: return
+        val uidVal = uid ?: return
         val ops = relevantCategories[cat] ?: return
         var failed = false
         for (op in ops) {
             val cur = states?.get(op) ?: continue
             val denied = cur in DENIED_MODES
             if (deny == denied) continue
-            if (!m.appOpsSet(pkg, uid!!, op, deny)) failed = true
+            if (!m.appOpsSet(pkg, uidVal, op, deny)) failed = true
         }
         load()
         onChanged()
@@ -292,10 +293,11 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?, refre
 
     suspend fun applySingle(op: String, deny: Boolean) {
         val m = monitor ?: return
+        val uidVal = uid ?: return
         val cur = states?.get(op) ?: return
         val denied = cur in DENIED_MODES
         if (deny == denied) return
-        if (!m.appOpsSet(pkg, uid!!, op, deny)) {
+        if (!m.appOpsSet(pkg, uidVal, op, deny)) {
             Toast.makeText(context, "该权限受系统限制，无法修改", Toast.LENGTH_SHORT).show()
         }
         load()
@@ -305,12 +307,12 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?, refre
     LaunchedEffect(pkg, monitor, uid, refreshKey) { load() }
 
     when {
-        monitor == null || uid == null -> EmptyState(text = "请先开启监控后管理权限")
-        relevantOps.isEmpty() -> EmptyState(text = "该应用未申请可管理的敏感权限")
+        monitor == null || uid == null -> EmptyState(text = "请先开启监控后管理权限：回到设置开启监控，再进入本页。")
+        relevantOps.isEmpty() -> EmptyState(text = "该应用未申请可管理的敏感权限：可换其它应用查看。")
         states == null -> LoadingState(text = "正在查询权限状态…")
         else -> Column {
             relevantCategories.forEach { (cat, ops) ->
-                val deniedCount = ops.count { (states!![it] ?: "default") in DENIED_MODES }
+                val deniedCount = ops.count { ((states ?: emptyMap())[it] ?: "default") in DENIED_MODES }
                 val statusText = when {
                     deniedCount == 0 -> "已允许"
                     deniedCount == ops.size -> "未允许"
@@ -354,7 +356,7 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?, refre
                 }
                 if (expanded == cat) {
                     ops.forEach { op ->
-                        val opDenied = (states!![op] ?: "default") in DENIED_MODES
+                        val opDenied = ((states ?: emptyMap())[op] ?: "default") in DENIED_MODES
                         Row(
                             Modifier
                                 .fillMaxWidth()

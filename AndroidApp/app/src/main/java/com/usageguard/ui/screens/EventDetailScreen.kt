@@ -114,7 +114,7 @@ fun EventDetailScreen(
         UsageHeader(onBack, title = if (g != null) g.detail else "事件详情")
 
         if (g == null) {
-            EmptyState(text = "未找到该事件")
+            EmptyState(text = "未找到该事件：可能已被清理，返回列表重新选择。")
             return@Column
         }
 
@@ -310,7 +310,7 @@ private fun AllRecordsCard(g: EventGroupRow, allRows: List<EventLogRow>, now: In
             Text("全部记录 · ${rows.size}", style = tnum(TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)))
             Spacer(Modifier.height(8.dp))
             if (rows.isEmpty()) {
-                EmptyState(text = "该时间范围暂无记录")
+                EmptyState(text = "该时间范围暂无记录：换更长时间范围，或确认监控已开启。")
             } else {
                 rows.forEachIndexed { i, r ->
                     if (i > 0) DividerLine()

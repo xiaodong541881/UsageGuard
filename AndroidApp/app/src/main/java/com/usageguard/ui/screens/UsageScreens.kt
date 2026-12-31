@@ -407,7 +407,7 @@ fun UsageOverviewScreen(
                     val prevAvg = prevTotal / dayCount
                     val deltaAvg = avg - prevAvg
                     if (avg == 0L && prevAvg == 0L) {
-                        EmptyState("暂无数据")
+                        EmptyState("暂无数据：换更长时间范围，或确认高级采集已开启。")
                     } else {
                         Text(
                             if (mode == UsageMode.SCREEN) "日均 ${fmtDuration(avg)} · ${fmtDelta(deltaPrefix, deltaAvg)}"
@@ -447,7 +447,7 @@ fun UsageOverviewScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 if (visibleApps.isEmpty()) {
-                    EmptyState("该时间范围暂无${if (mode == UsageMode.SCREEN) "使用" else "后台调用"}记录")
+                    EmptyState("该时间范围暂无${if (mode == UsageMode.SCREEN) "使用" else "后台调用"}记录：换更长时间范围，或确认监控已开启。")
                 } else {
                     visibleApps.forEach { app ->
                         Row(
@@ -718,7 +718,7 @@ fun UsageAppsScreen(
 
         if (tab == 0) {
             if (shownName.isEmpty()) {
-                EmptyState("该时间范围暂无${if (mode == UsageMode.SCREEN) "使用" else "后台调用"}记录")
+                EmptyState("该时间范围暂无${if (mode == UsageMode.SCREEN) "使用" else "后台调用"}记录：换更长时间范围，或确认监控已开启。")
             } else {
                 shownName.forEach { row ->
                     ListRow(
@@ -735,7 +735,7 @@ fun UsageAppsScreen(
             }
         } else {
             if (shownCat.isEmpty()) {
-                EmptyState("该时间范围暂无分类记录")
+                EmptyState("该时间范围暂无分类记录：换更长时间范围，或先给应用归类。")
             } else {
                 shownCat.forEach { row ->
                     Row(
@@ -907,7 +907,7 @@ fun UsageCategoryDetailScreen(
                 Text("应用列表（${catApps.size}）", style = tnum(TextStyle(fontSize = 16.sp)), fontWeight = FontWeight.SemiBold, color = TextMain)
                 Spacer(Modifier.height(4.dp))
                 if (catApps.isEmpty()) {
-                    EmptyState("该分类下暂无应用使用记录")
+                    EmptyState("该分类下暂无应用使用记录：换分类或更长时间范围。")
                 } else {
                     shownApps.forEach { app ->
                         Row(

@@ -199,65 +199,41 @@ class BatteryRecorder(
     }
 }
 
-/** 放电段算法（纯函数，可单测）：
- *  只按电量下降累计；充电段（charging=true）与电量上升都重置放电段起点；
- *  数据不足（无下降段 / 快照太少）返回未知，禁止 max-min 猜测。
+/** 整机每日耗电算法（纯函数，可单测）：
+ *  只累计当天电量下降的时段：按时间顺序比较相邻快照，电量下降则累加差值，电量上升（充电）忽略不计；
+ *  当天只有充电没有掉电 → 0%；快照少于 2 条 → 未知（禁止估算）。
  */
 object BatterySnapshotCalculator {
 
     data class DrainResult(
-        /** 累计放电百分比（0-100，按下降段累加；未知为 null）。 */
+        /** 当天累计掉电百分比（0-100；只累加下降段，充电上升不计；快照不足为 null）。 */
         val percentDrain: Int? = null,
-        /** 是否“估算”（充电段内部分下降按段计，非实测）。 */
+        /** 是否“估算”（保留字段；按快照累计为实测，恒 false）。 */
         val estimated: Boolean = false,
         /** 毫安时（严格口径；容量/batterystats 不可得时为 null=未知）。 */
         val computedMah: Long? = null,
         /** 信息缺失原因（null=可计算）。 */
         val reason: String? = null,
+        /** 保留字段：改为只累计掉电时段后不再标记电量上升，恒 false。 */
+        val rising: Boolean = false,
     )
 
     /**
-     * 输入某日已按 ts 排序的快照，返回当日累计放电。
-     * - 充电段：快照 charging=true → 重置段起点（此前放电不计入结果）。
-     * - 电量上升：视为换电/校准 → 重置段起点，不计入。
-     * - 电量下降：若处于放电段，累加 (prev - cur)。
-     * - 全程充电或下降段为空 → 未知（reason 说明）。
+     * 输入某日已按 ts 排序的快照，返回当天累计掉电百分比。
+     * - 不足 2 条 → 未知（reason 说明）。
+     * - 相邻快照电量下降 → 累加下降差值；电量上升或持平 → 不计。
+     * - 一整天只有充电、没有下降 → 0%。
      */
     fun computeDayDrain(snapshots: List<BatterySnapshot>): DrainResult {
         if (snapshots.size < 2) {
             return DrainResult(reason = "快照不足（${snapshots.size} 条）")
         }
         val sorted = snapshots.sortedBy { it.ts }
-        // v2.4.0：按非充电段的起止电量差取真实最大放电段，充电段不计入、不做多段累加，也不封顶 100%
-        var segStart: Int? = null
-        var segLast = 0
-        var best = 0
-        var sawCharge = false
-        fun flush() {
-            val st = segStart
-            if (st != null) {
-                val drop = st - segLast
-                if (drop > best) best = drop
-            }
-            segStart = null
+        var drop = 0
+        for (i in 1 until sorted.size) {
+            val diff = sorted[i - 1].level - sorted[i].level
+            if (diff > 0) drop += diff
         }
-        for (row in sorted) {
-            if (row.charging) {
-                flush()
-                sawCharge = true
-            } else {
-                if (segStart == null) segStart = row.level
-                segLast = row.level
-            }
-        }
-        flush()
-        if (best <= 0) {
-            return DrainResult(reason = if (sawCharge) "当日处于充电段，无放电记录" else "当日无放电记录")
-        }
-        return DrainResult(
-            percentDrain = best.coerceIn(0, 100),
-            estimated = false,
-            computedMah = null,
-        )
+        return DrainResult(percentDrain = drop.coerceIn(0, 100), estimated = false)
     }
 }

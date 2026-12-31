@@ -17,24 +17,67 @@ import com.usageguard.R
 /** 常驻监控状态 + 异常实时提醒。通道在 MainActivity/App 启动时创建。 */
 object Notifier {
     const val CHANNEL_MONITOR = "usageguard_monitor"
+    const val CHANNEL_STANDBY = "usageguard_standby"
     const val CHANNEL_ALERTS = "usageguard_alerts"
     const val CHANNEL_UPDATES = "usageguard_updates"
     const val CHANNEL_REPORTS = "usageguard_reports"
     const val ID_REPORT = 7500
     const val ID_MONITOR = 7301
+    const val ID_STANDBY = 7304
     const val ID_ALERT = 7302
     const val ID_UPDATE = 7303
     const val ID_USAGE_LIMIT = 7400
     const val ACTION_STOP = "com.usageguard.action.STOP_MONITOR"
     const val ACTION_OPEN_UPDATE_INSTALL = "com.usageguard.action.OPEN_UPDATE_INSTALL"
 
+    /** 常驻开关当前值（与 MonitorManager 的 PREFS / KEY_NOTIFY_PERSISTENT 同键，避免跨包依赖）。 */
+    fun persistentEnabled(context: Context): Boolean =
+        context.getSharedPreferences("usageguard_monitor", Context.MODE_PRIVATE)
+            .getBoolean("notify_persistent", true)
+
+    /** 常驻开关打开时的通道重要性：IMPORTANCE_MIN 只在通知栏/锁屏显示，不在状态栏显示图标。 */
+    private val IMPORTANCE_ON = NotificationManager.IMPORTANCE_MIN
+
+    private fun ensureStatusChannel(
+        nm: NotificationManager,
+        id: String,
+        name: String,
+    ) {
+        val current = runCatching { nm.getNotificationChannel(id) }.getOrNull()
+        if (current != null && current.importance == IMPORTANCE_ON) return
+        if (current != null) runCatching { nm.deleteNotificationChannel(id) }
+        runCatching {
+            nm.createNotificationChannel(
+                NotificationChannel(id, name, IMPORTANCE_ON).apply {
+                    setShowBadge(false)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                }
+            )
+        }
+    }
+
+    /**
+     * 常驻开关打开时确保「监控状态」「待机监测状态」两个通道存在且为 MIN（通知栏 / 锁屏可见，无状态栏图标）。
+     * 关闭时不再靠把通道重要性改成 NONE 隐藏通知（前台服务通知系统仍会显示），
+     * 而是由调用方直接取消通知并让待机服务退出前台。
+     */
+    fun applyStatusChannels(context: Context, enabled: Boolean) {
+        if (!enabled) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureStatusChannel(nm, CHANNEL_MONITOR, "监控状态")
+        ensureStatusChannel(nm, CHANNEL_STANDBY, "待机监测状态")
+    }
+
+    /** 常驻开关打开时确保待机通道为 MIN；关闭时不做通道改写。 */
+    fun applyStandbyChannel(context: Context, enabled: Boolean) {
+        if (!enabled) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureStatusChannel(nm, CHANNEL_STANDBY, "待机监测状态")
+    }
+
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_MONITOR, "监控状态", NotificationManager.IMPORTANCE_LOW).apply {
-                setShowBadge(false)
-            }
-        )
+        applyStatusChannels(context, persistentEnabled(context))
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERTS, "异常提醒", NotificationManager.IMPORTANCE_HIGH)
         )
@@ -71,6 +114,7 @@ object Notifier {
             .setContentIntent(open)
             .setOngoing(true)
             .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .addAction(R.drawable.ic_notification, "停止监控", stop)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(ID_MONITOR, n) }
@@ -78,6 +122,29 @@ object Notifier {
 
     fun clearMonitorStatus(context: Context) {
         runCatching { NotificationManagerCompat.from(context).cancel(ID_MONITOR) }
+    }
+
+    /** 待机耗电监测前台服务的常驻通知（独立通道，随常驻开关显隐；点击打开应用）。 */
+    @SuppressLint("MissingPermission")
+    fun standbyStatusNotification(context: Context, text: String): android.app.Notification {
+        val open = PendingIntent.getActivity(
+            context, 7,
+            context.packageManager.getLaunchIntentForPackage(context.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_STANDBY)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("待机耗电监测运行中")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+    }
+
+    fun clearStandbyStatus(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(ID_STANDBY) }
     }
 
     /** 新检测到的后台敏感调用/异常行为提醒。 */

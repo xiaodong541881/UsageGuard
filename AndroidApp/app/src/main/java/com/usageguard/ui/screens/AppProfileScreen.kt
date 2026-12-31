@@ -253,7 +253,7 @@ private fun ProfileContent(a: AppArchiveRow, pkg: String, onCopy: (String, Strin
         TitleRow("原生库", "${a.nativeLibs.size}")
         Spacer(Modifier.height(6.dp))
         if (a.nativeLibs.isEmpty()) {
-            EmptyState(text = "无原生库")
+            EmptyState(text = "该应用没有原生库：纯 Java/Kotlin 实现，无需列出 .so")
         } else {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 4.dp)) {

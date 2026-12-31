@@ -108,7 +108,7 @@ class AppsScreenTest {
         setContent()
         compose.onNodeWithText("搜索应用名称 / 包名").performClick()
         compose.onNodeWithText("搜索应用名称 / 包名").performTextInput("不存在的应用名xyz")
-        compose.onNodeWithText("暂无匹配应用").assertIsDisplayed()
+        compose.onNodeWithText("暂无匹配应用：换个关键词或清空筛选。").assertIsDisplayed()
     }
 
     @Test

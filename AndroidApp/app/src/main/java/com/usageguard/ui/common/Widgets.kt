@@ -220,6 +220,8 @@ fun TimelineCurve(
     emptyText: String = "该时间范围暂无权限访问",
     valueLabel: String = "数值",
     valueFormatter: (Int) -> String = { "$it" },
+    /** 纵轴刻度文案（默认原样输出；时长口径传分钟数时显示为「5小时」这类） */
+    axisFormatter: (Int) -> String = { "$it" },
 ) {
     if (values.all { it == 0 }) {
         Text(emptyText, fontSize = 13.sp, color = TextFaint)
@@ -231,8 +233,8 @@ fun TimelineCurve(
     // 单个/少数极大值会把其余点多压成贴底直线时，用平方根刻度压缩纵轴，仍按真实数值提示
     val compressed = maxVal >= 10 && (secondMax == 0 || maxVal > secondMax * 3)
     val tickMax = if (compressed) maxVal else niceTickMax(maxVal)
-    val topLabel = "$tickMax"
-    val midTick = if (compressed) "${tickMax / 4}" else if (tickMax % 2 == 0) "${tickMax / 2}" else String.format("%.1f", tickMax / 2.0)
+    val topLabel = axisFormatter(tickMax)
+    val midTick = if (compressed) axisFormatter(tickMax / 4) else if (tickMax % 2 == 0) axisFormatter(tickMax / 2) else String.format("%.1f", tickMax / 2.0)
     val yAxisWidth = 34.dp
     val chartHeight = 96.dp
     val bubbleZone = 50.dp
@@ -724,7 +726,7 @@ fun TrendBars(
     tickBaseMs: Long? = 60_000L,
     axisValueOf: (Long) -> String = { v -> fmtAxisMin(v / 60_000) },
     tickMaxOf: ((Long) -> Long)? = null,
-    yAxisWidth: Dp = 34.dp,
+    yAxisWidth: Dp = 50.dp,
 ) {
     if (points.isEmpty()) {
         Text("该时间范围暂无数据", fontSize = 14.sp, color = TextFaint)

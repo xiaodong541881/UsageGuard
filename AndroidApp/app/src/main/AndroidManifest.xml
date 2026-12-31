@@ -25,6 +25,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 开机自启恢复监控（受设置页开关控制） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 待机耗电监测前台服务：Android 8.0+ 熄屏/亮屏广播只投递给动态注册的接收器，需要常驻进程 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+        tools:ignore="ProtectedPermissions" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
@@ -102,6 +107,15 @@
             android:name=".notify.ReportAlarmReceiver"
             android:exported="false" />
         <!-- 阶段二：通知统计（隐私：只记日期/包名/次数；用户未授权时服务不运行，页面显示「未授权」） -->
+        <!-- 待机耗电监测前台服务（v2.7.2：动态注册熄屏广播 + 15 分钟心跳，页面可显示真实监听状态） -->
+        <service
+            android:name=".monitor.StandbyMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="standby power monitoring" />
+        </service>
         <service
             android:name=".monitor.NotificationListener"
             android:exported="false"

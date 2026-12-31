@@ -12,5 +12,7 @@ class BootReceiver : BroadcastReceiver() {
         // 应用进程可能尚未初始化，先建仓库与监控再按偏好自启。
         AppGraph.init(context.applicationContext)
         AppGraph.monitor?.autoStartIfNeeded()
+        // 待机监测前台服务同样需要开机恢复（开机广播允许启动前台服务）
+        com.usageguard.monitor.StandbyMonitorService.ensureRunning(context.applicationContext)
     }
 }

@@ -70,7 +70,7 @@ class BatteryMathTest {
         assertEquals(10, out[9].drainPercent)
         assertFalse(out[9].charging)
         assertTrue(out[9].hasData)
-        assertNull(out[10].drainPercent) // 全充电段无放电
+        assertEquals(0, out[10].drainPercent) // 全充电段无掉电 → 0%
         assertTrue(out[10].charging)
         assertTrue(out[10].hasData)
         assertNull(out[12].drainPercent) // 单条快照不足

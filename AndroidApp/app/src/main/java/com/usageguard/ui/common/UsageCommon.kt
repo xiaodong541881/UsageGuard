@@ -211,7 +211,7 @@ fun UsageBars(
     axisValueOf: (Double) -> String = { v ->
         if (v % 1.0 == 0.0) v.toLong().toString() else String.format(java.util.Locale.US, "%.1f", v)
     },
-    labelWidth: Dp = 34.dp,
+    labelWidth: Dp = 50.dp,
 ) {
     if (values.all { it == 0 }) {
         Text("暂无按小时数据", fontSize = 13.sp, color = TextFaint)
@@ -245,7 +245,7 @@ fun UsageBars(
     axisValueOf: (Double) -> String = { v ->
         if (v % 1.0 == 0.0) v.toLong().toString() else String.format(java.util.Locale.US, "%.1f", v)
     },
-    labelWidth: Dp = 34.dp,
+    labelWidth: Dp = 50.dp,
 ) {
     if (values.all { it == 0L }) {
         Text("暂无按小时数据", fontSize = 13.sp, color = TextFaint)

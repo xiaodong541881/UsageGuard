@@ -229,7 +229,7 @@ fun CategoryStatsScreen(
         } else {
             val rows = s.stats.filter { it.totalMs > 0 }
             if (rows.isEmpty()) {
-                EmptyState("${range.label}暂无使用记录")
+                EmptyState("${range.label}暂无使用记录：换更长时间范围，或先开启高级采集再回来看。")
             } else {
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
                     Column(Modifier.padding(vertical = 6.dp)) {
@@ -389,7 +389,7 @@ fun CategoryDetailScreen(
         // 应用列表
         val apps = st?.apps.orEmpty()
         if (apps.isEmpty()) {
-            EmptyState("${range.label}该分类暂无应用使用记录")
+            EmptyState("${range.label}该分类暂无应用使用记录：换更长时间范围，或先给应用归类。")
         } else {
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
                 Column(Modifier.padding(vertical = 4.dp)) {
@@ -424,8 +424,9 @@ private fun CategoryBars(
     val labelZone = 18.dp
     Column(modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(bubbleZone), contentAlignment = Alignment.Center) {
-            if (selected != null && selected in values.indices) {
-                val i = selected!!
+            val sel = selected
+            if (sel != null && sel in values.indices) {
+                val i = sel
                 Box(
                     Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
@@ -599,11 +600,12 @@ fun CategoryManageScreen(
             initial = editTarget,
             onDismiss = { showCreate = false; editTarget = null },
             onConfirm = { name, color ->
+                val editing = editTarget
                 scope.launch {
-                    val ok = if (editTarget == null) {
+                    val ok = if (editing == null) {
                         repo.createAppCategory(name, color) > 0
                     } else {
-                        repo.updateAppCategory(editTarget!!.id, name, color)
+                        repo.updateAppCategory(editing.id, name, color)
                     }
                     if (!ok) {
                         android.widget.Toast.makeText(context, "分类名称不能为空或与其他分类重复", android.widget.Toast.LENGTH_SHORT).show()
@@ -692,7 +694,7 @@ fun CategoryAssignScreen(
             if (!ColdStartHintState.categoryAssignFirstLoadDone) LoadingState("正在读取应用列表…", Modifier.weight(1f))
             else Box(Modifier.weight(1f))
         } else if (filtered.isEmpty()) {
-            EmptyState("没有匹配的应用", Modifier.weight(1f))
+            EmptyState("没有匹配的应用：换个关键词或清空搜索。", Modifier.weight(1f))
         } else {
             LazyColumn(
                 state = rememberPersistentLazyListState("CategoryScreens.CategoryAssign.$categoryId", ready = list.isNotEmpty()),

@@ -204,6 +204,10 @@ data class StandbyRecordEntity(
     val endLevel: Int? = null,
     /** 1=自动（熄屏未充电触发），0=手动。 */
     val auto: Boolean = true,
+    /** 开始时的逐 UID 耗电快照（JSON：uid → mAh；无 root/读取失败为 null）。 */
+    val startSnapshot: String? = null,
+    /** 结束时的逐 UID 耗电快照（JSON），与开始快照做差得到该时段各应用耗电。 */
+    val endSnapshot: String? = null,
 )
 
 @Dao
@@ -501,6 +505,18 @@ interface UsageDao {
     @Query("SELECT * FROM standby_record WHERE endAt IS NULL ORDER BY startAt DESC LIMIT 1")
     suspend fun latestOpenStandbyRecord(): StandbyRecordEntity?
 
+    /** 开始快照写入（开始时先建记录，再补齐逐 UID mAh 快照）。 */
+    @Query("UPDATE standby_record SET startSnapshot = :json WHERE id = :id")
+    suspend fun updateStandbyStartSnapshot(id: Long, json: String?)
+
+    /** 结束快照 + 结束时间/电量一次写入。 */
+    @Query("UPDATE standby_record SET endAt = :endAt, endLevel = :endLevel, endSnapshot = :json WHERE id = :id")
+    suspend fun closeStandbyRecordWithSnapshot(id: Long, endAt: Long, endLevel: Int?, json: String?)
+
+    /** 按开始时刻取记录（详情页据此读两端的逐 UID 快照）。 */
+    @Query("SELECT * FROM standby_record WHERE startAt = :startAt ORDER BY id DESC LIMIT 1")
+    suspend fun standbyRecordAt(startAt: Long): StandbyRecordEntity?
+
     @Query("UPDATE standby_record SET endAt = :endAt, endLevel = :endLevel WHERE id = :id")
     suspend fun closeStandbyRecord(id: Long, endAt: Long, endLevel: Int?)
 
@@ -561,7 +577,7 @@ interface UsageDao {
         AppCategoryEntity::class, AppCategoryAssignment::class, InstallEventEntity::class,
         StandbyRecordEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -665,6 +681,14 @@ abstract class AppDatabase : RoomDatabase() {
                         "`startAt` INTEGER NOT NULL, `endAt` INTEGER, " +
                         "`startLevel` INTEGER, `endLevel` INTEGER, `auto` INTEGER NOT NULL)"
                 )
+            }
+        }
+
+        /** v5 → v6：待机记录新增起止逐 UID 耗电快照（旧记录保持 null，详情按「无快照」如实说明）。 */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `standby_record` ADD COLUMN `startSnapshot` TEXT")
+                db.execSQL("ALTER TABLE `standby_record` ADD COLUMN `endSnapshot` TEXT")
             }
         }
     }

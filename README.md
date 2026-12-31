@@ -7,7 +7,7 @@
 <p align="center">本地优先的 Android 用量、权限与隐私监控工具</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v2.7.1-2F6BFF?style=flat-square" alt="当前版本 v2.7.1">
+  <img src="https://img.shields.io/badge/version-v2.7.2-2F6BFF?style=flat-square" alt="当前版本 v2.7.2">
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange?style=flat-square" alt="许可证 PolyForm Noncommercial 1.0.0">
   <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square" alt="Android 8.0 及以上">
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-555555?style=flat-square" alt="仅 arm64-v8a">
@@ -34,11 +34,11 @@
 
 ## 下载安装
 
-- **当前最新版本**：v2.7.1（versionCode 35，2026-12-27）
+- **当前最新版本**：v2.7.2（versionCode 37，2027-01-01）
 - **最新版 APK**：[GitHub Releases](https://github.com/xiaodong541881/UsageGuard/releases/latest)
-  - 文件：`UsageGuard-v2.7.1-release.apk`
-  - [直接下载 v2.7.1](https://github.com/xiaodong541881/UsageGuard/releases/download/v2.7.1/UsageGuard-v2.7.1-release.apk)
-- **v2.7.1 更新重点**：全应用停留页面不再自动刷新，只在冷启动或进入页面时加载一次；刷新时保留旧数据与滚动位置，不再把列表顶回顶部；首页冷启动先显示上次真实数据快照再静默更新，读取更快；电池主页与权限试用倒计时改为轻量更新。
+  - 文件：`UsageGuard-v2.7.2-release.apk`
+  - [直接下载 v2.7.2](https://github.com/xiaodong541881/UsageGuard/releases/download/v2.7.2/UsageGuard-v2.7.2-release.apk)
+- **v2.7.2 更新重点**：首页按天显示权限访问次数；待机耗电监测只保留满 10 分钟的记录并补充区间应用耗电；耗电诊断改为今日口径；电池健康循环次数与设计容量按系统真实来源展示；常驻通知开关即时生效，关闭后通知栏与锁屏不再显示；Root 模块进程改为应用列表行样式；新增崩溃记录页，排查信息可一键复制；耗电诊断与电池相关说明文字更清晰。
 - **系统要求**：Android 8.0（API 26）及以上、`arm64-v8a` 64 位设备。
 - 不需要 Google 移动服务（GMS）；除检查更新/下载新版本外，其余功能不依赖联网。
 - 首次打开可在「基础模式 / 高级模式」中选择：基础模式只需授予「使用情况访问」；高级模式按需再开启高级采集。
@@ -74,11 +74,11 @@
 
 - **使用统计**：首页概览、屏幕与后台使用时长、启动次数、按小时分布、应用排行与分类统计。
 - **隐私与权限**：21 类权限分类、权限调用/联网/异常事件时间线、隐私风险扫描与风险分规则说明。
-- **电池与待机**：电池健康、每日耗电、逐应用耗电（双口径）、耗电诊断、待机监测与 Root 模块只读扫描。
+- **电池与待机**：电池健康、每日耗电（按掉电时段累计，纯充电日显示 0%）、逐应用耗电（双口径）、耗电诊断（今日耗电增量）、待机监测（满 10 分钟记录与区间应用耗电）与 Root 模块只读扫描。
 - **应用管理与存储**：应用档案、组件、签名证书、原生库、系统管理入口，以及应用存储占用与清理。
 - **流量与通知**：按全部 / Wi-Fi / 移动网络统计上传、下载和合计流量，查看时段趋势与通知次数排行。
 - **提醒与目标**：每日屏幕时长、夜间使用、连续使用休息、新装应用、异常耗电、存储、流量与电量提醒设置。
-- **其他**：实时监控、检查更新、浅色/深色模式、语言设置、关于与赞赏作者。
+- **其他**：实时监控、检查更新、浅色/深色模式、语言设置、崩溃记录（关于本应用内查看与一键复制）、关于与赞赏作者。
 
 <details>
 <summary><b>展开全部功能说明</b></summary>
@@ -122,7 +122,7 @@
 
 - **实时监控**：通过 Root、无线调试或 Shizuku 通道启动 shell 身份探针，采集权限调用事件。
 - **检查更新**：设置 → 关于 → 检查更新；自动检查更新默认开启，可在关于页关闭；下载新版本后调起系统安装确认（不静默安装）。
-- **界面与关于**：浅色极简与深色模式；语言页当前提供跟随系统与简体中文（English 暂不可用）；包含功能介绍、更新日志、项目地址、赞赏作者、联系作者、许可协议与第三方许可。
+- **界面与关于**：浅色极简与深色模式；语言页当前提供跟随系统与简体中文（English 暂不可用）；包含功能介绍、更新日志、崩溃记录、项目地址、赞赏作者、联系作者、许可协议与第三方许可。
 
 </details>
 
@@ -146,6 +146,7 @@
 | 使用情况访问（`PACKAGE_USAGE_STATS`） | 读取屏幕与后台使用时长、启动次数等基础统计，需要在系统设置中手动授予 |
 | `QUERY_ALL_PACKAGES` | 读取已安装应用列表、应用标签与系统应用判断 |
 | `POST_NOTIFICATIONS` | 监控状态常驻通知与提醒通知（Android 13+ 需授权） |
+| `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | 待机耗电监测常驻服务；关闭常驻通知开关后退出前台、不显示任何常驻通知 |
 | `RECEIVE_BOOT_COMPLETED` | 受设置页开关控制，开机后恢复监控 |
 | `INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`CHANGE_WIFI_MULTICAST_STATE` | 检查更新与下载新版本、识别网络类型用于流量统计，以及无线调试配对 |
 | `REQUEST_INSTALL_PACKAGES` | 下载更新后调起系统安装确认页，不会静默安装 |

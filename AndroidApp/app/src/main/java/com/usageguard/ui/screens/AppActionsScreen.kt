@@ -420,7 +420,7 @@ fun BackupAppScreen(
             Text("本地备份", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Spacer(Modifier.height(8.dp))
             if (backups.isEmpty()) {
-                EmptyState("暂无该应用的本地备份。", modifier = Modifier.fillMaxWidth())
+                EmptyState("暂无该应用的本地备份：到应用详情「应用管理」里备份 APK 后会出现在这里。", modifier = Modifier.fillMaxWidth())
             } else {
                 backups.forEach { b ->
                     Card(Modifier.fillMaxWidth()) {

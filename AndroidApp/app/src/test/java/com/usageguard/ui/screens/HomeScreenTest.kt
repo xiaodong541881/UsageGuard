@@ -215,7 +215,7 @@ class HomeScreenTest {
     }
 
     @Test
-    fun `home waits for cold start sync then loads only once while staying on page`() {
+    fun `home waits for cold start sync then refreshes silently every 10s`() {
         ColdStartSync.begin()
         val repo = CountingHomeRepo()
         try {
@@ -236,10 +236,12 @@ class HomeScreenTest {
             ColdStartSync.finish()
             composeRule.waitUntil(3_000L) { repo.homeCalls.get() == 1 }
             composeRule.onNodeWithText("6小时10分").assertExists()
-            // 停留在首页超过旧的 3 秒/8 秒刷新周期后，仍只加载一次，不跳动数据
+            // v2.7.2：停留时每 10 秒后台静默刷新一次，只更新文字；不出现「刷新中…」/整页加载、不丢内容
             composeRule.mainClock.advanceTimeBy(12_000L)
             composeRule.waitForIdle()
-            org.junit.Assert.assertEquals(1, repo.homeCalls.get())
+            org.junit.Assert.assertTrue("停留 12 秒后应完成至少一次静默刷新", repo.homeCalls.get() >= 2)
+            composeRule.onNodeWithText("刷新中…").assertDoesNotExist()
+            composeRule.onNodeWithText("正在读取…").assertDoesNotExist()
             composeRule.onNodeWithText("6小时10分").assertExists()
         } finally {
             ColdStartSync.finish()

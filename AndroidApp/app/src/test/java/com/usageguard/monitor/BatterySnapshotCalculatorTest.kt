@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 电池每日放电算法——按非充电放电段的起止电量差取最大一次真实掉电，充电段不计入，禁止把多段或 max-min 累加成全天耗电；computed_mah 恒为毫安时口径。 */
+/** 整机每日耗电：只累计当天电量下降的时段（相邻快照下降差值累加，充电上升忽略）；只有充电为 0%；不足 2 条为未知。 */
 class BatterySnapshotCalculatorTest {
 
     private fun snap(ts: Long, level: Int, charging: Boolean = false, plugType: Int = 0) =
@@ -23,20 +23,20 @@ class BatterySnapshotCalculatorTest {
     }
 
     @Test
-    fun steadyDischarge_accumulatesDropsOnly() {
+    fun steadyDischarge_firstMinusLast() {
         val r = BatterySnapshotCalculator.computeDayDrain(
             listOf(snap(1, 100), snap(2, 95), snap(3, 90), snap(4, 80))
         )
         assertEquals(20, r.percentDrain)
         assertFalse(r.estimated)
+        assertFalse(r.rising)
         assertNull(r.computedMah)
         assertNull(r.reason)
     }
 
     @Test
-    fun chargingSegment_resetsAccumulator() {
-        // 充电前为一段真实放电：90→85=5；充电段（charging=true）不计入；
-        // 充电后为另一段放电：87→80=7；全天取最大一次放电 7（不累加多段，也不跨充电段取 max-min）
+    fun chargeMidDay_onlyCountsDischargeSegments() {
+        // 90→85 降 5；85→90 充电上升不计；90→87 降 3；87→80 降 7；合计 15
         val r = BatterySnapshotCalculator.computeDayDrain(
             listOf(
                 snap(1, 90), snap(2, 85),
@@ -44,45 +44,51 @@ class BatterySnapshotCalculatorTest {
                 snap(4, 87), snap(5, 80),
             )
         )
-        assertEquals(7, r.percentDrain)
+        assertEquals(15, r.percentDrain)
         assertFalse(r.estimated)
+        assertFalse(r.rising)
+        assertNull(r.reason)
     }
 
     @Test
-    fun levelRise_staysInSameSegment() {
-        // 未充电的同一段内电量有波动：直接按该段起止电量差 70→60=10（真实显示，不做多段累加）
+    fun levelFluctuation_onlyCountsDrops() {
+        // 70→65 降 5；65→72 上升不计；72→60 降 12；合计 17
         val r = BatterySnapshotCalculator.computeDayDrain(
             listOf(snap(1, 70), snap(2, 65), snap(3, 72), snap(4, 60))
         )
-        assertEquals(10, r.percentDrain)
+        assertEquals(17, r.percentDrain)
         assertFalse(r.estimated)
     }
 
     @Test
-    fun maxMin_forbidden() {
-        // 充电段跨越高低点：充电前 50→40=10，充电后 89→88=1；取最大放电段 10，禁止跨段 max-min（90-40=50）
+    fun lastHigherThanFirst_stillCountsEarlierDrops() {
+        // 70→60 降 10；之后充电升到 71、73 不计；当天耗电 10%（不再显示“未耗电”）
         val r = BatterySnapshotCalculator.computeDayDrain(
-            listOf(
-                snap(1, 50), snap(2, 40),
-                snap(3, 90, charging = true, plugType = 1),
-                snap(4, 89), snap(5, 88),
-            )
+            listOf(snap(1, 70), snap(2, 60), snap(3, 71, charging = true, plugType = 1), snap(4, 73))
         )
         assertEquals(10, r.percentDrain)
+        assertFalse(r.rising)
+        assertNull(r.reason)
         assertFalse(r.estimated)
     }
 
     @Test
-    fun noDischarge_returnsUnknown() {
+    fun onlyChargingDay_isZeroPercent() {
+        // 一整天只有充电、没有掉电 → 0%
         val r = BatterySnapshotCalculator.computeDayDrain(
-            listOf(
-                snap(1, 60, charging = true, plugType = 1),
-                snap(2, 62, charging = true, plugType = 1),
-                snap(3, 80, charging = true, plugType = 1),
-            )
+            listOf(snap(1, 30), snap(2, 40, charging = true, plugType = 1), snap(3, 55, charging = true, plugType = 1))
         )
-        assertNull(r.percentDrain)
-        assertTrue(r.reason?.contains("充电") == true)
+        assertEquals(0, r.percentDrain)
+        assertFalse(r.rising)
+        assertNull(r.reason)
+        assertFalse(r.estimated)
+    }
+
+    @Test
+    fun flatDay_isZeroPercent() {
+        val r = BatterySnapshotCalculator.computeDayDrain(listOf(snap(1, 60), snap(2, 60)))
+        assertEquals(0, r.percentDrain)
+        assertFalse(r.rising)
     }
 
     @Test
@@ -90,6 +96,7 @@ class BatterySnapshotCalculatorTest {
         // 任何情况下 computed_mah 都不得被写入百分比数值（毫安时口径）
         val cases = listOf(
             BatterySnapshotCalculator.computeDayDrain(listOf(snap(1, 90), snap(2, 80))),
+            BatterySnapshotCalculator.computeDayDrain(listOf(snap(1, 80), snap(2, 90))),
             BatterySnapshotCalculator.computeDayDrain(emptyList()),
         )
         for (r in cases) assertNull("computed_mah 必须保持毫安时口径（null=未知）", r.computedMah)
