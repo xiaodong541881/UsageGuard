@@ -1,0 +1,92 @@
+name: 问题反馈
+description: 反馈使用中遇到的问题或异常表现
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先确认使用的是最新版本，并移除截图或日志中的 IP 地址、账号、通知内容等个人隐私信息。
+  - type: input
+    id: app-version
+    attributes:
+      label: 用量管家版本
+      placeholder: 例如 v2.7.1（versionCode 35）
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备型号
+      placeholder: 例如 小米 15
+    validations:
+      required: true
+  - type: dropdown
+    id: android-version
+    attributes:
+      label: Android 版本
+      options:
+        - Android 8.x
+        - Android 9
+        - Android 10
+        - Android 11
+        - Android 12
+        - Android 13
+        - Android 14
+        - Android 15
+        - Android 16
+        - Android 17
+        - 其他或不确定
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 当前使用模式
+      options:
+        - 基础模式
+        - 高级模式 · Root
+        - 高级模式 · 无线调试
+        - 高级模式 · Shizuku
+        - 未开启高级采集或不确定
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请按顺序描述如何出现这个问题
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 看到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      placeholder: 您认为应该显示或发生什么
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      placeholder: 实际看到的现象；如有报错请尽量完整粘贴
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 截图、日志或出现频率等；请先移除个人隐私信息
+      render: markdown
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy-check
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我已检查并移除截图、日志中的个人隐私信息
+          required: true

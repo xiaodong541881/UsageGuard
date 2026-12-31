@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 下载最新版本
+    url: https://github.com/xiaodong541881/UsageGuard/releases/latest
+    about: 获取最新 APK 并查看版本更新说明
+  - name: 使用说明与常见问题
+    url: https://github.com/xiaodong541881/UsageGuard#常见问题
+    about: 安装、权限、兼容性与更新等问题可先查看 README
