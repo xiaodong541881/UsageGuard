@@ -74,7 +74,7 @@ Release 构建需要自行创建签名密钥并在 `AndroidApp/keystore.properti
 
 ## 第三方组件
 
-应用仅在采集探针部分（`core:adb`、`core:probe`）基于 Apache-2.0 协议的 Jiumi 开源组件，其余界面、设置分组、首页布局和功能均为独立开发；相关许可证文件保留在 `AndroidApp/core/adb/src/main/assets/licenses/` 中。Shizuku API、Conscrypt、BoringSSL、Android NDK、AndroidX、Jetpack Compose、Kotlin/kotlinx.coroutines、JSON 等依赖遵循各自的开源许可证；应用内「关于 → 第三方许可」可离线查看详情。
+应用仅在采集探针部分（`core:adb`、`core:probe`）包含基于 Apache-2.0 协议的开源组件，其余界面、设置分组、首页布局和功能均为独立开发；相关许可证文件保留在 `AndroidApp/core/adb/src/main/assets/licenses/` 中。Shizuku API、Conscrypt、BoringSSL、Android NDK、AndroidX、Jetpack Compose、Kotlin/kotlinx.coroutines、JSON 等依赖遵循各自的开源许可证；应用内「关于 → 第三方许可」可离线查看详情。
 
 ## 版本日志
 
