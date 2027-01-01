@@ -1,17 +1,17 @@
 # 最新版本
 
 当前最新版本：**v2.7.2**（2027-01-01，versionCode=37；已完成测试、双构建、签名校验、本地归档、GitHub 发布与全部文档同步；真机验收由用户完成）。
-APK：`releases/v2.7.2/用量管家-v2.7.2-release.apk`（10,584,541 B，SHA-256 `08E120AE0E12CC4D5CFD35B16C5E3B5E1BF8C74BEE80D4FF65CDB8DB8B8DB273`）
-GitHub Release：https://github.com/xiaodong541881/UsageGuard/releases/tag/v2.7.2 （release id 505730100），资产 `UsageGuard-v2.7.2-release.apk`（资产 id 979696189，10,584,541 B，digest `sha256:08e120ae0e12cc4d5cfd35b16c5e3b5e1bf8c74bee80d4ff65cdb8db8b8db273`）
-Git 提交：v2.7.2 代码/发布提交 `14605ba2627fe12f9f65d38fa9aff97873fafbc5`，tag `v2.7.2`（`4d64bcd993f6b786c78f470fdc4a64423a9bc20e`）；后续文档同步提交见 `git log --oneline`；`/releases/latest` 已确认指向 v2.7.2
-验证：单测 74 个测试类 / 537 项 0 失败；debug/release 双构建通过；release 仅 `arm64-v8a`，v2 签名 CN=UsageGuard 校验通过
+APK：`releases/v2.7.2/用量管家-v2.7.2-release.apk`（10,596,921 B，SHA-256 `52441478DE0A41B26C842C5C4BDB1B5150658549D93032F0F06309ADFDAFF12E`）
+GitHub Release：https://github.com/xiaodong541881/UsageGuard/releases/tag/v2.7.2 （release id 505730100），资产 `UsageGuard-v2.7.2-release.apk`（资产 id 981983407，10,596,921 B，digest `sha256:52441478de0a41b26c842c5c4bdb1b5150658549d93032f0f06309adfdaff12e`）
+Git 提交：v2.7.2 代码/发布提交 `72da88263274b0f6f0417f81c3cea637c3b0bcaf`，tag `v2.7.2`（`6d291c35b5357602a2b8323005f6e8af49e58fa1`）；后续文档同步提交见 `git log --oneline`；`/releases/latest` 已确认指向 v2.7.2
+验证：单测 74 个测试类 / 540 项 0 失败；debug/release 双构建通过；release 仅 `arm64-v8a`，v2 签名 CN=UsageGuard 校验通过；debug 16,875,004 B（SHA-256 `3C335B602319FDA02204B7CD240731FE4AE00FF9A1FE912A43A1094C11EC2FE1`）
 文档同步：`README.md`、`AndroidApp/README.md`、`releases/v2.7.2/CHANGELOG.md`、`版本更新日志合集.md`、`历史版本发布与Bug排查记录.md`、`HANDOFF.md`、`代码结构与文件说明.md` 均已更新到 v2.7.2（最后同步 2027-01-01）
 
 ## 版本序列（按版本号从新到旧）
 
 | 版本 | 日期 | 内容摘要 |
 |---|---|---|
-| **v2.7.2** | 2027-01-01 | 常驻通知开关即时生效并彻底隐藏通知 + 每日耗电按掉电时段累计（纯充电日 0%）+ 耗电诊断今日增量 + 电池健康卡/纵轴 50dp/待机满 10 分钟记录/Root 模块进程行/崩溃记录页（versionCode=37；APK 10,584,541 B；已发布 GitHub Release） |
+| **v2.7.2** | 2027-01-01 | 屏幕使用按本地自然日 00:00–24:00 事件会话统计 + 电池循环次数显示实际值且精简文字 + 通知监听服务可被系统绑定修复通知统计 0 条 + 常驻通知开关即时生效并彻底隐藏通知 + 每日耗电按掉电时段累计（纯充电日 0%）+ 耗电诊断今日增量 + 电池健康卡/纵轴 50dp/待机满 10 分钟记录/Root 模块进程行/崩溃记录页（versionCode=37；APK 10,596,921 B；已发布 GitHub Release） |
 | **v2.7.1** | 2026-12-27 | 全应用停留不再自动刷新（只在冷启动/进入加载一次）+ 刷新保留旧数据与滚动位置不再顶回顶部 + 首页冷启动先显示磁盘真实快照再静默更新/不再同步读电池统计与逐应用 IPC + 电池主页与权限试用倒计时轻量化（versionCode=35；APK 10,540,953 B；已发布 GitHub Release） |
 | **v2.7.0** | 2026-12-27 | 联系作者 + 赞赏作者 + 其他用户应用标签与全量包拆分 + 管理应用开关即时生效/独立卡片 + 系统组件默认归系统 + 分类数量只统计已安装 + 白名单清理与卡片样式 + 固定底部弹窗 + Root 直接应用管理/系统应用风险确认 + 移除联网自动分类（versionCode=34；APK 10,545,573 B；已发布 GitHub Release） |
 | **v2.6.3** | 2026-12-27 | 流量趋势跟随「全部 / Wi-Fi / 移动网络」切换显示对应网络类型的真实数据（versionCode=33；APK 10,052,089 B；已发布 GitHub Release） |
