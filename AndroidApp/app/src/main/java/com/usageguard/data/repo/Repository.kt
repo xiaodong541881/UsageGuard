@@ -360,6 +360,8 @@ data class BatteryAppRow(
     val percentWholeDevice: Boolean = true,
     /** 该行归属的包名集合（共享 UID 会合并多个包为一行；单包行只含自身）。 */
     val groupPkgs: List<String> = emptyList(),
+    /** true = totalMah / totalPercent 为系统未提供时的估算值（按电量百分比 × 电池容量估算），UI 需标注「估算」。 */
+    val estimated: Boolean = false,
 )
 /** 首页「应用活动（耗电估算）」展示数据：包含实际口径与刚充满插电时的回退标记。 */
 data class AppPowerUsageDisplay(
@@ -395,6 +397,8 @@ data class BatteryHealth(
     val cycleCountSource: String? = null,
     /** 循环次数的另一真实来源（节点与系统属性不一致时并列展示；一致或缺失为 null）。 */
     val cycleCountAlt: Long? = null,
+    /** 循环次数另一来源说明（与主来源对应，明确标出各自来源）。 */
+    val cycleCountAltSource: String? = null,
     /** 设计容量的另一真实来源（出厂节点与系统估算不一致时并列展示；一致或缺失为 null）。 */
     val chargeFullDesignAltMah: Long? = null,
 ) {
@@ -580,7 +584,7 @@ interface UsageRepository {
     suspend fun appRiskOf(pkg: String, range: Range, now: Instant = Instant.now()): RiskScoreRow?
     /** v1.5.1：全部应用按天使用时长（本周 7 点 / 本月 30 点），label 为日期。 */
     suspend fun dailyUsage(range: Range, now: Instant = Instant.now()): List<TrendPoint>
-    /** 跨零点/今日缺行时补采一次当天使用时长（静默刷新调用，避免首页停在昨天数据）。 */
+    /** 静默刷新今日/昨日使用时长并在有新数据时覆盖写库（实时页面每 2 秒节拍调用）。 */
     suspend fun refreshTodayUsageIfNeeded(now: Instant = Instant.now()) {}
     /** 区间内每天权限访问次数（权限事件计数，按本地日期归组）。 */
     suspend fun permissionCountDaysBetween(from: String, to: String, now: Instant = Instant.now()): List<BgCallDay> = emptyList()

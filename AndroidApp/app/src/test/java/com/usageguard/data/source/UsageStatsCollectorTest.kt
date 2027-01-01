@@ -1,5 +1,6 @@
 package com.usageguard.data.source
 
+import com.usageguard.domain.ForegroundSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -197,6 +198,52 @@ class UsageStatsCollectorTest {
         val agg = UsageStatsCollector.aggregate(events, ms("2024-05-10", 2, 0), zone, 7)
         assertEquals(30 * 60_000L, fg(agg, "com.a", "2024-05-10"))
         assertEquals(0L, fg(agg, "com.a", "2024-05-09"))
+    }
+
+    @Test
+    fun `daily foreground only includes sessions overlapping the natural day`() {
+        val dayStart = ms("2024-12-27", 0, 0)
+        val dayEnd = dayStart + 86_400_000L
+        // 昨天 18:00-19:28 的会话属于前一天，不能进入今天
+        val prev = ForegroundSession("com.yuqi", ms("2024-12-26", 18, 0), ms("2024-12-26", 19, 28))
+        // 今天 10:00-10:30
+        val today = ForegroundSession("com.a", ms("2024-12-27", 10, 0), ms("2024-12-27", 10, 30))
+        val picked = dayForegroundFromSessions(listOf(prev, today), dayStart, dayEnd, ms("2024-12-27", 12, 0))
+        assertEquals(30 * 60_000L, picked["com.a"])
+        assertEquals(null, picked["com.yuqi"])
+        assertEquals(1, picked.size)
+    }
+
+    @Test
+    fun `session crossing midnight is clipped at day boundary`() {
+        val dayStart = ms("2024-12-27", 0, 0)
+        val dayEnd = dayStart + 86_400_000L
+        // 12-26 23:50 → 12-27 00:10：今天只计 00:00-00:10 的 10 分钟
+        val cross = ForegroundSession("com.a", ms("2024-12-26", 23, 50), ms("2024-12-27", 0, 10))
+        val today = dayForegroundFromSessions(listOf(cross), dayStart, dayEnd, ms("2024-12-27", 12, 0))
+        assertEquals(10 * 60_000L, today["com.a"])
+        // 前一日窗口：只计 23:50-24:00 的 10 分钟
+        val prevStart = dayStart - 86_400_000L
+        val prev = dayForegroundFromSessions(listOf(cross), prevStart, dayStart, ms("2024-12-27", 12, 0))
+        assertEquals(10 * 60_000L, prev["com.a"])
+    }
+
+    @Test
+    fun `today foreground never exceeds elapsed time since midnight`() {
+        val dayStart = ms("2024-12-27", 0, 0)
+        val dayEnd = dayStart + 86_400_000L
+        val now = ms("2024-12-27", 10, 0)
+        val sessions = listOf(
+            ForegroundSession("com.a", ms("2024-12-27", 1, 0), ms("2024-12-27", 5, 0)),
+            ForegroundSession("com.b", ms("2024-12-27", 6, 0), ms("2024-12-27", 9, 0)),
+            // 尾部未闭合/超过 now 的会话截到 now
+            ForegroundSession("com.c", ms("2024-12-27", 9, 30), ms("2024-12-27", 11, 0)),
+        )
+        val picked = dayForegroundFromSessions(sessions, dayStart, dayEnd, now)
+        assertEquals(4 * 3_600_000L, picked["com.a"])
+        assertEquals(3 * 3_600_000L, picked["com.b"])
+        assertEquals(30 * 60_000L, picked["com.c"])
+        assertTrue("total=${picked.values.sum()}", picked.values.sum() <= now - dayStart)
     }
 
     @Test

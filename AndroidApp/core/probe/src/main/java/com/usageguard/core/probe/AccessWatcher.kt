@@ -379,7 +379,7 @@ internal class AccessWatcher(
 
     private companion object {
         const val DEDUPE_WINDOW_MS = 60_000L
-        const val POLL_PERIOD_MS = 5_000L
+        const val POLL_PERIOD_MS = 2_000L
         const val PERMISSION_WATCH_APPOPS = "android.permission.WATCH_APPOPS"
     }
 }

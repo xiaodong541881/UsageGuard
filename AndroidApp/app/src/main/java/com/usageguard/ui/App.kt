@@ -38,9 +38,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -239,10 +244,12 @@ fun UsageGuardApp(
         if (onboarded) ColdStartSync.begin()
         Unit
     }
-    // 页面数据只在冷启动/进入页面时加载一次：不再做应用级定时刷新。
-    // dataTick 仅表示冷启动后台刷新完成，用于让已显示的首屏数据对齐一次；之后保持不变。
+    // dataTick 仅在冷启动后台刷新完成时推进一次，用于让重数据/静态页对齐首屏；
+    // liveTick 在前台按 2 秒节拍推进，只驱动实时数据页面做原位静默刷新。
     var dataTick by rememberSaveable { mutableStateOf(0L) }
+    var liveTick by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val range = rangeVm.range
     val monitor = AppGraph.monitor
     val monitorState by (monitor?.state ?: remember { MutableStateFlow(MonitorManager.UiState()) }).collectAsState()
@@ -259,7 +266,7 @@ fun UsageGuardApp(
     }
     // 每次打开应用自动刷新数据；首次流程完成后也会触发（onboarded false→true）
     // 同时用首次流程选择的方式自动开始监控
-    LaunchedEffect(onboarded) {
+    LaunchedEffect(onboarded, lifecycleOwner) {
         if (onboarded) {
             val syncT0 = SystemClock.elapsedRealtime()
             // 启动自动刷新放到 IO 线程：解析系统 AppOps 大段数据耗时 2-3 秒，
@@ -291,9 +298,22 @@ fun UsageGuardApp(
                 // 冷启动不再弹出「某应用今日已用…」的底部 Toast：使用时长已经在首页/应用页展示，
                 // 用户明确要求去掉启动打扰（保留设置页的每日超时提醒功能本身）。
             }
+            // 前台存活期间统一按 2 秒静默节拍：先重算今日 UsageStats 写库，再推进实时页面 tick。
+            // 用户切到后台时 repeatOnLifecycle 会挂起，仅保留监控服务采集；回到前台立即补一次并继续。
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            AppGraph.repository.refreshTodayUsageIfNeeded(Instant.now())
+                        }
+                    }
+                    liveTick++
+                    delay(2_000L)
+                }
+            }
         }
     }
-    // 页面常开时不再定时刷新：用户停留在当前页面时不重读数据，只有冷启动、进入页面或主动操作时才刷新。
+    // 重数据/静态页面保持冷启动、进入页面或操作后刷新；只有实时页面使用 liveTick 做 2 秒静默更新。
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     // 崩溃采集：把当前页面写进痕迹，闪退记录里能看到崩在哪个页面
@@ -447,7 +467,7 @@ fun UsageGuardApp(
                     onOpenBatteryDiagnosis = { navController.navigate("battery/diagnosis") { launchSingleTop = true } },
                     onOpenStandby = { navController.navigate("battery/standby") { launchSingleTop = true } },
                     onOpenStorage = { navController.navigate("storage") { launchSingleTop = true } },
-                    refreshKey = dataTick,
+                    refreshKey = liveTick,
                     monitor = AppGraph.monitor,
                 )
             }
@@ -483,18 +503,25 @@ fun UsageGuardApp(
                 )
             }
             composable(
-                "categories/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.IntType })
+                "categories/{id}?range={range}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.IntType },
+                    navArgument("range") { type = NavType.StringType; defaultValue = "TODAY" },
+                )
             ) { entry ->
                 val id = entry.arguments?.getInt("id") ?: CategoryIds.UNCLASSIFIED
+                val initialRange = runCatching {
+                    Range.valueOf(entry.arguments?.getString("range") ?: "TODAY")
+                }.getOrDefault(Range.TODAY)
                 CategoryDetailScreen(
                     categoryId = id,
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
                     onManage = { navController.navigate("categories/manage/$id") { launchSingleTop = true } },
-                    refreshKey = dataTick,
+                    refreshKey = liveTick,
                     monitor = AppGraph.monitor,
+                    initialRange = initialRange,
                 )
             }
             composable("usage") {
@@ -507,7 +534,7 @@ fun UsageGuardApp(
                     onBack = { navController.popBackStack() },
                     onOpenApps = { navController.navigate("usage/apps") { launchSingleTop = true } },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
-                    refreshKey = dataTick,
+                    refreshKey = liveTick,
                     showModeSwitcher = true,
                     onOpenCategories = { navController.navigate("categories") { launchSingleTop = true } },
                 )
@@ -521,26 +548,8 @@ fun UsageGuardApp(
                     repo = repo,
                     onBack = { navController.popBackStack() },
                     onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
-                    onOpenCategory = { cat -> navController.navigate("usage/category/${cat.name}") { launchSingleTop = true } },
-                    refreshKey = dataTick,
-                    showModeSwitcher = advanced,
-                )
-            }
-            composable(
-                "usage/category/{cat}",
-                arguments = listOf(navArgument("cat") { type = NavType.StringType })
-            ) { entry ->
-                val name = entry.arguments?.getString("cat") ?: "OTHER"
-                UsageCategoryDetailScreen(
-                    cat = runCatching { FunctionalCategory.valueOf(name) }.getOrDefault(FunctionalCategory.OTHER),
-                    mode = usageMode,
-                    onModeChange = { usageModeVm.mode = it },
-                    range = range,
-                    onRangeChange = { rangeVm.range = it },
-                    repo = repo,
-                    onBack = { navController.popBackStack() },
-                    onOpenApp = { pkg -> navController.navigate("detail/$pkg") { launchSingleTop = true } },
-                    refreshKey = dataTick,
+                    onOpenCategory = { id -> navController.navigate("categories/$id?range=${range.name}") { launchSingleTop = true } },
+                    refreshKey = liveTick,
                     showModeSwitcher = advanced,
                 )
             }
@@ -568,7 +577,7 @@ fun UsageGuardApp(
                 StandbyScreen(
                     repo = repo,
                     onBack = { navController.popBackStack() },
-                    refreshKey = dataTick,
+                    refreshKey = liveTick,
                     onOpenDetail = { id -> navController.navigate("battery/standby/$id") { launchSingleTop = true } },
                 )
             }
@@ -631,6 +640,7 @@ fun UsageGuardApp(
                         navController.navigate("event/$type/$pkg/${Uri.encode(opKey)}/$ts") { launchSingleTop = true }
                     },
                     onOpenNet = { pkg -> navController.navigate("records/net/${Uri.encode(pkg)}") { launchSingleTop = true } },
+                    refreshKey = liveTick,
                 )
             }
             composable(
@@ -737,7 +747,7 @@ fun UsageGuardApp(
                 PrivacyRiskScanScreen(repo = repo, monitor = AppGraph.monitor, onBack = { navController.popBackStack() })
             }
             composable("notification_stats") {
-                NotificationStatsScreen(repo = repo, onBack = { navController.popBackStack() })
+                NotificationStatsScreen(repo = repo, onBack = { navController.popBackStack() }, refreshKey = liveTick)
             }
             composable("reminders") {
                 ReminderSettingsScreen(onBack = { navController.popBackStack() })
@@ -799,7 +809,9 @@ fun UsageGuardApp(
             composable("capture") {
                 CaptureScreen(
                     monitor = AppGraph.monitor ?: return@composable,
-                    onBack = { navController.popBackStack() }
+                    repo = repo,
+                    onBack = { navController.popBackStack() },
+                    refreshKey = liveTick,
                 )
             }
             composable("notifications") {

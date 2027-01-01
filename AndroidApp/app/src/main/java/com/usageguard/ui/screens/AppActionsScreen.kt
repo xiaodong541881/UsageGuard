@@ -341,7 +341,7 @@ fun BackupAppScreen(
         Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("AppActionsScreen.openDir.1")).padding(horizontal = 16.dp)) {
             Text("备份 APK", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain)
             Spacer(Modifier.height(6.dp))
-            Text("将当前安装包备份到本地，卸载后可通过本页或探针通道恢复。", fontSize = 12.sp, color = TextFaint)
+            Text("将当前安装包备份到本地，卸载后可从备份恢复，或通过探针通道恢复。", fontSize = 12.sp, color = TextFaint)
             Spacer(Modifier.height(12.dp))
             // 应用信息卡
             Card(Modifier.fillMaxWidth()) {

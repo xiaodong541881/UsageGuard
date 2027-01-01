@@ -153,10 +153,15 @@ class MonitorManager(
             // 立即生效：打开→马上按当前状态发一条；关闭→马上清掉已显示的常驻通知。
             // 旧实现只写开关，通知要等下一个同步节拍才变，且关掉后反而清不掉。
             if (value) {
-                // 打开：先把两个常驻通道确保为可见（MIN），再补发监控通知，并让待机服务重新进入前台
+                // 打开：先把两个常驻通道确保为可见（MIN），再按运行状态立即补发通知，并让待机服务重新进入前台
                 com.usageguard.notify.Notifier.applyStatusChannels(appContext, true)
                 if (_state.value.running) {
                     com.usageguard.notify.Notifier.postMonitorStatus(appContext, monitorStatusText())
+                } else if (!StandbyMonitorService.isRunning(appContext)) {
+                    // 监控与待机都未运行时，仍显示「监控未运行」常驻提示
+                    com.usageguard.notify.Notifier.postMonitorIdleStatus(appContext)
+                } else {
+                    com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
                 }
                 StandbyMonitorService.ensureRunning(appContext)
             } else {
@@ -394,8 +399,14 @@ class MonitorManager(
             .putBoolean(KEY_AUTOSTART, false)
             .apply()
         _state.update { it.copy(advanced = false, running = false, starting = false) }
-        // 停止监控/切回基础模式：常驻通知一律清除（旧实现只在开关为开时才清，关掉开关反而留下残留通知）
-        appScope.launch { com.usageguard.notify.Notifier.clearMonitorStatus(appContext) }
+        // 停止监控/切回基础模式：常驻开关打开且待机也未运行时保留「监控未运行」提示，否则清除
+        appScope.launch {
+            if (notifyPersistent && !StandbyMonitorService.isRunning(appContext)) {
+                com.usageguard.notify.Notifier.postMonitorIdleStatus(appContext)
+            } else {
+                com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
+            }
+        }
         if (!wasAdvanced) return
         appScope.launch {
             runCatching { probe.service.value?.shutdown() }
@@ -500,6 +511,10 @@ class MonitorManager(
         runCatching { service.configure(config) }
             .onFailure { Log.w(TAG, "configure failed", it) }
         _state.update { it.copy(starting = false, running = true, problem = null) }
+        if (notifyPersistent) {
+            com.usageguard.notify.Notifier.applyStatusChannels(appContext, true)
+            com.usageguard.notify.Notifier.postMonitorStatus(appContext, monitorStatusText())
+        }
         syncLoop(service)
     }
 
@@ -678,7 +693,11 @@ class MonitorManager(
             if (!_state.value.running) break
             if (deadStreak >= 3) {
                 _state.update { it.copy(running = false, problem = "探针已断开，采集已停止") }
-                com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
+                if (notifyPersistent && !StandbyMonitorService.isRunning(appContext)) {
+                    com.usageguard.notify.Notifier.postMonitorIdleStatus(appContext)
+                } else {
+                    com.usageguard.notify.Notifier.clearMonitorStatus(appContext)
+                }
                 break
             }
             // 电池快照兜底：ACTION_BATTERY_CHANGED 动态接收器随进程存活采集；
@@ -691,7 +710,7 @@ class MonitorManager(
                     quietNow = { inDndWindow() },
                 )
             }
-            delay(5_000L)
+            delay(2_000L)
         }
     }
 
@@ -1030,7 +1049,7 @@ class MonitorManager(
         val ops = JSONArray().apply { if (captureAccess) OPS.forEach { put(it) } }
         val spool = JSONObject().put("limitMb", 256)
         // 网络连接采集：开启（仅会话元数据，不请求 Perfetto packets 流量统计——本机不可用）
-        val network = JSONObject().put("enabled", captureNet).put("intervalMs", 5000)
+        val network = JSONObject().put("enabled", captureNet).put("intervalMs", 2000)
         return JSONObject()
             // 探针用该令牌在 PROBE_READY 广播中自证身份（ProbeService 读 config 的 probeToken 字段）
             .put("probeToken", probe.sessionToken)

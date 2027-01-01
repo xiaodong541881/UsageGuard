@@ -20,11 +20,11 @@ object UsageSessionReader {
             when (e.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
                     val pkg = e.packageName ?: continue
-                    out += UsageEvent(e.timeStamp, pkg, UsageEventType.RESUMED)
+                    out += UsageEvent(e.timeStamp, pkg, UsageEventType.RESUMED, e.className?.toString())
                 }
                 UsageEvents.Event.ACTIVITY_PAUSED -> {
                     val pkg = e.packageName ?: continue
-                    out += UsageEvent(e.timeStamp, pkg, UsageEventType.PAUSED)
+                    out += UsageEvent(e.timeStamp, pkg, UsageEventType.PAUSED, e.className?.toString())
                 }
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE,
                 UsageEvents.Event.KEYGUARD_SHOWN,

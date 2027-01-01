@@ -36,7 +36,7 @@ class PermManageScreenTest {
         }
         compose.onAllNodesWithText("微信").onFirst().assertIsDisplayed()
         compose.onNodeWithText("权限管理").assertIsDisplayed()
-        compose.onNodeWithText("请先开启监控后管理权限：回到设置开启监控，再进入本页。").assertIsDisplayed()
+        compose.onNodeWithText("请先开启监控后管理权限：在设置中开启监控后再试。").assertIsDisplayed()
         compose.onNodeWithText("试用 15 分钟（临时禁用敏感权限）").assertIsDisplayed()
     }
 }

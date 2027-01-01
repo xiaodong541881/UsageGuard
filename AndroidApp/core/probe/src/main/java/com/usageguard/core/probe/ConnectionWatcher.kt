@@ -228,7 +228,7 @@ internal class ConnectionWatcher(
             "/proc/net/udp" to "udp",
             "/proc/net/udp6" to "udp"
         )
-        const val INITIAL_INTERVAL_MS = 5_000L
+        const val INITIAL_INTERVAL_MS = 2_000L
         const val MIN_INTERVAL_MS = 2_000L
         const val MAX_INTERVAL_MS = 60_000L
         const val IDLE_MS = 60_000L

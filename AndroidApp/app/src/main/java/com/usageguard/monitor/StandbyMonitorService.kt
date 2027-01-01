@@ -138,6 +138,9 @@ class StandbyMonitorService : Service() {
         /** 服务是否已在前台运行（以本进程写入的标记为准）。 */
         fun serviceOn(c: Context): Boolean = prefs(scope(c)).getBoolean(PREF_SERVICE_ON, false)
 
+        /** 待机监测服务是否处于运行状态（用于常驻通知状态判断）。 */
+        fun isRunning(c: Context): Boolean = serviceOn(c)
+
         /**
          * 尽力启动前台服务：Android 12+ 在后台启动前台服务会被系统拒绝（ForegroundServiceStartNotAllowedException），
          * 因此调用点应位于前台（页面开关、开机广播、应用可见时）并吞掉异常。

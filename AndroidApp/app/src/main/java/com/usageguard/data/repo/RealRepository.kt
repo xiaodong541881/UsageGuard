@@ -156,8 +156,17 @@ class SyncManager(
                 dao.upsertSyncState(SyncStateRow(KEY_LAST_DAY_ID, todayId))
             }
             // 1) UsageStats（使用情况访问已授予时）
-            val usage = UsageStatsCollector(context).collectDailyUsage(7)
-            dao.upsertDailyUsage(usage)
+            //    按自然日事件会话重算后整段替换旧行，避免旧口径写入的错误应用残留
+            val usageCollector = UsageStatsCollector(context)
+            if (usageCollector.hasUsageAccess()) {
+                val today = LocalDate.now(zone)
+                val usage = usageCollector.collectDailyUsage(7, zone)
+                // 读到有效系统事件才整段覆盖；系统无返回（如测试/通道暂不可用）时保留旧记录
+                if (usage.isNotEmpty()) {
+                    dao.deleteDailyUsageBetween(today.minusDays(6).toString(), today.toString())
+                    dao.upsertDailyUsage(usage)
+                }
+            }
             runCatching { onUsageSynced() }
             // 基础模式：不调用 AppOps / shell 通道，不使用情况也不报同步失败
             if (!advanced()) return SyncResult.Success(0)
@@ -1500,16 +1509,49 @@ class RealUsageRepository(
                 )
             }
         }
-    @Volatile private var lastUsageCollectedDay: String? = null
+    /** 本进程内已按系统 UsageStats 重算过的历史日期（yyyy-MM-dd），避免每次前台刷新重复查询。 */
+    private val historyUsageRecomputed = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /** 打开历史日期/范围时按系统 UsageStats 重算较早日期并覆盖写库；今日与昨日由前台节拍刷新。 */
+    private suspend fun ensureHistoricalUsageSynced(from: String, to: String, now: Instant) {
+        val today = now.atZone(zone).toLocalDate()
+        val cutoff = today.minusDays(1)
+        val fromDate = runCatching { LocalDate.parse(from) }.getOrNull() ?: return
+        val toDate = runCatching { LocalDate.parse(to) }.getOrNull() ?: return
+        val end = if (toDate.isAfter(cutoff)) cutoff else toDate
+        if (fromDate.isAfter(end)) return
+        val collector = UsageStatsCollector(appContext)
+        if (!collector.hasUsageAccess()) return
+        val missing = ArrayList<LocalDate>()
+        var d = fromDate
+        while (!d.isAfter(end)) {
+            if (d.toString() !in historyUsageRecomputed) missing += d
+            d = d.plusDays(1)
+        }
+        if (missing.isEmpty()) return
+        val first = missing.first()
+        val last = missing.last()
+        val usage = runCatching {
+            collector.collectDailyUsageRange(first, last, now.toEpochMilli(), zone)
+        }.getOrNull() ?: return
+        // 读到有效系统事件才整段覆盖：先删旧行再写入，避免系统不再返回的历史应用残留
+        if (usage.isNotEmpty()) {
+            dao.deleteDailyUsageBetween(first.toString(), last.toString())
+            dao.upsertDailyUsage(usage)
+        }
+        missing.forEach { historyUsageRecomputed.add(it.toString()) }
+    }
+
     override suspend fun refreshTodayUsageIfNeeded(now: Instant) = withContext(Dispatchers.IO) {
-        val today = now.atZone(zone).toLocalDate().format(fmt)
-        val rows = dao.usageBetween(today, today)
-        if (lastUsageCollectedDay != today || rows.isEmpty()) {
-            val usage = runCatching { UsageStatsCollector(appContext).collectDailyUsage(2, zone) }.getOrNull()
-            if (!usage.isNullOrEmpty()) {
-                dao.upsertDailyUsage(usage)
-                lastUsageCollectedDay = today
-            }
+        // 实时静默刷新：每次按系统前台事件重算近两天使用时长并整段覆盖写库；
+        // 先删后写，避免旧口径/旧快照里的应用（如今天未使用的应用）一直残留在今日列表。
+        val collector = UsageStatsCollector(appContext)
+        if (!collector.hasUsageAccess()) return@withContext
+        val today = now.atZone(zone).toLocalDate()
+        val usage = runCatching { collector.collectDailyUsage(2, zone) }.getOrNull() ?: return@withContext
+        if (usage.isNotEmpty()) {
+            dao.deleteDailyUsageBetween(today.minusDays(1).toString(), today.toString())
+            dao.upsertDailyUsage(usage)
         }
     }
     override suspend fun permissionCountDaysBetween(from: String, to: String, now: Instant): List<BgCallDay> =
@@ -1556,14 +1598,14 @@ class RealUsageRepository(
         withContext(Dispatchers.IO) {
             if (range == Range.TODAY) return@withContext emptyList()
             val today = now.atZone(zone).toLocalDate()
-            val rows = dao.allDailyUsage()
+            val rowsBefore = dao.allDailyUsage()
             val (from, days) = when (range) {
                 Range.WEEK -> today.with(java.time.DayOfWeek.MONDAY) to 7
                 Range.MONTH -> today.withDayOfMonth(1) to today.lengthOfMonth()
                 // 总共：从最早一天有记录起按天铺到今天是真实口径（旧实现落到“本月”，
                 // 导致「总共」显示的是本月数据）
                 Range.ALL -> {
-                    val earliest = rows
+                    val earliest = rowsBefore
                         .mapNotNull { runCatching { java.time.LocalDate.parse(it.date) }.getOrNull() }
                         .minOrNull()
                     val start = when {
@@ -1576,6 +1618,9 @@ class RealUsageRepository(
                 Range.TODAY -> return@withContext emptyList()
             }
             val to = from.plusDays((days - 1).toLong())
+            // 历史日期此前若被旧口径写入过错误数据，读图前先按系统 UsageStats 重算并覆盖
+            ensureHistoricalUsageSynced(from.format(fmt), to.format(fmt), now)
+            val rows = dao.allDailyUsage()
             val byDay = rows
                 .filter { it.date in from.format(fmt)..to.format(fmt) }
                 .groupBy { it.date }
@@ -1661,6 +1706,7 @@ class RealUsageRepository(
     /** 区间 [from, to]（yyyy-MM-dd 闭区间）内按天汇总前台使用（屏幕口径）。 */
     override suspend fun usageDaysBetween(from: String, to: String, now: Instant): List<UsageDay> =
         withContext(Dispatchers.IO) {
+            ensureHistoricalUsageSynced(from, to, now)
             dao.allDailyUsage()
                 .filter { it.date in from..to } // ISO 字符串字典序即日期序
                 .groupBy { it.date }
@@ -1672,6 +1718,7 @@ class RealUsageRepository(
     /** 区间内单应用前台使用汇总，按使用时长降序（屏幕口径）。 */
     override suspend fun usageAppsBetween(from: String, to: String, now: Instant): List<UsageAppRow> =
         withContext(Dispatchers.IO) {
+            ensureHistoricalUsageSynced(from, to, now)
             dao.usageBetween(from, to)
                 .map { UsageAppRow(it.pkg, labelOf(it.pkg), it.foregroundMs, it.launches.toInt()) }
                 .sortedByDescending { it.usageMs }
@@ -1813,10 +1860,11 @@ class RealUsageRepository(
             }
             out
         }
-    /** 区间内通知次数摘要（notification_daily 按包聚合；未授权时为空列表，UI 显示「未授权」入口而非 0）。 */
+    /** 区间内通知次数摘要（notification_daily 按包聚合；排除用量管家自身通知；未授权时为空列表，UI 显示「未授权」入口而非 0）。 */
     override suspend fun notificationCountsBetween(from: String, to: String, now: Instant): List<NotificationCountRow> =
         withContext(Dispatchers.IO) {
             dao.notificationCountsBetween(from, to)
+                .filter { it.pkg != appContext.packageName }
                 .groupBy { it.pkg }
                 .map { (pkg, rows) -> NotificationCountRow(pkg, labelOf(pkg), rows.sumOf { it.count }) }
                 .sortedByDescending { it.count }
@@ -2194,6 +2242,7 @@ class RealUsageRepository(
             systemTotalMah = if (display.caliber == "unplug") snap.totalMah else null,
             extraPkgs = extraPkgs,
             pkgToUid = pkgToUid,
+            batteryCapacityMah = snap.capacityMah,
         )
         AppPowerUsageDisplay(
             rows = rows,
@@ -2308,6 +2357,7 @@ class RealUsageRepository(
             ),
             systemTotalMah = if (effectiveCaliber == "unplug") snap.totalMah else null,
             pkgToUid = pkgToUid,
+            batteryCapacityMah = snap.capacityMah,
         )
     }
     /** 口径窗口内各包屏幕活跃（前台）时长：统一走顶层会话算法（新 RESUME 截断上一段、迟到 PAUSE 不误清空、尾部截到 now），
@@ -2402,7 +2452,7 @@ class RealUsageRepository(
         // 3.5) 记录系统侧估算的设计容量，用于与出厂节点值并列对照
         val designFromStats = estimatedCapacity
         // 4) sysfs 节点（仅部分机型 shell/root 可读）：仅用于补充 cycle_count 等本地拿不到的字段
-        var cycleValue: Long? = null
+        val cycleNodeValues = LinkedHashMap<String, Long>()
         var designFromNode: Long? = null
         runCatching {
             val dump = systemQuery.batteryHealthDump() ?: return@runCatching
@@ -2417,7 +2467,17 @@ class RealUsageRepository(
             }
             fun v(f: String): String? = byField[f]
             fun l(f: String): Long? = v(f)?.toLongOrNull()
-            val cycle = l("battery/cycle_count") ?: l("BAT0/cycle_count") ?: l("BAT1/cycle_count")
+            // 所有真实循环来源都收集：power_supply 节点 + 小米电量计 fg_master 节点
+            // （实测 battery/cycle_count=5，而 fg_master/qmax_cyclecount=35，分别代表不同底层统计）
+            for ((key, raw) in byField) {
+                val isCycleNode = key.endsWith("/cycle_count") ||
+                    key.endsWith("/cycle_count_learned") ||
+                    key == "fg_master/cyclecount" ||
+                    key == "fg_master/qmax_cyclecount"
+                if (isCycleNode) {
+                    raw.toLongOrNull()?.takeIf { it > 0L }?.let { cycleNodeValues[key] = it }
+                }
+            }
             if (learnedCapacity == null) {
                 learnedCapacity = (l("battery/charge_full") ?: l("BAT0/charge_full") ?: l("BAT1/charge_full"))?.div(1000)
             }
@@ -2439,21 +2499,36 @@ class RealUsageRepository(
                     kotlin.math.round(it / 1_000_000.0 * 100.0) / 100.0
                 }
             }
-            if (cycle != null) cycleValue = cycle
         }
         // 只要读到任意一个真实字段就返回（不再因 sysfs 不可读整体判 null）
         if (healthText == null && tempC == null && voltageV == null &&
-            estimatedCapacity == null && learnedCapacity == null && technology == null
+            estimatedCapacity == null && learnedCapacity == null && technology == null &&
+            cycleNodeValues.isEmpty() && cycleFromApi == null
         ) return@withContext null
         // 循环次数与设计容量：只认真实来源并记录来源说明，读不到就是 null（UI 写「系统未提供」），不估算
-        val cycleMain = cycleValue ?: cycleFromApi
-        val cycleSource = when {
-            cycleValue != null -> "电池节点 cycle_count"
-            cycleFromApi != null -> "系统电池属性 BATTERY_PROPERTY_CYCLE_COUNT"
-            else -> null
+        // 循环次数：只认真实来源，不估算；同一电池可能有多个节点，按“实际循环计数”优先级取主值：
+        // 电量计 Qmax 循环计数（如 qmax_cyclecount）优先，其次 learned 字段、电量计节点、系统电池属性，
+        // 最后才是通用 power_supply cycle_count（部分机型该节点只是部分循环/出厂计数）。
+        val cycleCandidates = ArrayList<Triple<Int, Long, String>>()
+        for ((key, value) in cycleNodeValues) {
+            val priority = when {
+                key.endsWith("qmax_cyclecount") -> 0
+                key.contains("learned", ignoreCase = true) -> 1
+                key.startsWith("fg_master/") -> 2
+                else -> 4
+            }
+            val label = if (key.startsWith("fg_master/")) "电量计节点 $key" else "电池节点 $key"
+            cycleCandidates += Triple(priority, value, label)
         }
-        val cycleAlt = listOfNotNull(cycleValue, cycleFromApi).distinct()
-            .takeIf { it.size > 1 }?.firstOrNull { it != cycleMain }
+        cycleFromApi?.let { v ->
+            cycleCandidates += Triple(3, v, "系统电池属性 BATTERY_PROPERTY_CYCLE_COUNT")
+        }
+        val orderedCycles = cycleCandidates.sortedWith(compareBy({ it.first }, { it.second }))
+        val cycleMain = orderedCycles.firstOrNull()?.second
+        val cycleSource = orderedCycles.firstOrNull()?.third
+        val cycleAltPair = orderedCycles.firstOrNull { it.second != cycleMain }
+        val cycleAlt = cycleAltPair?.second
+        val cycleAltSource = cycleAltPair?.third
         val designMain = designFromNode ?: designFromStats
         val designAlt = listOfNotNull(designFromNode, designFromStats).distinct()
             .takeIf { it.size > 1 }?.firstOrNull { it != designMain }
@@ -2467,6 +2542,7 @@ class RealUsageRepository(
             chargeCounterMah = chargeCounterMah,
             technology = technology,
             cycleCountAlt = cycleAlt,
+            cycleCountAltSource = cycleAltSource,
             chargeFullDesignAltMah = designAlt,
             cycleCountSource = cycleSource,
         )

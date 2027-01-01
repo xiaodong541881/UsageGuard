@@ -4,11 +4,13 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.os.Process
 import com.usageguard.data.db.AppDailyUsage
+import com.usageguard.domain.ForegroundSession
 import com.usageguard.domain.UsageEvent
 import com.usageguard.domain.UsageEventType
 import com.usageguard.domain.foregroundSessions
 import com.usageguard.monitor.opShortLabel
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -153,6 +155,29 @@ class AppOpsCollector(private val query: SystemQuery) {
 /** 事件流中的一条前台活动事件（聚合纯函数入参，可按单元测试直接构造）。 */
 data class RawEvent(val timeStamp: Long, val pkg: String, val type: Int)
 
+/**
+ * 按本地自然日 [dayStart, dayEndExclusive) 汇总顶层前台会话时长：
+ * 会话与当天窗口求交集（今日截到 nowMs），严格 00:00 起算、24:00 结束，
+ * 跨午夜会话只计落在当天内的那一段；同一包多段会话累加，但所有包总时长不会超过已过去时长。
+ * 与每小时分布图共用同一套事件会话算法，避免各机型 UsageStats 日桶口径不一致导致多算应用。
+ */
+fun dayForegroundFromSessions(
+    sessions: List<ForegroundSession>,
+    dayStart: Long,
+    dayEndExclusive: Long,
+    nowMs: Long,
+): Map<String, Long> {
+    val windowEnd = minOf(dayEndExclusive, nowMs)
+    if (windowEnd <= dayStart) return emptyMap()
+    val out = LinkedHashMap<String, Long>()
+    for (s in sessions) {
+        val start = maxOf(s.startMs, dayStart)
+        val end = minOf(s.endMs, windowEnd)
+        if (end > start) out[s.pkg] = (out[s.pkg] ?: 0L) + (end - start)
+    }
+    return out
+}
+
 /** UsageStats：每日前台时长与启动次数。 */
 class UsageStatsCollector(private val context: Context) {
 
@@ -174,27 +199,61 @@ class UsageStatsCollector(private val context: Context) {
     }
 
     /**
-     * 每日前台时长 + 启动次数（public API 无 launchCount，启动次数 = 前台事件 ACTIVITY_RESUMED 计数）。
-     * 时长基于 queryEvents 的顶层前台会话（foregroundSessions，统一算法），按本地自然日 00:00 拆分，
-     * 与按小时柱状图、电池窗口屏幕活跃同源；绕开 HyperOS 上 queryUsageStats(INTERVAL_DAILY) 多日查询
-     * 把每包 lastTimeUsed 归一到今天、导致今日总时长被算成"窗口内每包最大单日值之和"的缺陷。
-     * 未正常 PAUSED 的会话（切应用 / 锁屏 / 进程被杀）按后续顶层 RESUME 或 now 截断，避免无限增长；
-     * 今日只累计 00:00 ~ now；周/月/历史日由事件时间戳按日归属（刷新后覆盖修正历史行）。
-     * 窗口前伸一天，仅用于承接跨午夜会话，其所在日不产出统计行。
+     * 每日前台时长 + 启动次数：统一从系统 UsageEvents 事件流还原顶层前台会话（与每小时分布图同一来源），
+     * 每条会话按本地自然日 00:00–24:00 切分，今日只截至当前时间。
+     * 不用 queryUsageStats 日桶累加，避免部分机型返回错桶/陈旧桶把前一天的应用算进今天，且全品牌口径一致。
      */
     fun collectDailyUsage(days: Int = 7, zone: ZoneId = ZoneId.systemDefault()): List<AppDailyUsage> {
         val now = System.currentTimeMillis()
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val from = today.minusDays(days.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
-        val raw = UsageSessionReader.readEvents(context, from, now).map { ev ->
-            RawEvent(
-                timeStamp = ev.ts,
-                pkg = ev.pkg,
-                type = if (ev.type == UsageEventType.RESUMED) TYPE_RESUMED else TYPE_PAUSED,
-            )
+        return collectDailyUsageRange(today.minusDays((days - 1).coerceAtLeast(0).toLong()), today, now, zone)
+    }
+
+    /**
+     * 按本地自然日 [fromDate, toDate] 从系统前台事件重算每日应用时长与启动次数。
+     * 历史日期打开时按需重算，今日数据随前台节拍刷新。
+     */
+    fun collectDailyUsageRange(
+        fromDate: LocalDate,
+        toDate: LocalDate,
+        nowMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<AppDailyUsage> {
+        if (!hasUsageAccess()) return emptyList()
+        val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val endDate = if (toDate.isAfter(today)) today else toDate
+        if (fromDate.isAfter(endDate)) return emptyList()
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+        val fromStr = fromDate.format(fmt)
+        val endStr = endDate.format(fmt)
+        // 事件窗口前伸一天，捕获跨午夜会话（昨日 23:50 resume、今日 00:10 pause）
+        val windowStart = fromDate.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val windowEnd = minOf(endDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(), nowMs)
+        val events = UsageSessionReader.readEvents(context, windowStart, windowEnd)
+        val sessions = foregroundSessions(events, windowEnd)
+        val launchByPkgDay = HashMap<Pair<String, String>, Int>()
+        for (ev in events) {
+            if (ev.type != UsageEventType.RESUMED) continue
+            val date = Instant.ofEpochMilli(ev.ts).atZone(zone).toLocalDate().format(fmt)
+            if (date < fromStr || date > endStr) continue
+            launchByPkgDay[ev.pkg to date] = (launchByPkgDay[ev.pkg to date] ?: 0) + 1
         }
-        val agg = aggregate(raw, now, zone, days)
-        return agg.map { (k, v) -> AppDailyUsage(k.first, k.second, v[0], v[1].toInt()) }
+        val out = ArrayList<AppDailyUsage>()
+        var date = fromDate
+        while (!date.isAfter(endDate)) {
+            val dateStr = date.format(fmt)
+            val dayStart = date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val dayEndExclusive = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val msByPkg = dayForegroundFromSessions(sessions, dayStart, dayEndExclusive, nowMs)
+            val pkgs = msByPkg.keys + launchByPkgDay.keys.filter { it.second == dateStr }.map { it.first }
+            for (pkg in pkgs) {
+                val ms = msByPkg[pkg] ?: 0L
+                val launches = launchByPkgDay[pkg to dateStr] ?: 0
+                if (ms > 0L || launches > 0) out += AppDailyUsage(pkg, dateStr, ms, launches)
+            }
+            date = date.plusDays(1)
+        }
+        return out
     }
 
     companion object {

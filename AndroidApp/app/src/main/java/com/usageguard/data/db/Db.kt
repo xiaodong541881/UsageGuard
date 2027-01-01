@@ -300,6 +300,10 @@ interface UsageDao {
     @Query("SELECT * FROM app_daily_usage WHERE date >= :from AND date <= :to ORDER BY pkg, date")
     suspend fun dailyUsageBetween(from: String, to: String): List<AppDailyUsage>
 
+    /** 重算某个日期区间前清空旧行，避免系统已不再返回的应用（如误算的前一日应用）残留在列表里。 */
+    @Query("DELETE FROM app_daily_usage WHERE date >= :from AND date <= :to")
+    suspend fun deleteDailyUsageBetween(from: String, to: String)
+
     // ---- 数据保留策略与一键清空 ----
 
     @Query("DELETE FROM permission_event WHERE timestamp < :cutoff")

@@ -834,7 +834,7 @@ fun ExclusionsScreen(repo: UsageRepository, monitor: MonitorManager, onBack: () 
 }
 // ---------- 设置子页：采集开关 ----------
 @Composable
-fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
+fun CaptureScreen(monitor: MonitorManager, repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 0L) {
     var captureAccess by remember { mutableStateOf(monitor.captureAccess) }
     var captureNet by remember { mutableStateOf(monitor.captureNet) }
     var captureAbnormal by remember { mutableStateOf(monitor.captureAbnormal) }
@@ -844,7 +844,7 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
             Text("采集开关", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         }
         Text(
-            "按需开关各采集通道。关闭后不再记录新数据，历史数据保留。",
+            "按需开关各采集通道。关闭后不再记录新数据，历史数据保留。权限访问、网络连接和异常检测需要用量管家在后台保持运行；从最近任务划掉、强行停止或被系统清理后采集会暂停，重新打开应用或开机后恢复。",
             fontSize = 13.sp, color = TextFaint,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
         )
@@ -862,7 +862,7 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
                 InsetDivider()
                 SwitchRow(
                     label = "网络连接记录",
-                    secondLine = "应用发起的网络连接（每 5 秒采样）",
+                    secondLine = "应用发起的网络连接（每 2 秒采样）",
                     checked = captureNet,
                     onCheckedChange = {
                         captureNet = it
@@ -886,22 +886,30 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
         val context = LocalContext.current
         var notifiedAuthorized by remember { mutableStateOf(NotificationAccess.isAuthorized(context)) }
         var notifiedCount by remember { mutableStateOf(0L) }
+        var listenerConnected by remember { mutableStateOf(NotificationAccess.serviceConnected) }
         val lifecycle = LocalLifecycleOwner.current
         DisposableEffect(lifecycle) {
             val observer = LifecycleEventObserver { _, e ->
                 if (e == Lifecycle.Event.ON_RESUME) {
                     notifiedAuthorized = NotificationAccess.isAuthorized(context)
+                    listenerConnected = NotificationAccess.serviceConnected
                 }
             }
             lifecycle.lifecycle.addObserver(observer)
             onDispose { lifecycle.lifecycle.removeObserver(observer) }
         }
-        LaunchedEffect(Unit) {
-            val db = AppGraph.database
-            if (db != null) {
+        // 前台每 2 秒静默刷新今日通知数（只更新文字，不重置页面）；进入与返回时也立即查一次。
+        LaunchedEffect(notifiedAuthorized, refreshKey) {
+            listenerConnected = NotificationAccess.serviceConnected
+            if (notifiedAuthorized) {
                 val today = java.time.LocalDate.now()
                     .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd"))
-                notifiedCount = db.usageDao().notificationTotalBetween(today, today)
+                val rows = runCatching {
+                    repo.notificationCountsBetween(today, today, java.time.Instant.now())
+                }.getOrNull()
+                if (rows != null) notifiedCount = rows.sumOf { it.count.toLong() }
+            } else {
+                notifiedCount = 0L
             }
         }
         Card(Modifier.fillMaxWidth()) {
@@ -914,8 +922,11 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("通知统计", fontSize = 14.sp, color = TextMain)
                     Text(
-                        if (notifiedAuthorized) "已授权 · 今日 $notifiedCount 条"
-                        else "未授权 · 点击授权",
+                        when {
+                            !notifiedAuthorized -> "未授权 · 点击授权"
+                            !listenerConnected && notifiedCount == 0L -> "已授权 · 监听未连接 · 今日 $notifiedCount 条"
+                            else -> "已授权 · 今日 $notifiedCount 条"
+                        },
                         style = tnum(TextStyle(fontSize = 12.sp, color = TextFaint)),
                         modifier = Modifier.padding(top = 2.dp)
                     )
@@ -923,7 +934,8 @@ fun CaptureScreen(monitor: MonitorManager, onBack: () -> Unit) {
                 Text("授权设置 ＞", fontSize = 12.sp, color = TextFaint)
             }
         }
-        GroupFooter("修改后需重启监控（停止再开始）才生效。")
+        GroupFooter("通知统计依赖系统通知使用权，需要允许用量管家在后台运行；应用被强行停止或被系统限制后台期间，通知不会计入。")
+        GroupFooter("修改采集开关后需重启监控（停止再开始）才生效。")
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -953,8 +965,8 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
                     label = "常驻监控通知",
                     secondLine = when {
                         !notifGranted -> "系统未授予通知权限，开关不会生效"
-                        !running.running -> "监控运行中才显示，开关立即生效"
-                        persistent -> "通知栏与锁屏常驻显示监控和待机监测状态"
+                        persistent && running.running -> "通知栏与锁屏常驻显示监控和待机监测状态"
+                        persistent -> "监控与待机都未运行时显示「监控未运行」"
                         else -> "监控与待机监测照常运行，只是不在通知栏显示"
                     },
                     checked = persistent,
@@ -1040,7 +1052,7 @@ fun NotificationsScreen(monitor: MonitorManager, onBack: () -> Unit) {
                 }
             }
         }
-        GroupFooter("阈值与免打扰对异常提醒生效；监控常驻通知与采集不受影响。")
+        GroupFooter("阈值与免打扰只对异常提醒生效；监控常驻通知与采集不受影响。异常提醒和常驻监控通知依赖用量管家在后台运行，被系统清理或强行停止后不会提醒或显示，重新打开应用并恢复监控后生效。")
         Spacer(Modifier.height(16.dp))
     }
 }

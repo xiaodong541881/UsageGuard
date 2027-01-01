@@ -1224,7 +1224,7 @@ private fun BatterySection(
                     EmptyState(text = "正在读取系统电池统计数据…")
                 }
                 days.isNullOrEmpty() && battery.batteryTodayMah == null && !battery.channelAvailable -> {
-                    EmptyState(text = "电池统计通道当前不可用：到设置检查无线调试或 Root 通道，连通后回到本页重试。")
+                    EmptyState(text = "电池统计通道当前不可用：到设置检查无线调试或 Root 通道，连通后重试。")
                 }
                 days.isNullOrEmpty() && battery.batteryTodayMah == null -> {
                     EmptyState(text = "系统当前耗电周期暂无该应用记录，近 7 天也暂无历史快照：再用一段时间后回来看。")

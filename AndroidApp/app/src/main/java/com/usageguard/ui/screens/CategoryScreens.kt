@@ -44,6 +44,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
@@ -78,6 +79,9 @@ import com.usageguard.data.repo.UsageRepository
 import com.usageguard.monitor.MonitorManager
 import com.usageguard.ui.common.rememberPersistentLazyListState
 import com.usageguard.ui.common.rememberPersistentScrollState
+import com.usageguard.ui.common.ChartGrid
+import com.usageguard.ui.common.ChartBubbleZone
+import com.usageguard.ui.common.ChartBubbleContent
 import com.usageguard.ui.common.SearchField
 import com.usageguard.ui.common.AppIcon
 import com.usageguard.ui.common.AppSegmentedControl
@@ -96,6 +100,7 @@ import com.usageguard.ui.theme.Primary
 import com.usageguard.ui.theme.TextFaint
 import com.usageguard.ui.theme.TextMain
 import com.usageguard.ui.theme.TextSub
+import com.usageguard.ui.theme.tnum
 import com.usageguard.util.Range
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -277,9 +282,10 @@ fun CategoryDetailScreen(
     onManage: () -> Unit = {},
     refreshKey: Long = 0L,
     monitor: MonitorManager? = null,
+    initialRange: Range = Range.TODAY,
 ) {
     val advanced = rememberAdvancedMode(monitor)
-    var range by rememberSaveable { mutableStateOf(Range.TODAY) }
+    var range by rememberSaveable { mutableStateOf(initialRange) }
     var includeSystem by remember { mutableStateOf(false) }
     var includeLoaded by remember { mutableStateOf(false) }
     var detailTick by remember { mutableStateOf(0) }
@@ -419,75 +425,87 @@ private fun CategoryBars(
     val maxVal = values.maxOrNull() ?: 0
     val tickMax = niceMaxMinutes(maxVal)
     val n = values.size
-    val bubbleZone = 42.dp
-    val barHeight = 104.dp
+    val bubbleZone = 52.dp
+    val barHeight = 96.dp
     val labelZone = 18.dp
-    Column(modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(bubbleZone), contentAlignment = Alignment.Center) {
-            val sel = selected
-            if (sel != null && sel in values.indices) {
-                val i = sel
-                Box(
-                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Text("${labels[i]} · ${fmtDuration(values[i] * 60_000L)}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = TextMain)
+    val axisWidth = 50.dp
+    val slotW = 30.dp
+    val barW = 16.dp
+        Column(modifier.fillMaxWidth()) {
+            // 气泡区与其余图表一致：固定在卡片上方居中，不随横向滑动跑出视野
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                ChartBubbleZone(
+                    modifier = Modifier,
+                    chartWidth = maxWidth,
+                    bubbleZone = bubbleZone,
+                    selected = selected,
+                    slotWidth = slotW,
+                    testTag = "category_bubble",
+                    onDismiss = { selected = null },
+                ) { idx ->
+                    ChartBubbleContent(
+                        firstLine = labels.getOrElse(idx) { "" },
+                        secondLine = fmtDuration(values.getOrElse(idx) { 0 } * 60_000L),
+                    )
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth().height(barHeight + labelZone)) {
-            // 纵轴刻度
-            Column(Modifier.width(52.dp).height(barHeight), verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.End) {
-                Text(fmtMinutesAxis(tickMax), fontSize = 10.sp, color = TextFaint, maxLines = 1)
-                Text(fmtMinutesAxis(tickMax / 2), fontSize = 10.sp, color = TextFaint, maxLines = 1)
-                Text("0", fontSize = 10.sp, color = TextFaint, maxLines = 1)
-            }
-            Spacer(Modifier.width(6.dp))
-            Column(Modifier.weight(1f)) {
-                BoxWithConstraints(Modifier.fillMaxWidth().height(barHeight)) {
-                    // 网格线
-                    Column(Modifier.matchParentSize(), verticalArrangement = Arrangement.SpaceBetween) {
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.6f)))
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.35f)))
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.6f)))
-                    }
-                    Row(
-                        Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(if (n > 16) 1.dp else 3.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        values.forEachIndexed { i, v ->
-                            val frac = if (tickMax > 0) v.toFloat() / tickMax else 0f
-                            Box(
-                                Modifier.weight(1f).fillMaxHeight().clickable { selected = if (selected == i) null else i },
-                                contentAlignment = Alignment.BottomCenter,
-                            ) {
-                                if (v > 0) {
-                                    Box(
-                                        Modifier
-                                            .let { if (n == 1) it.width(22.dp) else it.fillMaxWidth(if (n > 20) 0.78f else 0.62f) }
-                                            .fillMaxHeight(frac.coerceIn(0.02f, 1f))
-                                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                            .background(if (selected == i) color else color.copy(alpha = 0.92f))
-                                    )
+            Row(Modifier.fillMaxWidth().height(barHeight + labelZone)) {
+                // 纵轴刻度（与统一图表一致的 50dp 左列）
+                Column(
+                    Modifier.width(axisWidth).height(barHeight),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End,
+                ) {
+                    Text(fmtMinutesAxis(tickMax), style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+                    Text(fmtMinutesAxis(tickMax / 2), style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+                    Text("0", style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1)
+                }
+                Spacer(Modifier.width(4.dp))
+                BoxWithConstraints(Modifier.weight(1f).height(barHeight + labelZone)) {
+                    val viewport = maxWidth
+                    val contentW = maxOf(viewport, slotW * n)
+                    Column(Modifier.fillMaxHeight().horizontalScroll(rememberScrollState())) {
+                        Column(Modifier.width(contentW).fillMaxHeight()) {
+                            Box(Modifier.width(contentW).height(barHeight)) {
+                                ChartGrid(Modifier.matchParentSize())
+                                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.Bottom) {
+                                    values.forEachIndexed { i, v ->
+                                        val frac = if (tickMax > 0) v.toFloat() / tickMax else 0f
+                                        Box(
+                                            Modifier
+                                                .width(slotW)
+                                                .fillMaxHeight()
+                                                .clickable { selected = if (selected == i) null else i },
+                                            contentAlignment = Alignment.BottomCenter,
+                                        ) {
+                                            val h = if (v > 0) 8.dp + (barHeight - 12.dp) * frac.coerceIn(0f, 1f) else 4.dp
+                                            Box(
+                                                Modifier
+                                                    .width(barW)
+                                                    .height(h)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(
+                                                        when {
+                                                            v > 0 && selected == i -> color
+                                                            v > 0 -> Primary
+                                                            else -> Line
+                                                        }
+                                                    )
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
-                // 横轴标签：24 小时每 6 格显示、30 天取首尾与中点、其余全显
-                Row(Modifier.fillMaxWidth().height(labelZone), verticalAlignment = Alignment.CenterVertically) {
-                    values.indices.forEach { i ->
-                        val show = when {
-                            n == 24 -> i == 0 || i == 6 || i == 12 || i == 18
-                            n > 16 -> i == 0 || i == n / 2 || i == n - 1
-                            else -> true
-                        }
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            if (show) {
-                                Text(
-                                    labels.getOrElse(i) { "" }.let { if (n == 24) it.take(2) else it },
-                                    fontSize = 9.sp, color = TextFaint, maxLines = 1,
-                                )
+                            // 横轴标签：固定槽宽，随图表横向滑动查看全部日期
+                            Row(Modifier.width(contentW).height(labelZone), verticalAlignment = Alignment.CenterVertically) {
+                                values.indices.forEach { i ->
+                                    Box(Modifier.width(slotW), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            labels.getOrElse(i) { "" }.let { if (n == 24) it.take(2) else it },
+                                            style = tnum(MaterialTheme.typography.labelSmall), color = TextFaint, maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -495,7 +513,6 @@ private fun CategoryBars(
             }
         }
     }
-}
 @Composable
 private fun CategoryAppRow(
     app: CategoryAppStat,

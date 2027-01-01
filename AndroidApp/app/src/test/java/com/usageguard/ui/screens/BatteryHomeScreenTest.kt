@@ -60,7 +60,7 @@ class BatteryHomeScreenTest {
     fun rendersBatteryHealthCardFromMock() {
         setContent()
         compose.onNodeWithText("91%").assertIsDisplayed()
-        compose.onNodeWithText("循环次数 42 次").assertIsDisplayed()
+        compose.onNodeWithText("循环次数：42次").assertIsDisplayed()
         compose.onNodeWithText("状态良好").assertIsDisplayed()
         compose.onNodeWithText("温度 31.5℃ · 电压 4.12 V").assertIsDisplayed()
         compose.onNodeWithText("设计容量 4500 mAh · 当前满充 4120 mAh").assertIsDisplayed()

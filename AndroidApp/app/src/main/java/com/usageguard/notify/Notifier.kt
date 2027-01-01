@@ -89,14 +89,31 @@ object Notifier {
         )
     }
 
-    private fun canNotify(context: Context): Boolean =
-        Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun canNotify(context: Context, channelId: String? = null): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (channelId != null) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channel = runCatching { nm?.getNotificationChannel(channelId) }.getOrNull()
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        }
+        return true
+    }
 
     /** 监控运行期间的常驻状态通知（含「停止监控」动作）。 */
     @SuppressLint("MissingPermission")
     fun postMonitorStatus(context: Context, text: String) {
-        if (!canNotify(context)) return
+        if (!persistentEnabled(context)) {
+            clearMonitorStatus(context)
+            return
+        }
+        applyStatusChannels(context, true)
+        if (!canNotify(context, CHANNEL_MONITOR)) {
+            clearMonitorStatus(context)
+            return
+        }
         val stop = PendingIntent.getBroadcast(
             context, 1,
             Intent(context, MonitorStopReceiver::class.java).setAction(ACTION_STOP),
@@ -116,6 +133,35 @@ object Notifier {
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .addAction(R.drawable.ic_notification, "停止监控", stop)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(ID_MONITOR, n) }
+    }
+
+    /** 常驻开关打开但监控与待机都没有运行时的提示（开关打开后马上显示，启动监控后改为运行状态）。 */
+    @SuppressLint("MissingPermission")
+    fun postMonitorIdleStatus(context: Context) {
+        if (!persistentEnabled(context)) {
+            clearMonitorStatus(context)
+            return
+        }
+        applyStatusChannels(context, true)
+        if (!canNotify(context, CHANNEL_MONITOR)) {
+            clearMonitorStatus(context)
+            return
+        }
+        val open = PendingIntent.getActivity(
+            context, 2,
+            context.packageManager.getLaunchIntentForPackage(context.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_MONITOR)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("用量管家监控未运行")
+            .setContentText("监控未运行，可在应用内重新开启")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(ID_MONITOR, n) }
     }

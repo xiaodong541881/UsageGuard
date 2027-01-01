@@ -156,16 +156,20 @@ class SystemQuery(
     /** 单包 dumpsys package 输出；无可用通道返回 null。 */
     suspend fun packageDump(pkg: String): String? = fallback.run("dumpsys package $pkg")
 
-    /** 电池健康节点：逐个读取 /sys/class/power_supply/{battery,BAT0,BAT1} 候选路径
-     *  （cycle_count / charge_full / charge_full_design / health / temp / voltage_now），
+    /** 电池健康节点：逐个读取 /sys/class/power_supply/{battery,bms,BAT0,BAT1} 与小米电量计
+     *  /sys/class/xm_power/fg_master/{cyclecount,qmax_cyclecount} 候选路径，
      *  每读到一个值输出 "==路径/字段==\n值"；使用绝对路径避免远程 shell PATH 差异。 */
     suspend fun batteryHealthDump(): String? {
         val cmd = buildString {
-            for (d in listOf("battery", "BAT0", "BAT1")) {
-                for (f in listOf("cycle_count", "charge_full", "charge_full_design", "health", "temp", "voltage_now")) {
+            for (d in listOf("battery", "bms", "BAT0", "BAT1")) {
+                for (f in listOf("cycle_count", "cycle_count_learned", "charge_full", "charge_full_design", "health", "temp", "voltage_now")) {
                     append("echo ==$d/$f==; ")
                     append("/system/bin/cat /sys/class/power_supply/$d/$f 2>/dev/null; ")
                 }
+            }
+            for (f in listOf("cyclecount", "qmax_cyclecount")) {
+                append("echo ==fg_master/$f==; ")
+                append("/system/bin/cat /sys/class/xm_power/fg_master/$f 2>/dev/null; ")
             }
             append("true")
         }

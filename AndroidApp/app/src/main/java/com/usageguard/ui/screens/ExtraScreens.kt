@@ -411,7 +411,7 @@ fun AppStorageScreen(repo: UsageRepository, onBack: () -> Unit, onOpenDetail: (S
         val list0 = rows
         when {
             list0 == null -> LoadingState("正在统计应用存储占用…")
-            list0.isEmpty() -> EmptyState("没有读取到应用的存储占用信息：确认高级采集通道可用后，重新进入本页。")
+            list0.isEmpty() -> EmptyState("没有读取到应用的存储占用信息：确认高级采集通道可用后重试。")
             else -> {
                 val list = remember(list0, sortMode) {
                     when (sortMode) {
@@ -500,7 +500,7 @@ fun AppStorageDetailScreen(pkg: String, repo: UsageRepository, onBack: () -> Uni
         val r = row
         when {
             r == null && !loadedOnce -> LoadingState("正在读取应用存储详情…")
-            r == null -> EmptyState("系统未提供该应用的存储信息：可换其它应用，或稍后重新进入本页。")
+            r == null -> EmptyState("系统未提供该应用的存储信息：可换其它应用查看，或稍后重试。")
             else -> {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
@@ -693,23 +693,19 @@ fun StandbyScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("usageguard_prefs", Context.MODE_PRIVATE) }
     var autoEnabled by remember { mutableStateOf(prefs.getBoolean("standby_auto_enabled", true)) }
-    var tick by remember { mutableStateOf(0) }
-    // 心跳/服务状态每 5 秒刷新一次，让「运行中 · X 分钟前更新」跟着变（页面停留时只更新文字）
     LaunchedEffect(autoEnabled) {
         if (autoEnabled) com.usageguard.monitor.StandbyMonitorService.ensureRunning(context)
-        while (true) {
-            delay(5_000L)
-            tick++
-        }
     }
-    val summary by produceState<com.usageguard.data.repo.StandbySummary?>(null, tick, refreshKey) {
+    // 页面在前台时由全局 2 秒 liveTick 驱动原位静默刷新；只更新文字，不重置滚动和按钮状态。
+    val summary by produceState<com.usageguard.data.repo.StandbySummary?>(null, refreshKey) {
         value = runCatching { repo.standbySummary() }.getOrNull()
     }
+    var tick by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("ExtraScreens.StandbyScreen.1")).padding(horizontal = 16.dp)) {
         SubTopBar("待机耗电监测", onBack)
         Text(
-            "熄屏且未充电时自动开始记录，亮屏或接通电源时结束；下面列出每次待机的时长、电量变化和期间后台活动的应用。",
+            "熄屏且未充电时自动开始记录，亮屏或接通电源时结束；下面列出每次待机的时长、电量变化和期间后台活动的应用。待机监测需要服务在后台持续运行；被系统清理或强行停止后收不到熄屏/亮屏广播，记录会中断，重新打开应用或开机后恢复。",
             fontSize = 12.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp), lineHeight = 17.sp,
         )
         Spacer(Modifier.height(8.dp))
@@ -1028,15 +1024,15 @@ fun BatteryDiagnosisScreen(
                     Spacer(Modifier.height(8.dp))
                     when {
                         !advanced -> Text("处于基础模式，启用高级采集后可按系统电池统计查看今日应用耗电。", fontSize = 12.sp, color = TextSub, lineHeight = 17.sp)
-                        !usage.available -> Text("系统电池统计暂不可用：请确认监控方式（Root / 无线 / Shizuku）可用后重新进入本页。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
+                        !usage.available -> Text("系统电池统计暂不可用：请确认监控方式（Root / 无线 / Shizuku）可用后重试。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
                         else -> {
                             val apps = usage.rows.filter { !it.pkg.startsWith("system:") && it.pkg != "screen_est" && !isSystemPkg(it.pkg) }
                             if (apps.isEmpty()) {
                                 Text(
                                     when {
-                                        usage.reset -> "系统统计今天被清零过，今日应用耗电从清零时刻重新计算；稍后回到本页查看。"
-                                        usage.baselineStarted -> "今天首次读取，已记录今日统计起点（${clockOf(usage.baselineAt) ?: "--:--"}）；之后回到本页显示从起点起的今日耗电增量。"
-                                        else -> "今天还没有产生应用耗电增量；使用一段时间后回到本页查看。"
+                                        usage.reset -> "系统统计今天被清零过，今日应用耗电从清零时刻重新计算；稍后查看。"
+                                        usage.baselineStarted -> "今天首次读取，已记录今日统计起点（${clockOf(usage.baselineAt) ?: "--:--"}）；之后显示从起点起的今日耗电增量。"
+                                        else -> "今天还没有产生应用耗电增量；使用一段时间后再查看。"
                                     },
                                     fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp,
                                 )
@@ -1047,7 +1043,7 @@ fun BatteryDiagnosisScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Text(a.label, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
                                         Text(
-                                            if (a.totalMah != null) "${a.totalMah} mAh${a.totalPercent?.let { " · $it%" } ?: ""}" else "系统未提供 mAh",
+                                            if (a.totalMah != null) "${if (a.estimated) "约 " else ""}${a.totalMah} mAh${if (a.estimated) "（估算）" else ""}${a.totalPercent?.let { " · $it%" } ?: ""}" else "系统未提供 mAh",
                                             fontSize = 12.sp, color = TextSub,
                                         )
                                     }
@@ -1084,7 +1080,7 @@ fun BatteryDiagnosisScreen(
                             sysRows.isEmpty() -> Text(
                                 when {
                                     usage.reset -> "系统统计今天被清零过，清零之后暂无系统组件耗电增量。"
-                                    usage.baselineStarted -> "今天首次读取，已记录今日统计起点；稍后回到本页查看系统组件耗电增量。"
+                                    usage.baselineStarted -> "今天首次读取，已记录今日统计起点；稍后查看系统组件耗电增量。"
                                     else -> "从今日统计起点到现在，系统统计里没有系统组件耗电增量。"
                                 },
                                 fontSize = 12.sp, color = TextSub, lineHeight = 17.sp,
@@ -1107,7 +1103,7 @@ fun BatteryDiagnosisScreen(
                         val rd = rootDiag
                         when {
                             rd == null -> Text("正在读取模块与进程列表…", fontSize = 12.sp, color = TextFaint)
-                            rd.error != null -> Text("未读取到 Root 模块信息：${rd.error}；确认已授予 Root 后重新进入本页。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
+                            rd.error != null -> Text("未读取到 Root 模块信息：${rd.error}；确认已授予 Root 后重试。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
                             rd.modules.isEmpty() && rd.processes.isEmpty() -> Text("未检测到 /data/adb/modules 目录下的模块，也没有匹配的模块进程。", fontSize = 12.sp, color = TextFaint, lineHeight = 17.sp)
                             else -> {
                                 if (rd.modules.isNotEmpty()) {
@@ -1261,7 +1257,7 @@ fun DailyReportScreen(repo: UsageRepository, onBack: () -> Unit) {
             Column(Modifier.padding(16.dp)) {
                 Text("定时总结通知", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                 Spacer(Modifier.height(4.dp))
-                Text("到点后在本机发送一条通知，点击可打开本页。不常驻通知栏。", fontSize = 11.sp, color = TextFaint)
+                Text("到点后在本机发送一条通知，点击通知可打开用量管家查看总结。不常驻通知栏。", fontSize = 11.sp, color = TextFaint)
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

@@ -28,6 +28,8 @@ object PowerDumpReader {
         val raw: Map<String, Double>,
         val statsByUid: Map<Int, UidBatteryStats>,
         val totalMah: Long? = null,
+        /** 当前满充容量优先，缺失时用设计容量（mAh）；用于系统未提供应用 mAh 时的估算。 */
+        val capacityMah: Long? = null,
     )
 
     @Volatile private var cachedStatsAt: Long = 0L
@@ -61,7 +63,13 @@ object PowerDumpReader {
             cachedStats = stats
             cachedStatsAt = System.currentTimeMillis()
         }
-        Snapshot(raw, stats, parsed?.totalMah)
+        val learned = Regex("""Last learned battery capacity:\s*([0-9]+)\s*mAh""").find(text)
+            ?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0L }
+        val design = Regex("""Estimated battery capacity:\s*([0-9]+)\s*mAh""").find(text)
+            ?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0L }
+            ?: Regex("""\bCapacity:\s*([0-9]+)""").find(text)
+                ?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0L }
+        Snapshot(raw, stats, parsed?.totalMah, learned ?: design)
     }
 
     /** 抓 raw：Map<数字 UID 字符串, mAh>（--charged 原值；su 失败 / 解析不到 → 空 Map）。 */

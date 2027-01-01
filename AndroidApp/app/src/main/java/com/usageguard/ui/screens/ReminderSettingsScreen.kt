@@ -75,7 +75,7 @@ fun ReminderSettingsScreen(onBack: () -> Unit) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
                 Text("提醒与目标", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextMain, modifier = Modifier.weight(1f))
             }
-            Text("所有提醒默认关闭，开启后可修改推荐值；现有应用使用限额保留不变。", fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
+            Text("所有提醒默认关闭，开启后可修改推荐值；现有应用使用限额保留不变。提醒依赖用量管家在后台运行，被系统清理或强行停止后可能不会按时触发，重新打开应用后恢复。", fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
             Spacer(Modifier.height(6.dp))
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
                 Column {

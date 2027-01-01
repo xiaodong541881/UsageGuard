@@ -3,8 +3,8 @@ package com.usageguard.domain
 /** 前台使用事件类型（与 Android UsageEvents 解耦，纯逻辑可单测）。 */
 enum class UsageEventType { RESUMED, PAUSED, SCREEN_OFF }
 
-/** 一条前台活动事件。 */
-data class UsageEvent(val ts: Long, val pkg: String, val type: UsageEventType)
+/** 一条前台活动事件（className 用于区分同应用内不同 Activity，避免旧 Activity 的 PAUSED 误结束新会话）。 */
+data class UsageEvent(val ts: Long, val pkg: String, val type: UsageEventType, val className: String? = null)
 
 /** 一段屏幕顶层应用的前台会话。 */
 data class ForegroundSession(val pkg: String, val startMs: Long, val endMs: Long)
@@ -24,24 +24,52 @@ fun foregroundSessions(events: List<UsageEvent>, endMs: Long): List<ForegroundSe
     val out = ArrayList<ForegroundSession>()
     var topPkg: String? = null
     var topStart = 0L
+    val topClasses = HashSet<String>()
 
     fun close(endTs: Long) {
         val pkg = topPkg ?: return
         val end = minOf(endTs, endMs)
         if (end > topStart) out += ForegroundSession(pkg, topStart, end)
         topPkg = null
+        topClasses.clear()
     }
 
     for (ev in sorted) {
         if (ev.ts > endMs) break
         when (ev.type) {
             UsageEventType.RESUMED -> {
-                if (topPkg != null) close(ev.ts)
-                topPkg = ev.pkg
-                topStart = ev.ts
+                if (topPkg == null) {
+                    topPkg = ev.pkg
+                    topStart = ev.ts
+                    topClasses.clear()
+                    ev.className?.let { topClasses.add(it) }
+                } else if (ev.pkg == topPkg) {
+                    if (ev.className != null) {
+                        // 同应用内 Activity 切换：多个 Activity 可同时处于 resumed，保持同一段会话不丢失时长
+                        topClasses.add(ev.className)
+                    } else {
+                        // 无类名信息（旧数据/单测）：保持原有行为，新 RESUMED 立刻重启会话
+                        close(ev.ts)
+                        topPkg = ev.pkg
+                        topStart = ev.ts
+                    }
+                } else {
+                    close(ev.ts)
+                    topPkg = ev.pkg
+                    topStart = ev.ts
+                    topClasses.clear()
+                    ev.className?.let { topClasses.add(it) }
+                }
             }
             UsageEventType.PAUSED -> {
-                if (topPkg == ev.pkg) close(ev.ts)
+                if (topPkg == ev.pkg) {
+                    if (ev.className != null && topClasses.isNotEmpty()) {
+                        topClasses.remove(ev.className)
+                        if (topClasses.isEmpty()) close(ev.ts)
+                    } else {
+                        close(ev.ts)
+                    }
+                }
             }
             // 熄屏/锁屏/关机：系统不会为当前前台应用补发 PAUSED，必须主动结束当前会话
             UsageEventType.SCREEN_OFF -> close(ev.ts)

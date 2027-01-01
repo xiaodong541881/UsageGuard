@@ -20,8 +20,20 @@ import kotlinx.coroutines.launch
  */
 class NotificationListener : NotificationListenerService() {
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        NotificationAccess.serviceConnected = true
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        NotificationAccess.serviceConnected = false
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         super.onNotificationPosted(sbn)
+        // 只统计其他应用的通知：用量管家自身的常驻、提醒、总结、更新等通知全部不计入。
+        if (sbn.packageName == packageName) return
         val dao = AppGraph.database?.usageDao() ?: return
         AppGraph.scope.launch {
             NotificationRecorder(dao).record(sbn.packageName)
@@ -52,6 +64,10 @@ class NotificationRecorder(
 
 /** 通知监听授权状态：系统「通知使用权」列表中是否包含本应用（未授权显示「未授权」）。 */
 object NotificationAccess {
+    /** 通知监听服务当前是否已连接（用于页面提示监听不可用）。 */
+    @Volatile
+    var serviceConnected: Boolean = false
+
     fun isAuthorized(context: Context): Boolean =
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 

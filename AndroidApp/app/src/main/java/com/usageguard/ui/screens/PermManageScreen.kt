@@ -307,7 +307,7 @@ fun PermissionManageCard(pkg: String, uid: Int?, monitor: MonitorManager?, refre
     LaunchedEffect(pkg, monitor, uid, refreshKey) { load() }
 
     when {
-        monitor == null || uid == null -> EmptyState(text = "请先开启监控后管理权限：回到设置开启监控，再进入本页。")
+        monitor == null || uid == null -> EmptyState(text = "请先开启监控后管理权限：在设置中开启监控后再试。")
         relevantOps.isEmpty() -> EmptyState(text = "该应用未申请可管理的敏感权限：可换其它应用查看。")
         states == null -> LoadingState(text = "正在查询权限状态…")
         else -> Column {

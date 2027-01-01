@@ -342,13 +342,6 @@ private fun BatteryHealthCard(health: BatteryHealth?) {
                         color = if (hp != null) TextMain else TextSub,
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        "循环次数 " + (health.cycleCount?.let { "$it 次" } ?: "系统未提供") +
-                            (health.cycleCountAlt?.let { "（另一来源 $it 次）" } ?: ""),
-                        style = tnum(MaterialTheme.typography.labelMedium), color = TextSub,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         healthTextOf(health.healthText),
@@ -357,12 +350,28 @@ private fun BatteryHealthCard(health: BatteryHealth?) {
                         maxLines = 1, softWrap = false,
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                val cycleLine = if (health.cycleCount != null) {
+                    "循环次数：${health.cycleCount}次"
+                } else {
+                    "循环次数：系统未提供"
+                }
+                Text(
+                    cycleLine,
+                    style = tnum(MaterialTheme.typography.labelMedium), color = TextSub,
+                )
                 Spacer(Modifier.height(8.dp))
                 val temp = health.tempC?.let { "%.1f℃".format(it) } ?: "系统未提供"
                 val volt = health.voltageV?.let { "%.2f V".format(it) } ?: "系统未提供"
                 val caps = buildString {
-                    append("设计容量 ${health.chargeFullDesignMah?.let { "$it mAh" } ?: "系统未提供"}")
-                    health.chargeFullDesignAltMah?.let { append("（系统估算 $it mAh）") }
+                    append("设计容量 ")
+                    if (health.chargeFullDesignMah != null) {
+                        append("${health.chargeFullDesignMah} mAh")
+                        if (health.chargeFullDesignAltMah != null) append("（出厂）")
+                    } else {
+                        append("系统未提供")
+                    }
+                    health.chargeFullDesignAltMah?.let { append(" · $it mAh（系统估算）") }
                     append(" · 当前满充 ${health.chargeFullMah?.let { "$it mAh" } ?: "系统未提供"}")
                     health.chargeCounterMah?.let { append(" · 当前电量 $it mAh") }
                 }
@@ -403,7 +412,7 @@ private fun DailyDrainCard(
             Text("每日耗电", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
             Spacer(Modifier.height(4.dp))
             if (days.isNullOrEmpty()) {
-                EmptyState("暂无电池数据：先在设置里开启高级采集并让无线调试或 Root 通道可用，插拔一次电源后再回到本页。")
+                EmptyState("暂无电池数据：先在设置里开启高级采集并让无线调试或 Root 通道可用，插拔一次电源后再查看。")
                 return@Column
             }
             val cur = days.firstOrNull { it.dayId == today }?.drainPercent
@@ -522,7 +531,7 @@ private fun AppActivityCard(
                         Spacer(Modifier.height(2.dp))
                         val bgText = row.bgMs?.let { "${fmtDuration(it)}$calLabel" } ?: "系统未提供"
                         val fgText = row.fgMs?.let { "屏幕活跃 ${fmtDuration(it)}" }
-                            ?: "耗电 ${row.totalMah?.let { "$it mAh" } ?: "未计量"}"
+                            ?: "耗电 ${row.totalMah?.let { if (row.estimated) "约 $it mAh（估算）" else "$it mAh" } ?: "未计量"}"
                         Text(
                             "$fgText · 后台 $bgText",
                             style = tnum(MaterialTheme.typography.labelSmall),
@@ -781,6 +790,7 @@ fun BatteryAppsScreen(
             systemTotalMah = if (effectiveCaliber == "unplug") source?.systemTotalMah else null,
             extraPkgs = source?.foreground?.keys ?: emptySet(),
             pkgToUid = source?.pkgToUid ?: emptyMap(),
+            batteryCapacityMah = source?.batteryCapacityMah,
         )
     }
     var query by remember { mutableStateOf("") }
@@ -879,7 +889,7 @@ fun BatteryAppsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Spacer(Modifier.height(2.dp))
-                                        val mah = row.totalMah?.let { "$it mAh" } ?: "未计量"
+                                        val mah = row.totalMah?.let { if (row.estimated) "约 $it mAh（估算）" else "$it mAh" } ?: "未计量"
                                         val pctLabel = if (row.percentWholeDevice) "占整机" else "占已统计"
                                         val percent = row.totalPercent?.let { " · $pctLabel $it%" } ?: ""
                                         Text("总耗电 $mah$percent", style = tnum(MaterialTheme.typography.labelSmall), color = TextSub, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -990,7 +1000,7 @@ fun BatteryAppDetailScreen(
                         Column {
                             val wholeDevicePct = row?.percentWholeDevice != false
                             Text(
-                                "总耗电 ${row?.totalMah?.let { "$it mAh" } ?: "未计量"}",
+                                "总耗电 ${row?.totalMah?.let { if (row.estimated) "约 $it mAh（估算）" else "$it mAh" } ?: "未计量"}",
                                 style = tnum(TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)),
                                 color = TextMain,
                             )
@@ -1095,7 +1105,7 @@ fun BatteryAppDetailScreen(
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("电量明细（$calLabel）", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                     Spacer(Modifier.height(4.dp))
-                    DetailRow("总耗电 mAh", row?.totalMah?.let { "$it mAh" } ?: "未计量")
+                    DetailRow("总耗电 mAh", row?.totalMah?.let { if (row.estimated) "约 $it mAh（估算）" else "$it mAh" } ?: "未计量")
                     DetailRow("$calLabel mAh", row?.sysTotalMah?.let { "$it mAh" } ?: "未计量")
                     DetailRow(if (row?.percentWholeDevice == false) "占已统计" else "占整机", row?.sysTotalPercent?.let { "$it%" } ?: "系统未计量")
                     // 系统未提供 WakeLock 数据时收起，避免永远显示两行占位（自上次充满口径按充电周期累计）

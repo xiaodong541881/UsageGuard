@@ -161,6 +161,8 @@ data class PowerRawBase(
     val systemTotalMah: Long? = null,
     /** 包名 → UID 映射（用于判断未计量应用是否已被共享 UID 行覆盖、避免重复展示）。 */
     val pkgToUid: Map<String, Int> = emptyMap(),
+    /** 当前电池容量 mAh（优先当前满充容量，缺失时用设计容量；用于系统未提供 mAh 时估算）。 */
+    val batteryCapacityMah: Long? = null,
 )
 
 /** 口径对应的统计窗口起点：unplug→上次拔电；full→上次充满；起点未知 → null（页面显示「未知」，不造假 0）。 */
@@ -233,6 +235,8 @@ fun buildPowerRows(
     systemTotalMah: Long? = null,
     extraPkgs: Set<String> = emptySet(),
     pkgToUid: Map<String, Int> = emptyMap(),
+    /** 电池容量 mAh（优先当前满充容量，缺失时用设计容量）；为 null 时无法按容量估算。 */
+    batteryCapacityMah: Long? = null,
 ): List<BatteryAppRow> {
     val validDisplay = display.filter { (uidStr, _) ->
         val uid = uidStr.toIntOrNull()
@@ -277,23 +281,38 @@ fun buildPowerRows(
         handledUids += uid
     }
 
-    // 窗口内有真实使用但系统未给出估算耗电的应用：保留展示，mAh/百分比为未知，不编造 0
+    // 窗口内有真实使用但系统未给出估算耗电的应用：优先按电量百分比 × 电池容量估算并标注「估算」，无法估算时保留未知，不编造 0
     val unmeasured = (extraPkgs + (foreground?.keys ?: emptySet()))
         .filter { it.isNotBlank() && it !in handledPkgs }
         .distinct()
+    val totalFgAcross = foreground?.values?.sumOf { it } ?: rows.sumOf { it.fgMs ?: 0L }
+    val usedMahForEstimate = wholeTotal ?: displayTotal
+    val deviceUsedPercent = batteryCapacityMah?.takeIf { it > 0L }?.let { cap ->
+        if (usedMahForEstimate > 0.0) usedMahForEstimate * 100.0 / cap else 0.0
+    }
     for (pkg in unmeasured) {
         val uid = pkgToUid[pkg]
         // 已由共享 UID 行统一展示（避免同一份耗电重复成多行）则跳过
         val occupied = uid != null && uid in handledUids
         if (occupied) continue
+        val fg = foreground?.get(pkg)
+        val estMah: Long? = if (deviceUsedPercent != null && batteryCapacityMah != null && batteryCapacityMah > 0L &&
+            fg != null && fg > 0L && totalFgAcross > 0L && usedMahForEstimate > 0.0
+        ) {
+            val share = fg.toDouble() / totalFgAcross.toDouble()
+            kotlin.math.round(deviceUsedPercent * share / 100.0 * batteryCapacityMah).toLong().coerceAtLeast(1L)
+        } else null
+        val estPct = estMah?.let { m ->
+            if (pctBase > 0.0) kotlin.math.round(m * 100 / pctBase).toInt() else null
+        }
         rows += BatteryAppRow(
             pkg = pkg,
             label = labels[pkg] ?: pkg,
-            totalMah = null,
-            totalPercent = null,
+            totalMah = estMah,
+            totalPercent = estPct,
             fgMah = null,
             bgMah = null,
-            fgMs = foreground?.get(pkg),
+            fgMs = fg,
             bgMs = uid?.let { statsByUid[it]?.bgMs },
             wakeLockCount = uid?.let { statsByUid[it]?.wakeLockCount },
             wakeLockMs = uid?.let { statsByUid[it]?.wakeLockMs },
@@ -301,6 +320,7 @@ fun buildPowerRows(
             sysTotalPercent = null,
             percentWholeDevice = percentIsWhole,
             groupPkgs = listOf(pkg),
+            estimated = estMah != null,
         )
     }
     return rows.sortedWith(

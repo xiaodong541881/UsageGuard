@@ -81,35 +81,44 @@ private fun dateRange(range: Range): Pair<String, String> {
 
 /** 通知统计独立页：四段时间范围、按应用排行、最频繁应用、使用时长对比与授权入口。 */
 @Composable
-fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
+fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit, refreshKey: Long = 0L) {
     val context = LocalContext.current
     var range by rememberSaveable { mutableStateOf(Range.TODAY) }
     var authorized by remember { mutableStateOf(NotificationAccess.isAuthorized(context)) }
+    var listenerConnected by remember { mutableStateOf(NotificationAccess.serviceConnected) }
+    var counts by remember { mutableStateOf<List<NotificationCountRow>?>(null) }
+    var usage by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                // 只复核系统通知授权状态；授权未变化时不重新统计通知数据
-                val nowAuth = NotificationAccess.isAuthorized(context)
-                if (nowAuth != authorized) authorized = nowAuth
+                authorized = NotificationAccess.isAuthorized(context)
+                listenerConnected = NotificationAccess.serviceConnected
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    // 进入页面、切换范围或授权状态变化时加载一次；停留当前页不再自动刷新
-    val data by produceState<Pair<List<NotificationCountRow>, Map<String, Long>>?>(null, range, authorized) {
+    // 前台每 2 秒静默刷新通知数字：保留现有内容，只替换数值，不显示加载、不重置页面；
+    // 进入页面、返回前台、切换范围或授权状态变化时立即刷新。
+    LaunchedEffect(range, authorized, refreshKey) {
+        listenerConnected = NotificationAccess.serviceConnected
         if (!authorized) {
-            value = emptyList<NotificationCountRow>() to emptyMap()
-            return@produceState
+            counts = emptyList()
+            return@LaunchedEffect
         }
         val (from, to) = dateRange(range)
-        val counts = runCatching { repo.notificationCountsBetween(from, to, Instant.now()) }.getOrDefault(emptyList())
-        val usage = runCatching { repo.apps(range, AppSort.USAGE, false, "") }.getOrDefault(emptyList())
-            .associate { it.pkg to it.usageMs }
-        value = counts to usage
+        val latest = runCatching { repo.notificationCountsBetween(from, to, Instant.now()) }.getOrNull()
+        if (latest != null) counts = latest
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("NotificationStatsScreen.1", ready = data != null)).padding(horizontal = 16.dp)) {
+    // 使用时长只在范围或授权变化时读取，避免每次刷新都重查应用列表。
+    LaunchedEffect(range, authorized) {
+        if (authorized) {
+            usage = runCatching { repo.apps(range, AppSort.USAGE, false, "") }.getOrDefault(emptyList())
+                .associate { it.pkg to it.usageMs }
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState("NotificationStatsScreen.1", ready = counts != null)).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = TextMain) }
@@ -137,12 +146,12 @@ fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
                     Button(onClick = { NotificationAccess.openSettings(context) }) { Text("去系统授权") }
                 }
             }
-        } else if (data == null) {
+        } else if (counts == null) {
             LoadingState("正在统计通知数量…")
         } else {
-            val (counts, usage) = data ?: (emptyList<NotificationCountRow>() to emptyMap())
-            val total = counts.sumOf { it.count }
-            val top = counts.maxByOrNull { it.count }
+            val rows = counts.orEmpty()
+            val total = rows.sumOf { it.count }
+            val top = rows.maxByOrNull { it.count }
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
                 Column(Modifier.padding(16.dp)) {
                     Text("累计通知", fontSize = 12.sp, color = TextFaint)
@@ -152,19 +161,26 @@ fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
                         if (top != null) "通知最频繁：${top.label}（${top.count} 条）" else "该时段暂无通知记录",
                         fontSize = 13.sp, color = TextSub,
                     )
+                    if (!listenerConnected && total == 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "通知监听服务暂未连接：请保持用量管家在后台运行，或在系统「通知使用权」中重新开启；收到新通知后会自动恢复。",
+                            fontSize = 11.sp, color = TextSub, lineHeight = 16.sp,
+                        )
+                    }
                     if (range == Range.TODAY) {
                         Spacer(Modifier.height(6.dp))
-                        Text("这页展示每天各应用的通知条数；按小时分布需要系统逐条通知时间，当前系统不提供。", fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp)
+                        Text("展示每天各应用的通知条数；按小时分布需要系统逐条通知时间，当前系统不提供。", fontSize = 11.sp, color = TextFaint, lineHeight = 16.sp)
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            if (counts.isEmpty()) {
+            if (rows.isEmpty()) {
                 EmptyState("该时间范围暂无通知统计：先在系统设置里授予「通知使用权」，或换更长时间范围。")
             } else {
                 Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
                     Column {
-                        counts.sortedByDescending { it.count }.forEachIndexed { idx, row ->
+                        rows.sortedByDescending { it.count }.forEachIndexed { idx, row ->
                             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 AppIcon(row.pkg, row.label, 38.dp)
                                 Spacer(Modifier.width(10.dp))
@@ -175,14 +191,14 @@ fun NotificationStatsScreen(repo: UsageRepository, onBack: () -> Unit) {
                                 }
                                 Text("${row.count}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Primary)
                             }
-                            if (idx != counts.lastIndex) InsetDivider()
+                            if (idx != rows.lastIndex) InsetDivider()
                         }
                     }
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text("数据来自本地 notification_daily 表；仅记录包名与次数。", fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp))
+        Text("数据来自本机记录，仅记录包名与次数。通知统计依赖系统通知使用权，需要允许用量管家在后台运行；应用被强行停止或被系统限制后台期间，通知不会计入。", fontSize = 11.sp, color = TextFaint, modifier = Modifier.padding(horizontal = 4.dp))
         Spacer(Modifier.height(24.dp))
     }
 }

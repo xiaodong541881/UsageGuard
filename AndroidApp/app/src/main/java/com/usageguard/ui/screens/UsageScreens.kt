@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.usageguard.data.category.AppCategoryCatalog
+import com.usageguard.data.category.CategoryIds
+import com.usageguard.data.repo.AppCategory
 import com.usageguard.data.repo.BgAppRow
 import com.usageguard.data.repo.BgCallDay
 import com.usageguard.data.repo.CounterDay
@@ -109,7 +113,7 @@ private data class TopAppRow(val pkg: String, val label: String, val usageMs: Lo
 
 private data class NameRow(val pkg: String, val label: String, val usageMs: Long, val bgCalls: Int, val launches: Int)
 
-private data class CatRow(val cat: FunctionalCategory, val total: Long)
+private data class CatRow(val cat: AppCategory, val total: Long)
 
 private data class CatAppRow(val pkg: String, val label: String, val usageMs: Long, val bgCalls: Int)
 
@@ -605,7 +609,7 @@ private fun BgSummaryCard(total: Int, prevTotal: Int, bgSensitive: Int, prevSens
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                "后台使用按调用次数统计（应用处于后台时的权限访问次数），不折算为时长。",
+                "后台使用按调用次数统计（应用处于后台时的权限访问次数），不折算为时长。需要保持监控在后台运行，被系统清理或强行停止后不会产生新的后台调用记录。",
                 fontSize = 12.sp, color = TextSub
             )
         }
@@ -651,7 +655,7 @@ fun UsageAppsScreen(
     repo: UsageRepository,
     onBack: () -> Unit,
     onOpenApp: (String) -> Unit,
-    onOpenCategory: (FunctionalCategory) -> Unit,
+    onOpenCategory: (Int) -> Unit,
     refreshKey: Long,
     showModeSwitcher: Boolean = true,
 ) {
@@ -677,20 +681,29 @@ fun UsageAppsScreen(
         appRows.map { NameRow(it.pkg, it.label, it.usageMs, 0, it.launches) }
     else
         bgRows.map { NameRow(it.pkg, it.label, 0, it.bgCalls, 0) }
-    val catRows = remember(appRows, bgRows, mode) {
+    val cats by produceState<List<AppCategory>>(emptyList(), refreshKey) {
+        value = runCatching { repo.appCategories() }.getOrDefault(emptyList())
+    }
+    val assignMap by produceState<Map<String, Int>>(emptyMap(), refreshKey) {
+        value = runCatching { repo.categoryAssignmentMap() }.getOrDefault(emptyMap())
+    }
+    val catRows = remember(appRows, bgRows, mode, cats, assignMap) {
         val src = if (mode == UsageMode.SCREEN)
             appRows.map { Triple(it.pkg, it.label, it.usageMs) }
         else
             bgRows.map { Triple(it.pkg, it.label, it.bgCalls.toLong()) }
-        src.groupBy { functionalCategoryOf(it.first, it.second) }
-            .map { (cat, list) -> CatRow(cat, list.sumOf { it.third }) }
-            .sortedWith(compareByDescending<CatRow> { it.total }.thenBy { FUNCTIONAL_CATEGORIES.indexOf(it.cat) })
+        val byId = cats.associateBy { it.id }
+        src.groupBy { assignMap[it.first] ?: CategoryIds.UNCLASSIFIED }
+            .mapNotNull { (id, list) -> byId[id]?.let { cat -> CatRow(cat, list.sumOf { it.third }) } }
+            .sortedWith(compareByDescending<CatRow> { it.total }.thenBy { it.cat.sortOrder })
     }
 
     val q = query.trim()
     val shownName = if (q.isEmpty()) nameRows
     else nameRows.filter { it.label.contains(q, ignoreCase = true) || it.pkg.contains(q, ignoreCase = true) }
-    val shownCat = if (q.isEmpty()) catRows else catRows.filter { it.cat.label.contains(q, ignoreCase = true) }
+    val shownCat = if (q.isEmpty()) catRows else catRows.filter {
+        AppCategoryCatalog.displayName(it.cat.id, it.cat.name, false).contains(q, ignoreCase = true)
+    }
 
     Column(
         Modifier
@@ -743,14 +756,22 @@ fun UsageAppsScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(CardColor)
-                            .clickable { onOpenCategory(row.cat) }
+                            .clickable { onOpenCategory(row.cat.id) }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CategoryIcon(row.cat.icon, 44.dp)
+                        Box(
+                            Modifier.width(40.dp).height(40.dp).clip(RoundedCornerShape(12.dp)).background(Color(row.cat.color).copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(Modifier.width(14.dp).height(14.dp).clip(CircleShape).background(Color(row.cat.color)))
+                        }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(row.cat.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
+                            Text(
+                                AppCategoryCatalog.displayName(row.cat.id, row.cat.name, false),
+                                fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextMain
+                            )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 if (mode == UsageMode.SCREEN) catTotalText(row.total) else "${row.total} 次",

@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.usageguard.core.adb.AirModePairingManager.PairingState
 import com.usageguard.core.adb.AirModePairingManager.PairingTrustState
 import com.usageguard.core.adb.AirPairingFailure
@@ -443,9 +444,10 @@ fun HomeScreen(
     var batteryDays by remember(repo, range) { mutableStateOf(initialSnapshot?.batteryDays) }
     var lastLoadedAt by remember(repo, range) { mutableStateOf(initialSnapshot?.savedAt ?: 0L) }
     val zone = remember { ZoneId.systemDefault() }
+    val lifecycleOwner = LocalLifecycleOwner.current
     // 时间基准跟随本次加载统一更新，避免列表 item 重组时反复取 Instant.now 导致卡片频繁刷新
     val homeNow = remember(range, refreshKey, lastLoadedAt) { Instant.now() }
-    // 进入页面加载一次：先展示缓存，转场约 280ms 后再查；停留在当前页不再定时刷新。
+    // 首帧先显示快照，随后在前台每 2 秒静默重读；不重置筛选、展开项和滚动位置。
     var pendingInstallPkgs by remember { mutableStateOf<List<String>>(emptyList()) }
     val homeScope = rememberCoroutineScope()
     LaunchedEffect(repo) {
@@ -467,14 +469,13 @@ fun HomeScreen(
         runCatching { HomeDiskCache.save(appContext.applicationContext, snap) }
     }
     // 冷启动：先等同步闸门（最多 15 秒）→ 有缓存先显示旧快照 → 静默拉最新数据；
-    // 之后停留期间每 10 秒后台静默刷新一次：只替换数值，不清空旧值、不显示刷新/加载字样、不重建列表、不回顶部。
+    // 前台停留期间每 2 秒静默刷新一次：只替换数值，不清空旧值、不显示刷新/加载字样、不重建列表、不回顶部；
+    // 切到后台时暂停页面刷新，回到前台立即补一次后继续。
     val silentTicks = remember { intArrayOf(0) }
-    LaunchedEffect(range, repo) {
+    LaunchedEffect(range, repo, lifecycleOwner) {
         suspend fun loadSilently(initial: Boolean) {
             val now = Instant.now()
             val coreT0 = System.currentTimeMillis()
-            // 跨零点或今日缺行时补采一次浅量当天用量，避免首页停在昨天数据（0 秒 / 旧更新时间）
-            runCatching { repo.refreshTodayUsageIfNeeded(now) }
             // 第一段：只等首页总览，先让首屏主数据出现/更新
             val loadedHome = runCatching { repo.home(range, now) }.getOrNull()
             if (loadedHome != null) {
@@ -485,8 +486,8 @@ fun HomeScreen(
                 ColdStartHintState.homeFirstLoadDone = true
                 android.util.Log.w("UsageGuardPerf", "HomeScreen core ${System.currentTimeMillis() - coreT0}ms")
             }
-            // 磁盘快照最多 60 秒落一次盘，避免 10 秒刷新反复写 JSON 卡主线程
-            if (initial || silentTicks[0] % 6 == 0) saveSnapshot()
+            // 磁盘快照约 30 秒落一次盘（每 15 个 2 秒节拍），避免频繁写 JSON 卡主线程
+            if (initial || silentTicks[0] % 15 == 0) saveSnapshot()
             silentTicks[0]++
             // 第二段：同步摘要、趋势、最近事件、电池数据并行静默补齐
             coroutineScope {
@@ -518,11 +519,20 @@ fun HomeScreen(
         }
         withTimeoutOrNull(15_000L) { ColdStartSync.await() }
         val hasCache = HomeSnapshotCache.get(repo, range)?.home != null
-        if (hasCache) delay(280) // 等转场动画结束再静默更新，避免抢主线程帧
-        loadSilently(initial = true)
-        while (true) {
-            delay(5_000L)
-            loadSilently(initial = false)
+        var firstRun = true
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (firstRun) {
+                if (hasCache) delay(280) // 等转场动画结束再静默更新，避免抢主线程帧
+                loadSilently(initial = true)
+                firstRun = false
+            } else {
+                // 从后台回前台：立即静默补一次，不重置页面
+                loadSilently(initial = false)
+            }
+            while (true) {
+                delay(2_000L)
+                loadSilently(initial = false)
+            }
         }
     }
     // 首页专用合并（第 2 批第 3.4 项）：先取最近 50 条原始事件，再按同应用同秒同类合并
@@ -1519,9 +1529,13 @@ fun RecordsScreen(
     monitor: MonitorManager? = null,
     onOpenAdvanced: () -> Unit = {},
     onOpenNet: (String) -> Unit = {},
+    refreshKey: Long = 0,
 ) {
     val advanced = rememberAdvancedMode(monitor)
     var view by rememberSaveable { mutableStateOf("TIMELINE") }
+    // 实时记录仅今日时间线 2 秒静默重读；周/月/全部及其他聚合视图保持进入或切换时加载，避免每 2 秒全量重算。
+    val todayTick = if (range == Range.TODAY) refreshKey else 0L
+    val timelineTick = if (range == Range.TODAY && view == "TIMELINE") refreshKey else 0L
     // 0=全部 1=前台 2=后台；仅时间线/应用/分类生效，流量页不显示
     var fgMode by rememberSaveable { mutableStateOf(0) }
     val fgFilter: Boolean? = when (fgMode) { 1 -> true; 2 -> false; else -> null }
@@ -1553,7 +1567,7 @@ fun RecordsScreen(
         eventsLoaded = RecordsEventCache.data.containsKey(cacheKey)
         traffic = RecordsEventCache.traffic[range.name]
     }
-    LaunchedEffect(range, fgMode, advanced) {
+    LaunchedEffect(range, fgMode, advanced, todayTick) {
         fromMs = range.start(Instant.now(), zone).toEpochMilli()
         if (!advanced) {
             events = emptyList()
@@ -1578,7 +1592,7 @@ fun RecordsScreen(
     }
     // 时间线全量读取当前范围记录：小时桶计数与顶部总数一致，不再固定 500 条截断；
     // 刷新期间保留旧列表；合并与分桶全部在后台线程完成并缓存，切回记录页不再在主线程重算。
-    LaunchedEffect(range, fgMode, advanced) {
+    LaunchedEffect(range, fgMode, advanced, timelineTick) {
         if (!advanced) {
             loadingEvents = false
             return@LaunchedEffect
@@ -2486,14 +2500,7 @@ fun SettingsScreen(
                     },
                     enabled = advanced,
                 )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        // ---- 新增独立分组：提醒与目标 ----
-        Card(Modifier.fillMaxWidth()) {
-            Column {
-                Text("提醒与目标", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = TextSub,
-                    modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp))
+                SettingsDivider()
                 SettingsSectionRow(
                     label = "提醒与目标",
                     secondLine = "屏幕时间目标、夜间使用、休息提醒、久未使用与新装提示等（默认关闭）",
